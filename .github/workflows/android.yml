@@ -56,8 +56,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="android-v${{ github.run_number }}"
+          VERSION=$(grep '^versionName=' android/version.properties | cut -d= -f2)
           NOTES=$(git log -1 --pretty=%s)
           gh release create "$TAG" "$RUNNER_TEMP/tmc-chatz.apk" \
-            --title "TMC Chatz for Android 1.0.${{ github.run_number }}" \
+            --title "TMC Chatz for Android $VERSION" \
             --notes "$NOTES" \
             --latest

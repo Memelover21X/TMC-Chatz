@@ -82,14 +82,17 @@ final class Updater {
                     apkUrl = (base.endsWith("/") ? base : base + "/") + "download/tmc-chatz.apk?v=" + latest;
                 }
                 String notes = release.optString("body", "").trim();
+                // the release title ends with the version name, e.g. "TMC Chatz for Android 1.1.0"
+                Matcher vm = Pattern.compile("(\\d+\\.\\d+\\.\\d+)").matcher(release.optString("name", ""));
+                final String versionName = vm.find() ? vm.group(1) : "build " + latest;
                 final String url = apkUrl;
                 main.post(() -> {
                     if (activity.isFinishing()) return;
                     new AlertDialog.Builder(activity)
                             .setTitle("Update available ⚡")
-                            .setMessage("A new version of the TMC Chatz app (1.0." + latest + ") is ready."
+                            .setMessage("TMC Chatz " + versionName + " is ready (you have " + BuildConfig.VERSION_NAME + ")."
                                     + (notes.isEmpty() ? "" : "\n\n" + notes))
-                            .setPositiveButton("Update", (d, w) -> download(activity, url, latest))
+                            .setPositiveButton("Update", (d, w) -> download(activity, url, latest, versionName))
                             .setNegativeButton("Later", null)
                             .setNeutralButton("Skip this version", (d, w) -> prefs.edit().putInt("skippedVersion", latest).apply())
                             .show();
@@ -120,7 +123,7 @@ final class Updater {
         }
     }
 
-    private static void download(Activity activity, String url, int version) {
+    private static void download(Activity activity, String url, int version, String versionName) {
         // Android 8+: the user has to allow "install unknown apps" for us once
         if (!activity.getPackageManager().canRequestPackageInstalls()) {
             Toast.makeText(activity, "Allow TMC Chatz to install updates, then tap Update again", Toast.LENGTH_LONG).show();
@@ -137,7 +140,7 @@ final class Updater {
         DownloadManager dm = (DownloadManager) activity.getSystemService(Context.DOWNLOAD_SERVICE);
         DownloadManager.Request req = new DownloadManager.Request(Uri.parse(url))
                 .setTitle("TMC Chatz update")
-                .setDescription("Downloading version 1.0." + version)
+                .setDescription("Downloading version " + versionName)
                 .setMimeType("application/vnd.android.package-archive")
                 .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
                 .setDestinationInExternalFilesDir(activity, Environment.DIRECTORY_DOWNLOADS, name);
