@@ -541,3 +541,15 @@ input, textarea, select { font: inherit; color: var(--text); }
   .msg.grouped .gutter { visibility: hidden !important; }
 }
 
+
+/* ---------- image cropper ---------- */
+.modal.wide { width: min(480px, 100%); }
+.crop-wrap { display: flex; justify-content: center; background: #111214; border-radius: 8px; padding: 16px; }
+.crop-frame { position: relative; overflow: hidden; touch-action: none; cursor: grab; border-radius: 6px; user-select: none; }
+.crop-frame:active { cursor: grabbing; }
+.crop-frame canvas { display: block; }
+.crop-frame.round .crop-mask { position: absolute; inset: 0; border-radius: 50%; box-shadow: 0 0 0 9999px rgba(17, 18, 20, .65); pointer-events: none; outline: 2px solid rgba(255,255,255,.8); outline-offset: -2px; }
+.crop-frame:not(.round) .crop-mask { position: absolute; inset: 0; border: 2px solid rgba(255,255,255,.8); border-radius: 6px; pointer-events: none; }
+.crop-controls { display: flex; align-items: center; gap: 10px; margin-top: 14px; }
+.crop-zoom { flex: 1; accent-color: var(--brand); }
+.crop-hint { margin-top: 8px; text-align: center; }

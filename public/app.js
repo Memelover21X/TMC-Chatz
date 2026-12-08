@@ -968,11 +968,15 @@
   // =====================================================================
   // Modal helper
   // =====================================================================
-  function modal(title, bodyNodes, buttons = [{ text: "Close", cls: "brand" }]) {
+  function modal(title, bodyNodes, buttons = [{ text: "Close", cls: "brand" }], { onClose, wide } = {}) {
     const back = $("#modal-backdrop");
+    let closed = false;
     const close = () => {
+      if (closed) return;
+      closed = true;
       back.classList.add("hidden");
       document.removeEventListener("keydown", onKey, true);
+      onClose?.();
     };
     const onKey = (e) => {
       if (e.key === "Escape") { e.stopPropagation(); close(); }
@@ -991,6 +995,7 @@
           close();
         },
       })));
+    $("#modal").classList.toggle("wide", !!wide);
     $("#modal").replaceChildren(h("div", { class: "modal-head" }, h("h3", { text: title })), h("div", { class: "modal-body" }, ...bodyNodes), foot);
     back.classList.remove("hidden");
     back.onclick = (e) => e.target === back && close();
@@ -1329,7 +1334,9 @@
       try {
         const keepGif = file.type === "image/gif" && S.me.turbo;
         if (file.type === "image/gif" && !S.me.turbo) toast("GIFs stay still without TMC Turbo, using the first frame");
-        const blob = keepGif ? file : await resizeImage(file, kind === "avatar" ? [256, 256] : [960, 384]);
+        if (keepGif) toast("animated GIFs upload as they are, so they keep moving ✨");
+        const blob = keepGif ? file : await cropImage(file, kind);
+        if (!blob) return; // cancelled
         if (blob.size > 1_500_000) throw new Error("that image is too big (max 1.5 MB)");
         S.me = await api(`/api/me/${kind}`, { method: "POST", raw: blob });
         renderUserPanel();
@@ -1350,6 +1357,144 @@
     } catch (e) {
       toast(e.message);
     }
+  }
+
+  // =====================================================================
+  // Image cropper: drag to move, pinch / scroll / slider to zoom
+  // =====================================================================
+  const CROP = {
+    avatar: { title: "Edit Avatar", w: 256, h: 256, round: true },
+    banner: { title: "Edit Banner", w: 960, h: 384, round: false },
+  };
+
+  async function cropImage(file, kind) {
+    const spec = CROP[kind];
+    let img;
+    try {
+      img = await createImageBitmap(file);
+    } catch {
+      throw new Error("couldn't read that image");
+    }
+
+    // the frame on screen has the same shape as the final picture
+    const frameW = Math.min(spec.round ? 300 : 400, innerWidth - 64);
+    const frameH = Math.round((frameW * spec.h) / spec.w);
+    const dpr = window.devicePixelRatio || 1;
+    const canvas = h("canvas", { width: Math.round(frameW * dpr), height: Math.round(frameH * dpr) });
+    canvas.style.width = frameW + "px";
+    canvas.style.height = frameH + "px";
+    const ctx = canvas.getContext("2d");
+
+    const minScale = Math.max(frameW / img.width, frameH / img.height); // image always covers the frame
+    const maxScale = minScale * 5;
+    let scale = minScale;
+    let x = (frameW - img.width * scale) / 2;
+    let y = (frameH - img.height * scale) / 2;
+
+    const clamp = () => {
+      scale = Math.min(maxScale, Math.max(minScale, scale));
+      x = Math.min(0, Math.max(frameW - img.width * scale, x));
+      y = Math.min(0, Math.max(frameH - img.height * scale, y));
+    };
+    const draw = () => {
+      clamp();
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.fillStyle = "#1e1f22";
+      ctx.fillRect(0, 0, frameW, frameH);
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(img, x, y, img.width * scale, img.height * scale);
+      slider.value = String(Math.round(((scale - minScale) / (maxScale - minScale)) * 100));
+    };
+    /** zoom to `next`, keeping the point (cx, cy) in the frame still */
+    const zoomTo = (next, cx = frameW / 2, cy = frameH / 2) => {
+      next = Math.min(maxScale, Math.max(minScale, next));
+      x = cx - ((cx - x) * next) / scale;
+      y = cy - ((cy - y) * next) / scale;
+      scale = next;
+      draw();
+    };
+
+    const slider = h("input", { type: "range", min: 0, max: 100, value: 0, class: "crop-zoom", "aria-label": "Zoom" });
+    slider.addEventListener("input", () => zoomTo(minScale + (maxScale - minScale) * (slider.value / 100)));
+
+    // dragging + pinching with pointer events (works for mouse and touch)
+    const frame = h("div", { class: "crop-frame" + (spec.round ? " round" : ""), style: { width: frameW + "px", height: frameH + "px" } },
+      canvas, h("div", { class: "crop-mask" }));
+    const pointers = new Map();
+    let pinch = null;
+    const local = (e) => {
+      const r = frame.getBoundingClientRect();
+      return { x: e.clientX - r.left, y: e.clientY - r.top };
+    };
+    frame.addEventListener("pointerdown", (e) => {
+      frame.setPointerCapture(e.pointerId);
+      pointers.set(e.pointerId, local(e));
+      if (pointers.size === 2) {
+        const [a, b] = [...pointers.values()];
+        pinch = { dist: Math.hypot(a.x - b.x, a.y - b.y), scale };
+      }
+    });
+    frame.addEventListener("pointermove", (e) => {
+      if (!pointers.has(e.pointerId)) return;
+      const prev = pointers.get(e.pointerId);
+      const now = local(e);
+      pointers.set(e.pointerId, now);
+      if (pointers.size === 2 && pinch) {
+        const [a, b] = [...pointers.values()];
+        const dist = Math.hypot(a.x - b.x, a.y - b.y);
+        zoomTo(pinch.scale * (dist / pinch.dist), (a.x + b.x) / 2, (a.y + b.y) / 2);
+      } else if (pointers.size === 1) {
+        x += now.x - prev.x;
+        y += now.y - prev.y;
+        draw();
+      }
+    });
+    const lift = (e) => {
+      pointers.delete(e.pointerId);
+      if (pointers.size < 2) pinch = null;
+    };
+    frame.addEventListener("pointerup", lift);
+    frame.addEventListener("pointercancel", lift);
+    frame.addEventListener("wheel", (e) => {
+      e.preventDefault();
+      const p = local(e);
+      zoomTo(scale * Math.exp(-e.deltaY * 0.0015), p.x, p.y);
+    }, { passive: false });
+
+    draw();
+
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = (v) => {
+        if (!done) {
+          done = true;
+          img.close?.();
+          resolve(v);
+        }
+      };
+      modal(spec.title, [
+        h("div", { class: "crop-wrap" }, frame),
+        h("div", { class: "crop-controls" },
+          h("span", { text: "🔍" }), slider,
+          h("button", { class: "btn link", type: "button", text: "Reset", onclick: () => { scale = minScale; x = (frameW - img.width * scale) / 2; y = (frameH - img.height * scale) / 2; draw(); } })),
+        h("p", { class: "hint crop-hint", text: "Drag to move · pinch, scroll or use the slider to zoom" }),
+      ], [
+        { text: "Cancel" },
+        {
+          text: "Apply", cls: "brand",
+          run: async () => {
+            // map the frame back onto the original image at full quality
+            const out = h("canvas", { width: spec.w, height: spec.h });
+            const o = out.getContext("2d");
+            o.imageSmoothingQuality = "high";
+            o.drawImage(img, -x / scale, -y / scale, frameW / scale, frameH / scale, 0, 0, spec.w, spec.h);
+            let blob = await new Promise((r) => out.toBlob(r, "image/webp", 0.88));
+            if (!blob || blob.type !== "image/webp") blob = await new Promise((r) => out.toBlob(r, "image/jpeg", 0.88));
+            finish(blob);
+          },
+        },
+      ], { onClose: () => finish(null), wide: !spec.round });
+    });
   }
 
   /** center-crop + resize in the browser so uploads stay small */
