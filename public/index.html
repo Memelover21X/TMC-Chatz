@@ -63,9 +63,12 @@
     <aside class="sidebar" id="sidebar">
       <header class="server-header" id="server-header">TMC Chatz</header>
       <div class="channels-scroll" id="sidebar-body"></div>
+      <section id="voice-panel" class="voice-panel hidden"></section>
       <section class="user-panel">
         <button class="user-panel-me" id="me-button" title="Set status"></button>
-        <button class="icon-btn" id="settings-btn" title="User Settings">⚙️</button>
+        <button class="icon-btn up-btn" id="mute-btn" title="Mute">🎙️</button>
+        <button class="icon-btn up-btn" id="deaf-btn" title="Deafen">🎧</button>
+        <button class="icon-btn up-btn" id="settings-btn" title="User Settings">⚙️</button>
       </section>
     </aside>
 
@@ -76,6 +79,8 @@
         <h2 id="channel-name">globals</h2>
         <span class="divider"></span>
         <span id="channel-topic" class="topic"></span>
+        <button class="icon-btn hidden" id="call-voice-btn" title="Start Voice Call">📞</button>
+        <button class="icon-btn hidden" id="call-video-btn" title="Start Video Call">📹</button>
         <button class="icon-btn chan-menu hidden" id="chan-menu-btn" title="Settings">⚙️</button>
         <span id="conn" class="conn"></span>
         <button class="icon-btn" id="members-btn" title="Member List">👥</button>
@@ -84,6 +89,7 @@
 
       <div class="chat-body">
         <section class="chat-main">
+          <div id="call-stage" class="call-stage hidden"></div>
           <div id="friends-view" class="friends-view hidden"></div>
           <div id="messages" class="messages"></div>
           <div class="composer-wrap">
@@ -129,6 +135,7 @@
   <div id="emoji-picker" class="emoji-picker hidden"></div>
   <div id="modal-backdrop" class="modal-backdrop hidden"><div id="modal" class="modal"></div></div>
   <div id="lightbox" class="lightbox hidden"></div>
+  <div id="ring" class="ring hidden"></div>
   <div id="drop-hint" class="drop-hint hidden"><div>📎 Drop images to send them</div></div>
   <div id="toast" class="toast hidden"></div>
 

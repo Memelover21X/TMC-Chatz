@@ -31,6 +31,8 @@ No servers to manage, and it fits in the free plan.
 - **Servers:** anyone can create one and invite people with a link. The owner can create, rename and delete
   channels, rename the server, reset the invite link, kick people and delete the server.
 - **Group chats** with up to 10 friends: rename them, add people, leave.
+- **Voice & video calls:** voice channels in servers, plus 📞 / 📹 calls in DMs and group chats (with ringing).
+  Mute, deafen, camera, screen share (computers), speaking indicators, and a grid of tiles you can focus. Up to 10 people.
 - **Friends:** everyone starts with none. Add people by username, accept or decline requests, and remove friends.
 - **Direct messages** between friends (only the two of you can see them), with unread counts.
 - Unread markers and @mention badges.
@@ -104,6 +106,21 @@ The `android/` folder holds a small native Android app that wraps your live chat
    The APK appears under **Releases**. Download `tmc-chatz.apk` on your phone and install it.
 
 To build it yourself, you need Android Studio or the Android SDK: `cd android && ./gradlew assembleRelease`.
+
+## Calls: optional relay server (TURN)
+
+Calls connect people directly (WebRTC), so they don't cost anything to host. Some networks (often mobile data or
+strict wifi) block direct connections. If someone gets stuck on "connecting…", add a TURN relay. Cloudflare has one
+with a free monthly allowance:
+
+1. In the Cloudflare dashboard: **Realtime → TURN Server → Create**. Note the **Turn Token ID** and **API Token**.
+2. Add them as secrets:
+   ```bash
+   npx wrangler secret put TURN_KEY_ID
+   npx wrangler secret put TURN_KEY_API_TOKEN
+   ```
+
+The app picks them up automatically. Without them, calls use STUN only, which works on most home networks.
 
 ## How it's built
 

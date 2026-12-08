@@ -21,6 +21,9 @@ const MAX_SERVERS_JOINED = 100;
 const MAX_CHANNELS_PER_SERVER = 50;
 const MAX_GROUP_SIZE = 10;
 const CHANNEL_NAME_RE = /^[a-z0-9][a-z0-9-]{0,23}$/;
+const MAX_CALL_SIZE = 10;
+// public STUN servers (find your public address); TURN relays are optional, see /api/ice
+const STUN_SERVERS = [{ urls: ["stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302"] }];
 const QUICK_REACTIONS = ["😂", "🔥", "💀", "👍", "❤️", "🫡", "😭", "👀"];
 const MAX_TEXT = 2000;
 const MAX_TEXT_TURBO = 4000;
@@ -134,6 +137,7 @@ const ADDED_COLUMNS = [
   ["media", "h", "INTEGER"],
   ["media", "size", "INTEGER"],
   ["messages", "attachments", "TEXT"], // JSON list
+  ["server_channels", "type", "TEXT NOT NULL DEFAULT 'text'"], // text | voice
 ];
 
 // ---------------------------------------------------------------------------
@@ -506,7 +510,7 @@ export class Hub extends DurableObject {
       ownerId: s.owner_id,
       invite: s.invite,
       channels: this.all("SELECT * FROM server_channels WHERE server_id = ? ORDER BY position, name", s.id)
-        .map((c) => ({ key: `ch:${c.id}`, name: c.name, topic: c.topic })),
+        .map((c) => ({ key: `ch:${c.id}`, name: c.name, topic: c.topic, type: c.type || "text" })),
       members: this.all("SELECT user_id FROM server_members WHERE server_id = ? ORDER BY joined", s.id).map((r) => r.user_id),
     };
   }
@@ -778,6 +782,7 @@ export class Hub extends DurableObject {
     const u = s.user;
 
     if (path === "/api/ws") return this.openSocket(req, s);
+    if (path === "/api/ice" && method === "GET") return this.iceServers();
     if (path === "/api/me" && method === "GET") return json(this.privateUser(u));
     if (path === "/api/me" && method === "PATCH") return this.updateProfile(u, await readJson(req));
     if (path === "/api/logout" && method === "POST") {
@@ -1120,6 +1125,7 @@ export class Hub extends DurableObject {
             dms: this.dmsOf(u.id),
             servers: this.serversOf(u.id),
             groups: this.groupsOf(u.id),
+            voice: this.voiceFor(u),
             quickReactions: QUICK_REACTIONS,
           }),
         );
@@ -1226,6 +1232,54 @@ export class Hub extends DurableObject {
         return;
       }
 
+      // ----- calls -----
+      case "voice_join": {
+        const room = String(d.room ?? "");
+        if (!this.callable(u, room)) return err("you can't call here");
+        const already = this.voiceParticipants(room).filter((p) => p.userId !== u.id);
+        if (already.length >= MAX_CALL_SIZE) return err(`calls can have up to ${MAX_CALL_SIZE} people`);
+        // one call at a time, on one device: leave anything else first
+        if (a.voice) this.leaveVoice(ws);
+        for (const other of this.ctx.getWebSockets(u.id)) {
+          if (other !== ws && other.deserializeAttachment()?.voice) this.leaveVoice(other, "you joined a call somewhere else");
+        }
+        const voice = { room, muted: !!d.muted, deaf: !!d.deaf, video: !!d.video, screen: false, since: Date.now() };
+        ws.serializeAttachment({ ...ws.deserializeAttachment(), voice });
+        ws.send(JSON.stringify({ type: "voice_joined", room, participants: this.voiceParticipants(room) }));
+        this.pushVoice(room, { skip: ws });
+        // nobody was in this DM/group call yet: ring everyone else
+        if (!already.length && !room.startsWith("ch:")) {
+          for (const id of this.membersOf(room) || []) {
+            if (id !== u.id) this.notify(id, { type: "call_ring", room, from: u.id, video: !!d.video });
+          }
+        }
+        return;
+      }
+
+      case "voice_leave": {
+        this.leaveVoice(ws);
+        return;
+      }
+
+      case "voice_update": {
+        if (!a.voice) return;
+        const voice = { ...a.voice };
+        for (const k of ["muted", "deaf", "video", "screen"]) if (k in d) voice[k] = !!d[k];
+        ws.serializeAttachment({ ...a, voice });
+        this.pushVoice(voice.room);
+        return;
+      }
+
+      // WebRTC connection messages (offers, answers, network candidates) between two people in the same call
+      case "rtc": {
+        if (!a.voice) return;
+        const data = JSON.stringify(d.data ?? null);
+        if (data.length > 30_000) return;
+        const target = this.voiceSockets(a.voice.room).find((x) => x.deserializeAttachment().userId === String(d.to ?? ""));
+        if (target) target.send(`{"type":"rtc","from":${JSON.stringify(u.id)},"data":${data}}`);
+        return;
+      }
+
       // ----- servers -----
       case "server_create": {
         const name = oneLine(d.name, 50);
@@ -1273,6 +1327,7 @@ export class Hub extends DurableObject {
         if (s.owner_id === u.id) return err("you own this server: delete it instead (or it'd have no owner)");
         this.sql.exec("DELETE FROM server_members WHERE server_id = ? AND user_id = ?", s.id, u.id);
         this.pushServer(s.id, [u.id]);
+        this.enforceVoiceAccess();
         return;
       }
 
@@ -1282,6 +1337,7 @@ export class Hub extends DurableObject {
         if (!s || who === u.id) return;
         this.sql.exec("DELETE FROM server_members WHERE server_id = ? AND user_id = ?", s.id, who);
         this.pushServer(s.id, [who]);
+        this.enforceVoiceAccess();
         return;
       }
 
@@ -1309,6 +1365,7 @@ export class Hub extends DurableObject {
         this.sql.exec("DELETE FROM server_members WHERE server_id = ?", s.id);
         this.sql.exec("DELETE FROM servers WHERE id = ?", s.id);
         this.pushServer(s.id, members);
+        this.enforceVoiceAccess();
         return;
       }
 
@@ -1321,7 +1378,8 @@ export class Hub extends DurableObject {
         const count = this.one("SELECT COUNT(*) AS n, COALESCE(MAX(position), 0) AS p FROM server_channels WHERE server_id = ?", s.id);
         if (count.n >= MAX_CHANNELS_PER_SERVER) return err("that's a lot of channels already 😅");
         const id = randomId();
-        this.sql.exec("INSERT INTO server_channels (id, server_id, name, topic, position) VALUES (?, ?, ?, ?, ?)", id, s.id, name, oneLine(d.topic, 120), count.p + 1);
+        const type = d.channelType === "voice" ? "voice" : "text";
+        this.sql.exec("INSERT INTO server_channels (id, server_id, name, topic, position, type) VALUES (?, ?, ?, ?, ?, ?)", id, s.id, name, oneLine(d.topic, 120), count.p + 1, type);
         this.pushServer(s.id);
         ws.send(JSON.stringify({ type: "open", channel: `ch:${id}` }));
         return;
@@ -1339,6 +1397,7 @@ export class Hub extends DurableObject {
           }
           this.deleteChat(key);
           this.sql.exec("DELETE FROM server_channels WHERE id = ?", c.id);
+          this.enforceVoiceAccess();
         } else {
           const name = Hub.channelName(d.name);
           if (!name) return err("channel names: a–z, 0–9 and dashes, max 24 characters");
@@ -1402,6 +1461,7 @@ export class Hub extends DurableObject {
         }
         this.pushGroup(g.id, [u.id]);
         if (left.length) this.systemNote(`g:${g.id}`, u.id, "left the group 👋");
+        this.enforceVoiceAccess();
         return;
       }
 
@@ -1444,6 +1504,7 @@ export class Hub extends DurableObject {
         const [a, b] = Hub.pair(u.id, other);
         this.sql.exec("DELETE FROM friendships WHERE a = ? AND b = ?", a, b);
         this.pushFriends(u.id, other);
+        this.enforceVoiceAccess();
         return;
       }
     }
@@ -1454,6 +1515,92 @@ export class Hub extends DurableObject {
     this.sql.exec("UPDATE friendships SET status = 'accepted', created = ? WHERE a = ? AND b = ?", Date.now(), a, b);
     this.pushFriends(u.id, otherId);
     this.notify(otherId, { type: "friend_event", kind: "accepted", userId: u.id });
+  }
+
+  // =====================================================================
+  // Calls. Audio/video go straight between the people in the call (WebRTC);
+  // the Hub only tracks who's in which call and passes connection messages.
+  // Call state lives on each WebSocket's attachment so it survives hibernation.
+  // Rooms are chat keys: a voice channel ("ch:<id>"), a DM or a group chat.
+  // =====================================================================
+  async iceServers() {
+    const { TURN_KEY_ID: id, TURN_KEY_API_TOKEN: token } = this.env;
+    if (id && token) {
+      try {
+        const r = await fetch(`https://rtc.live.cloudflare.com/v1/turn/keys/${id}/credentials/generate-ice-servers`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+          body: JSON.stringify({ ttl: 86400 }),
+        });
+        if (r.ok) {
+          const data = await r.json();
+          if (Array.isArray(data.iceServers)) return json({ iceServers: [...STUN_SERVERS, ...data.iceServers], turn: true });
+        }
+      } catch {
+        /* fall back to STUN only */
+      }
+    }
+    return json({ iceServers: STUN_SERVERS, turn: false });
+  }
+
+  /** can this chat have a call? voice channels, DMs with friends, and group chats */
+  callable(u, room) {
+    if (!this.canRead(u, room)) return false;
+    const dm = Hub.dmMembers(room);
+    if (dm) return this.areFriends(dm[0], dm[1]);
+    if (room.startsWith("g:")) return true;
+    if (room.startsWith("ch:")) return this.one("SELECT type FROM server_channels WHERE id = ?", room.slice(3))?.type === "voice";
+    return false;
+  }
+
+  voiceSockets(room, exclude) {
+    return this.ctx.getWebSockets().filter((ws) => ws !== exclude && ws.deserializeAttachment()?.voice?.room === room);
+  }
+  voiceParticipants(room, exclude) {
+    return this.voiceSockets(room, exclude)
+      .map((ws) => ({ userId: ws.deserializeAttachment().userId, ...ws.deserializeAttachment().voice }))
+      .sort((x, y) => x.since - y.since)
+      .map(({ userId, muted, deaf, video, screen, since }) => ({ userId, muted, deaf, video, screen, since }));
+  }
+  /**
+   * tell everyone who can see this chat who's in its call.
+   * `gone`: a socket that's closing (left out of the list); `skip`: don't send to this socket
+   */
+  pushVoice(room, { gone, skip } = {}) {
+    this.sendTo(room, { type: "voice_state", room, participants: this.voiceParticipants(room, gone) }, skip || gone);
+  }
+  /** every ongoing call this user can see (for the sidebar on connect) */
+  voiceFor(u) {
+    const rooms = new Map();
+    for (const ws of this.ctx.getWebSockets()) {
+      const v = ws.deserializeAttachment()?.voice;
+      if (v && !rooms.has(v.room) && this.canRead(u, v.room)) rooms.set(v.room, this.voiceParticipants(v.room));
+    }
+    return Object.fromEntries(rooms);
+  }
+  /** take a socket out of its call */
+  leaveVoice(ws, notifyText) {
+    const a = ws.deserializeAttachment();
+    if (!a?.voice) return;
+    const room = a.voice.room;
+    ws.serializeAttachment({ ...a, voice: null });
+    if (notifyText) {
+      try {
+        ws.send(JSON.stringify({ type: "voice_kicked", room, text: notifyText }));
+      } catch {
+        /* gone */
+      }
+    }
+    this.pushVoice(room);
+  }
+  /** remove people who can no longer be in a call (channel deleted, kicked, unfriended...) */
+  enforceVoiceAccess() {
+    for (const ws of this.ctx.getWebSockets()) {
+      const a = ws.deserializeAttachment();
+      if (!a?.voice) continue;
+      const u = this.user(a.userId);
+      if (!u || !this.callable(u, a.voice.room)) this.leaveVoice(ws, "the call ended for you");
+    }
   }
 
   tooFast(userId) {
@@ -1482,6 +1629,7 @@ export class Hub extends DurableObject {
     } catch {
       /* already closed */
     }
+    if (a?.voice) this.pushVoice(a.voice.room, { gone: ws });
     if (!a?.ready) return;
     const u = this.user(a.userId);
     if (u && this.presence(u, ws) === "offline") this.pushUser(u.id, ws);

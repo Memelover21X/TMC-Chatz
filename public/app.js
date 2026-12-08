@@ -406,6 +406,12 @@
         S.dms = new Map((m.dms || []).map((d) => [d.channel, d.last]));
         S.servers = new Map((m.servers || []).map((x) => [x.id, x]));
         S.groups = new Map((m.groups || []).map((x) => [x.id, x]));
+        S.voice = new Map(Object.entries(m.voice || {}));
+        // reconnected mid-call: rejoin (everyone reconnects to us with fresh connections)
+        if (S.call) {
+          for (const id of [...S.call.peers.keys()]) closePeer(id);
+          send({ type: "voice_join", room: S.call.room, video: !!S.call.camTrack, muted: S.selfMute, deaf: S.selfDeaf });
+        }
         S.quick = m.quickReactions || S.quick;
         S.msgs.clear();
         S.hasMore.clear();
@@ -459,6 +465,13 @@
         openChannel(m.channel);
         break;
       }
+      case "voice_joined":
+      case "voice_state":
+      case "voice_kicked":
+      case "call_ring":
+      case "rtc":
+        onVoiceMessage(m);
+        break;
       case "invite_info": {
         showInvite(m);
         break;
@@ -676,11 +689,15 @@
       fill(header, h("span", { class: "sh-name", text: sv.name }), h("span", { class: "chev", text: "⌄" }));
       header.classList.add("clickable");
       header.onclick = (e) => { e.stopPropagation(); serverMenu(sv, header); };
+      const text = sv.channels.filter((c) => c.type !== "voice"), voice = sv.channels.filter((c) => c.type === "voice");
       fill(body,
         h("div", { class: "category" }, h("span", { text: "⌄ Text Channels" }),
-          owns(sv) ? h("button", { class: "icon-btn small", title: "Create Channel", text: "＋", onclick: () => createChannelDialog(sv) }) : null),
-        h("ul", { class: "channel-list" }, ...sv.channels.map((c) =>
-          channelRow(c.key, c.name, { topic: c.topic, gear: owns(sv) ? () => channelEditDialog(sv, c) : null }))));
+          owns(sv) ? h("button", { class: "icon-btn small", title: "Create Channel", text: "＋", onclick: () => createChannelDialog(sv, "text") }) : null),
+        h("ul", { class: "channel-list" }, ...text.map((c) =>
+          channelRow(c.key, c.name, { topic: c.topic, gear: owns(sv) ? () => channelEditDialog(sv, c) : null }))),
+        voice.length || owns(sv) ? h("div", { class: "category" }, h("span", { text: "⌄ Voice Channels" }),
+          owns(sv) ? h("button", { class: "icon-btn small", title: "Create Voice Channel", text: "＋", onclick: () => createChannelDialog(sv, "voice") }) : null) : null,
+        h("ul", { class: "channel-list voice-list" }, ...voice.map((c) => voiceChannelRow(sv, c))));
     } else {
       fill(header, h("span", { class: "sh-name", text: "Direct Messages" }));
       const incoming = [...S.friends.values()].filter((f) => f.status === "incoming").length;
@@ -705,11 +722,14 @@
             if (v.type === "dm") {
               const u = userOf(v.id);
               return h("li", { class: cls, onclick: () => openChannel(key), title: nameOf(u) },
-                avatarEl(u, 32, u.presence), h("span", { class: "dm-name", text: nameOf(u) }), count ? h("span", { class: "badge", text: count }) : null);
+                avatarEl(u, 32, u.presence), h("span", { class: "dm-name", text: nameOf(u) }),
+                participantsOf(key).length ? h("span", { class: "in-call", title: "Call in progress", text: "📞" }) : null,
+                count ? h("span", { class: "badge", text: count }) : null);
             }
             return h("li", { class: cls, onclick: () => openChannel(key), title: groupName(v.g) },
               groupAvatar(v.g, 32),
               h("span", { class: "dm-text" }, h("span", { class: "dm-name", text: groupName(v.g) }), h("span", { class: "dm-sub", text: `${v.g.members.length} members` })),
+              participantsOf(key).length ? h("span", { class: "in-call", title: "Call in progress", text: "📞" }) : null,
               count ? h("span", { class: "badge", text: count }) : null);
           }),
           list.length ? null : h("li", { class: "dm-empty", text: "no friends yet: open Friends to add some 👋" })));
@@ -747,7 +767,7 @@
         menuBtn.onclick = (e) => { e.stopPropagation(); groupMenu(g, menuBtn); };
       }
     } else {
-      icon.textContent = c === "friends" ? "👋" : "#";
+      icon.textContent = c === "friends" ? "👋" : isVoiceChannel(c) ? "🔊" : "#";
       if (c === GLOBAL) topic = S.channels.find((x) => x.name === GLOBAL)?.topic || "";
       if (isServerChannel(c)) {
         const sv = serverOfChannel(c);
@@ -768,6 +788,7 @@
     $("#composer").classList.toggle("locked", locked);
     $("#input").placeholder = locked ? `you're not friends with ${channelTitle()} right now`
       : isDm(c) ? `Message @${channelTitle()}` : isGroup(c) ? `Message ${channelTitle()}` : `Message #${channelTitle()}`;
+    renderVoiceButtons();
     const prefix = isDm(c) ? "@" : c === "friends" || isGroup(c) ? "" : "#";
     if (!document.hidden) document.title = `${prefix}${channelTitle()} · TMC Chatz`;
   }
@@ -778,9 +799,20 @@
     if (!validChannel(name)) name = "friends";
     if (name === "friends") return openFriends();
     $("#friends-view").classList.add("hidden");
+    S.lastIn.set(spaceOf(name), name);
+    if (isVoiceChannel(name)) {
+      S.channel = name;
+      S.editing = null;
+      history.replaceState(null, "", "#" + encodeURIComponent(name));
+      $("#messages").classList.add("hidden");
+      $(".composer-wrap").classList.add("hidden");
+      renderChannels();
+      renderMembers();
+      renderStage();
+      return;
+    }
     $("#messages").classList.remove("hidden");
     $(".composer-wrap").classList.remove("hidden");
-    S.lastIn.set(spaceOf(name), name);
     if (name === S.channel && !force && S.msgs.has(name)) return;
     S.channel = name;
     S.unread.delete(name);
@@ -791,6 +823,7 @@
     renderChannels();
     renderMembers();
     renderTyping();
+    renderStage();
     if (S.msgs.has(name)) {
       renderMessages();
       scrollToBottom();
@@ -889,11 +922,21 @@
     ], [{ text: "Done", cls: "brand" }]);
   }
 
-  function createChannelDialog(sv) {
-    const name = h("input", { class: "input", maxlength: 24, placeholder: "new-channel" });
+  function createChannelDialog(sv, type = "text") {
+    const name = h("input", { class: "input", maxlength: 24, placeholder: type === "voice" ? "hangout" : "new-channel" });
     const topic = h("input", { class: "input", maxlength: 120, placeholder: "what's it about? (optional)" });
-    const go = () => send({ type: "channel_create", serverId: sv.id, name: name.value, topic: topic.value });
-    const close = modal("Create Channel", [field("Channel Name", name), field("Topic", topic)],
+    const choice = (value, icon, title, sub) => {
+      const radio = h("input", { type: "radio", name: "chtype", value });
+      radio.checked = value === type;
+      radio.addEventListener("change", () => { type = value; name.placeholder = value === "voice" ? "hangout" : "new-channel"; });
+      return h("label", { class: "type-choice" }, h("span", { class: "tc-icon", text: icon }), h("span", { class: "tc-text" }, h("b", { text: title }), h("small", { text: sub })), radio);
+    };
+    const go = () => send({ type: "channel_create", serverId: sv.id, name: name.value, topic: topic.value, channelType: type });
+    const close = modal("Create Channel", [
+      h("div", { class: "field" }, h("span", { class: "field-label", text: "Channel Type" }),
+        choice("text", "#", "Text", "Send messages, images, GIFs and emoji"),
+        choice("voice", "🔊", "Voice", "Hang out together with voice, video and screen share")),
+      field("Channel Name", name), field("Topic", topic)],
       [{ text: "Cancel" }, { text: "Create Channel", cls: "brand", run: go }]);
     name.addEventListener("keydown", (e) => e.key === "Enter" && (go(), close()));
     if (innerWidth > 760) name.focus();
@@ -980,6 +1023,8 @@
     $("#messages").classList.add("hidden");
     $(".composer-wrap").classList.add("hidden");
     $("#friends-view").classList.remove("hidden");
+    $("#call-stage").classList.add("hidden");
+    $(".chat-main").classList.remove("with-call");
     $("#sidebar").classList.remove("open");
     updateScrim();
     renderChannels();
@@ -2364,6 +2409,473 @@
   }
 
   // =====================================================================
+  // Calls: voice channels in servers, and calls in DMs / group chats.
+  // Audio and video go directly between people (WebRTC, one connection per
+  // person). The server only says who's in a call and passes the
+  // connection setup messages ("rtc") between them.
+  // =====================================================================
+  const CAM = { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 24 }, facingMode: "user" };
+  S.voice = new Map(); // room -> participants [{ userId, muted, deaf, video, screen, since }]
+  S.call = null; // the call you're in
+  S.speaking = new Set();
+  S.selfMute = localStorage.getItem("tmc-mute") === "1";
+  S.selfDeaf = localStorage.getItem("tmc-deaf") === "1";
+  let stageFocus = null;
+  const canShareScreen = !!navigator.mediaDevices?.getDisplayMedia && !isTouch;
+  const isVoiceChannel = (key) => isServerChannel(key) && serverOfChannel(key)?.channels.find((c) => c.key === key)?.type === "voice";
+  const roomTitle = (room) => (isVoiceChannel(room) ? `🔊 ${channelTitle(room)}` : isDm(room) ? `@${channelTitle(room)}` : channelTitle(room));
+  const participantsOf = (room) => S.voice.get(room) || [];
+  const callBridge = () => (window.TMCApp && typeof TMCApp.callStarted === "function" ? TMCApp : null);
+
+  async function joinCall(room, { video = false } = {}) {
+    if (S.call?.room === room) return openChannel(room);
+    if (S.call) leaveCall();
+    if (!navigator.mediaDevices?.getUserMedia) return toast("calls need a secure (https) connection");
+    let local;
+    try {
+      local = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: video ? CAM : false });
+    } catch (e) {
+      if (video) {
+        try {
+          local = await navigator.mediaDevices.getUserMedia({ audio: true });
+          toast("couldn't use your camera, joining with voice only");
+        } catch { /* handled below */ }
+      }
+      if (!local) return toast("couldn't use your microphone. Allow microphone access for TMC Chatz and try again 🎙️");
+    }
+    let ice = [{ urls: "stun:stun.l.google.com:19302" }];
+    try { ice = (await api("/api/ice")).iceServers; } catch { /* STUN only */ }
+    S.call = {
+      room, local, ice, peers: new Map(), chains: new Map(),
+      camTrack: local.getVideoTracks()[0] || null, screenTrack: null, facing: "user",
+    };
+    applyLocalAudio();
+    startMeter(S.me.id, new MediaStream(local.getAudioTracks()));
+    send({ type: "voice_join", room, video: !!S.call.camTrack, muted: S.selfMute, deaf: S.selfDeaf });
+    callBridge()?.callStarted(roomTitle(room));
+    stopRing();
+    openChannel(room, true);
+    renderCallUI();
+  }
+
+  function leaveCall(tellServer = true) {
+    if (!S.call) return;
+    if (tellServer) send({ type: "voice_leave" });
+    for (const id of [...S.call.peers.keys()]) closePeer(id);
+    for (const t of S.call.local.getTracks()) t.stop();
+    S.call.camTrack?.stop();
+    S.call.screenTrack?.stop();
+    stopMeter(S.me.id);
+    S.call = null;
+    S.speaking.clear();
+    stageFocus = null;
+    callBridge()?.callEnded();
+    renderCallUI();
+  }
+
+  const currentVideo = () => S.call?.screenTrack || S.call?.camTrack || null;
+  function applyLocalAudio() {
+    for (const t of S.call?.local.getAudioTracks() || []) t.enabled = !(S.selfMute || S.selfDeaf);
+    for (const p of S.call?.peers.values() || []) p.audio.muted = S.selfDeaf;
+  }
+  function pushMyVoiceState() {
+    if (!S.call) return;
+    send({ type: "voice_update", muted: S.selfMute, deaf: S.selfDeaf, video: !!S.call.camTrack, screen: !!S.call.screenTrack });
+  }
+  async function swapVideo() {
+    const track = currentVideo();
+    for (const p of S.call.peers.values()) await p.videoT?.sender.replaceTrack(track).catch(() => {});
+    pushMyVoiceState();
+    renderCallUI();
+  }
+
+  function toggleMute() {
+    if (S.selfDeaf) { S.selfDeaf = false; S.selfMute = false; } else S.selfMute = !S.selfMute;
+    localStorage.setItem("tmc-mute", S.selfMute ? "1" : "0");
+    localStorage.setItem("tmc-deaf", S.selfDeaf ? "1" : "0");
+    applyLocalAudio();
+    pushMyVoiceState();
+    renderCallUI();
+  }
+  function toggleDeafen() {
+    S.selfDeaf = !S.selfDeaf;
+    localStorage.setItem("tmc-deaf", S.selfDeaf ? "1" : "0");
+    applyLocalAudio();
+    pushMyVoiceState();
+    renderCallUI();
+  }
+  async function toggleCamera() {
+    if (!S.call) return;
+    if (S.call.camTrack) {
+      S.call.camTrack.stop();
+      S.call.camTrack = null;
+    } else {
+      try {
+        S.call.camTrack = (await navigator.mediaDevices.getUserMedia({ video: { ...CAM, facingMode: S.call.facing } })).getVideoTracks()[0];
+      } catch {
+        return toast("couldn't use your camera. Allow camera access and try again 📷");
+      }
+    }
+    await swapVideo();
+  }
+  async function flipCamera() {
+    if (!S.call?.camTrack) return;
+    S.call.facing = S.call.facing === "user" ? "environment" : "user";
+    S.call.camTrack.stop();
+    try {
+      S.call.camTrack = (await navigator.mediaDevices.getUserMedia({ video: { ...CAM, facingMode: S.call.facing } })).getVideoTracks()[0];
+    } catch {
+      S.call.camTrack = null;
+    }
+    await swapVideo();
+  }
+  async function toggleScreen() {
+    if (!S.call) return;
+    if (S.call.screenTrack) {
+      S.call.screenTrack.stop();
+      S.call.screenTrack = null;
+    } else {
+      try {
+        S.call.screenTrack = (await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 15 }, audio: false })).getVideoTracks()[0];
+        S.call.screenTrack.onended = () => { if (S.call?.screenTrack) { S.call.screenTrack = null; swapVideo(); } };
+      } catch {
+        return; // picker cancelled
+      }
+    }
+    await swapVideo();
+  }
+
+  // ---------- connections to each person ----------
+  function createPeer(peerId, offerer) {
+    const pc = new RTCPeerConnection({ iceServers: S.call.ice });
+    const peer = { pc, offerer, stream: new MediaStream(), audio: new Audio(), audioT: null, videoT: null };
+    peer.audio.autoplay = true;
+    peer.audio.srcObject = peer.stream;
+    peer.audio.muted = S.selfDeaf;
+    pc.onicecandidate = (e) => e.candidate && send({ type: "rtc", to: peerId, data: { candidate: e.candidate.toJSON() } });
+    pc.ontrack = (e) => {
+      peer.stream.addTrack(e.track);
+      if (e.track.kind === "audio") {
+        peer.audio.play().catch(() => {});
+        startMeter(peerId, new MediaStream([e.track]));
+      }
+      e.track.onunmute = () => renderStage();
+      renderStage();
+    };
+    pc.onconnectionstatechange = () => {
+      if (pc.connectionState === "failed" && offerer) {
+        pc.restartIce();
+        makeOffer(peerId);
+      }
+      renderStage();
+      renderVoicePanel();
+    };
+    S.call.peers.set(peerId, peer);
+    if (offerer) {
+      const mic = S.call.local.getAudioTracks()[0];
+      peer.audioT = pc.addTransceiver(mic || "audio", { direction: "sendrecv" });
+      peer.videoT = pc.addTransceiver(currentVideo() || "video", { direction: "sendrecv" });
+      makeOffer(peerId);
+    }
+    return peer;
+  }
+  async function makeOffer(peerId) {
+    const peer = S.call?.peers.get(peerId);
+    if (!peer) return;
+    await peer.pc.setLocalDescription(await peer.pc.createOffer());
+    send({ type: "rtc", to: peerId, data: { sdp: peer.pc.localDescription.toJSON() } });
+  }
+  function closePeer(peerId) {
+    const peer = S.call?.peers.get(peerId);
+    if (!peer) return;
+    peer.pc.close();
+    peer.audio.srcObject = null;
+    S.call.peers.delete(peerId);
+    stopMeter(peerId);
+    S.speaking.delete(peerId);
+  }
+  /** connection messages from one person are handled strictly in order */
+  function onRtc(from, data) {
+    if (!S.call) return;
+    const prev = S.call.chains.get(from) || Promise.resolve();
+    const next = prev.then(() => handleRtc(from, data)).catch((e) => console.warn("rtc", e));
+    S.call.chains.set(from, next);
+  }
+  async function handleRtc(from, data) {
+    if (!S.call) return;
+    let peer = S.call.peers.get(from);
+    if (data.sdp?.type === "offer") {
+      // a fresh offer (they joined or reconnected) replaces any old connection
+      if (peer) closePeer(from);
+      peer = createPeer(from, false);
+      await peer.pc.setRemoteDescription(data.sdp);
+      for (const t of peer.pc.getTransceivers()) {
+        t.direction = "sendrecv";
+        if (t.receiver.track.kind === "audio" && !peer.audioT) {
+          peer.audioT = t;
+          await t.sender.replaceTrack(S.call.local.getAudioTracks()[0] || null);
+        } else if (t.receiver.track.kind === "video" && !peer.videoT) {
+          peer.videoT = t;
+          await t.sender.replaceTrack(currentVideo());
+        }
+      }
+      await peer.pc.setLocalDescription(await peer.pc.createAnswer());
+      send({ type: "rtc", to: from, data: { sdp: peer.pc.localDescription.toJSON() } });
+    } else if (data.sdp?.type === "answer") {
+      if (peer && peer.pc.signalingState === "have-local-offer") await peer.pc.setRemoteDescription(data.sdp);
+    } else if (data.candidate && peer) {
+      await peer.pc.addIceCandidate(data.candidate).catch(() => {});
+    }
+  }
+
+  // ---------- who's talking ----------
+  let audioCtx = null;
+  const meters = new Map();
+  function startMeter(id, stream) {
+    try {
+      audioCtx ||= new (window.AudioContext || window.webkitAudioContext)();
+      audioCtx.resume?.();
+      stopMeter(id);
+      const src = audioCtx.createMediaStreamSource(stream);
+      const an = audioCtx.createAnalyser();
+      an.fftSize = 512;
+      src.connect(an);
+      meters.set(id, { an, src, buf: new Uint8Array(an.fftSize), level: 0 });
+    } catch { /* no Web Audio: no speaking rings */ }
+  }
+  function stopMeter(id) {
+    const m = meters.get(id);
+    if (m) { try { m.src.disconnect(); } catch { /* ok */ } meters.delete(id); }
+  }
+  setInterval(() => {
+    if (!S.call) return;
+    let changed = false;
+    for (const [id, m] of meters) {
+      m.an.getByteTimeDomainData(m.buf);
+      let sum = 0;
+      for (const v of m.buf) { const x = (v - 128) / 128; sum += x * x; }
+      m.level = m.level * 0.6 + Math.sqrt(sum / m.buf.length) * 0.4;
+      const silenced = id === S.me.id ? S.selfMute || S.selfDeaf : participantsOf(S.call.room).find((p) => p.userId === id)?.muted;
+      const talking = m.level > 0.025 && !silenced;
+      if (talking !== S.speaking.has(id)) { talking ? S.speaking.add(id) : S.speaking.delete(id); changed = true; }
+    }
+    if (changed) for (const el of $$("[data-speaker]")) el.classList.toggle("speaking", S.speaking.has(el.dataset.speaker));
+  }, 120);
+
+  // ---------- ringing (DM & group calls) ----------
+  let ringTimer = null, ringStop = null;
+  function showRing(room, from, video) {
+    if (S.call?.room === room) return;
+    const u = userOf(from);
+    const box = $("#ring");
+    fill(box,
+      avatarEl(u, 56, null),
+      h("div", { class: "ring-text" }, h("b", { text: nameOf(u) }), h("span", { text: `${video ? "📹 video" : "📞"} call${isGroup(room) ? ` in ${channelTitle(room)}` : ""}` })),
+      h("div", { class: "ring-btns" },
+        h("button", { class: "round-btn no big", title: "Decline", text: "✕", onclick: stopRing }),
+        h("button", { class: "round-btn ok big", title: "Join (voice)", text: "📞", onclick: () => joinCall(room) }),
+        video ? h("button", { class: "round-btn ok big", title: "Join with video", text: "📹", onclick: () => joinCall(room, { video: true }) }) : null));
+    box.dataset.room = room;
+    box.classList.remove("hidden");
+    // a gentle two-tone ring, every 2.5s, for up to 30s
+    clearInterval(ringTimer);
+    clearTimeout(ringStop);
+    const beep = () => {
+      try {
+        audioCtx ||= new (window.AudioContext || window.webkitAudioContext)();
+        const now = audioCtx.currentTime;
+        for (const [f, t] of [[523, 0], [659, 0.18]]) {
+          const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+          o.frequency.value = f;
+          g.gain.setValueAtTime(0.0001, now + t);
+          g.gain.exponentialRampToValueAtTime(0.15, now + t + 0.02);
+          g.gain.exponentialRampToValueAtTime(0.0001, now + t + 0.3);
+          o.connect(g).connect(audioCtx.destination);
+          o.start(now + t);
+          o.stop(now + t + 0.32);
+        }
+      } catch { /* no sound, the pop-up still shows */ }
+    };
+    beep();
+    ringTimer = setInterval(beep, 2500);
+    ringStop = setTimeout(stopRing, 30000);
+  }
+  function stopRing() {
+    clearInterval(ringTimer);
+    clearTimeout(ringStop);
+    $("#ring").classList.add("hidden");
+  }
+
+  // ---------- incoming server messages about calls ----------
+  function onVoiceMessage(m) {
+    if (m.type === "voice_joined") {
+      S.voice.set(m.room, m.participants);
+      for (const p of m.participants) if (p.userId !== S.me.id && !S.call?.peers.has(p.userId)) createPeer(p.userId, true);
+    } else if (m.type === "voice_state") {
+      if (m.participants.length) S.voice.set(m.room, m.participants);
+      else S.voice.delete(m.room);
+      if (S.call?.room === m.room) {
+        const ids = new Set(m.participants.map((p) => p.userId));
+        for (const id of [...S.call.peers.keys()]) if (!ids.has(id)) closePeer(id);
+      }
+      if ($("#ring").dataset.room === m.room && !m.participants.length) stopRing();
+    } else if (m.type === "voice_kicked") {
+      if (S.call?.room === m.room) { leaveCall(false); toast(m.text || "you were removed from the call"); }
+    } else if (m.type === "call_ring") {
+      showRing(m.room, m.from, m.video);
+    } else if (m.type === "rtc") {
+      onRtc(m.from, m.data);
+    }
+    renderCallUI();
+  }
+
+  // ---------- drawing it all ----------
+  function renderCallUI() {
+    renderChannels();
+    renderStage();
+    renderVoicePanel();
+    renderVoiceButtons();
+  }
+
+  function renderVoiceButtons() {
+    const mute = $("#mute-btn"), deaf = $("#deaf-btn");
+    mute.classList.toggle("off", S.selfMute || S.selfDeaf);
+    mute.title = S.selfMute || S.selfDeaf ? "Unmute" : "Mute";
+    deaf.classList.toggle("off", S.selfDeaf);
+    deaf.title = S.selfDeaf ? "Undeafen" : "Deafen";
+    // call buttons in DM / group headers
+    const room = S.channel;
+    const can = (isDm(room) && friendStatus(dmPartner(room)) === "friends") || isGroup(room);
+    $("#call-voice-btn").classList.toggle("hidden", !can);
+    $("#call-video-btn").classList.toggle("hidden", !can);
+  }
+
+  function renderVoicePanel() {
+    const panel = $("#voice-panel");
+    panel.classList.toggle("hidden", !S.call);
+    if (!S.call) return;
+    const peers = [...S.call.peers.values()];
+    const connecting = peers.some((p) => !["connected", "completed"].includes(p.pc.connectionState));
+    fill(panel,
+      h("div", { class: "vp-info", onclick: () => openChannel(S.call.room) },
+        h("div", { class: "vp-status" + (connecting ? " connecting" : ""), text: connecting ? "Connecting…" : "Voice Connected" }),
+        h("div", { class: "vp-room", text: roomTitle(S.call.room) })),
+      h("div", { class: "vp-btns" },
+        h("button", { class: "icon-btn" + (S.call.camTrack ? " on" : ""), title: S.call.camTrack ? "Turn off camera" : "Turn on camera", text: "📹", onclick: toggleCamera }),
+        canShareScreen ? h("button", { class: "icon-btn" + (S.call.screenTrack ? " on" : ""), title: S.call.screenTrack ? "Stop sharing" : "Share your screen", text: "🖥️", onclick: toggleScreen }) : null,
+        h("button", { class: "icon-btn hangup", title: "Disconnect", text: "📞", onclick: () => leaveCall() })));
+  }
+
+  /** the call screen: a grid of people, like a voice channel on Discord */
+  const tiles = new Map(); // userId -> { el, video }
+  function renderStage() {
+    const stage = $("#call-stage");
+    const room = S.channel;
+    const full = isVoiceChannel(room);
+    const people = participantsOf(room);
+    const inThis = S.call?.room === room;
+    const show = full || ((isDm(room) || isGroup(room)) && (people.length || inThis));
+    stage.classList.toggle("hidden", !show);
+    stage.classList.toggle("full", full);
+    $(".chat-main").classList.toggle("with-call", !!show && !full);
+    if (!show) return;
+
+    if (!inThis) {
+      // not in this call: preview of who's there + join buttons
+      for (const t of tiles.values()) t.video.srcObject = null;
+      tiles.clear();
+      fill(stage, h("div", { class: "stage-join" },
+        h("div", { class: "stage-avatars" }, ...people.map((p) => avatarEl(userOf(p.userId), 64, null))),
+        h("h2", { text: people.length ? `${people.length} ${people.length === 1 ? "person is" : "people are"} in ${full ? "this voice channel" : "the call"}` : `🔊 ${channelTitle(room)}` }),
+        h("p", { text: people.length ? people.map((p) => nameOf(userOf(p.userId))).join(", ") : "No one's here yet. Hop in and others can join you." }),
+        h("div", { class: "btn-row" },
+          h("button", { class: "btn green", text: full ? "🎙️ Join Voice" : "📞 Join Call", onclick: () => joinCall(room) }),
+          h("button", { class: "btn", text: "📹 Join with Video", onclick: () => joinCall(room, { video: true }) }))));
+      return;
+    }
+
+    // in this call: tiles (reused so video keeps playing) + controls
+    const ids = people.map((p) => p.userId);
+    if (!ids.includes(S.me.id)) ids.unshift(S.me.id);
+    for (const [id, t] of tiles) if (!ids.includes(id)) { t.video.srcObject = null; tiles.delete(id); }
+    if (stageFocus && !ids.includes(stageFocus)) stageFocus = null;
+    const grid = $(".stage-grid", stage) || h("div", { class: "stage-grid" });
+    const els = ids.map((id) => tileFor(id));
+    grid.replaceChildren(...els);
+    const n = ids.length;
+    grid.style.setProperty("--cols", stageFocus ? 1 : n <= 1 ? 1 : n <= 4 ? 2 : n <= 9 ? 3 : 4);
+    grid.classList.toggle("focused", !!stageFocus);
+    const ctrl = (icon, title, on, fn, cls = "") => h("button", { class: `ctrl ${cls}${on ? " on" : ""}`, title, text: icon, onclick: fn });
+    const controls = h("div", { class: "stage-controls" },
+      ctrl(S.call.camTrack ? "📹" : "📷", S.call.camTrack ? "Turn off camera" : "Turn on camera", !!S.call.camTrack, toggleCamera),
+      S.call.camTrack && isTouch ? ctrl("🔄", "Flip camera", false, flipCamera) : null,
+      canShareScreen ? ctrl("🖥️", S.call.screenTrack ? "Stop sharing" : "Share your screen", !!S.call.screenTrack, toggleScreen) : null,
+      ctrl("🎙️", S.selfMute || S.selfDeaf ? "Unmute" : "Mute", false, toggleMute, S.selfMute || S.selfDeaf ? "muted" : ""),
+      ctrl("🎧", S.selfDeaf ? "Undeafen" : "Deafen", false, toggleDeafen, S.selfDeaf ? "muted" : ""),
+      ctrl("📞", "Disconnect", false, () => leaveCall(), "hangup"));
+    if (!stage.contains(grid)) fill(stage, grid, controls);
+    else stage.replaceChild(controls, $(".stage-controls", stage));
+  }
+
+  function tileFor(id) {
+    const u = userOf(id);
+    const me = id === S.me.id;
+    const p = participantsOf(S.call.room).find((x) => x.userId === id) || {};
+    const showVideo = me ? !!currentVideo() : p.video || p.screen;
+    let t = tiles.get(id);
+    if (!t) {
+      const video = h("video", { autoplay: true, playsinline: true, muted: true });
+      video.muted = true; // audio plays separately
+      t = { el: h("div", { class: "tile", dataset: { speaker: id }, onclick: () => { stageFocus = stageFocus === id ? null : id; renderStage(); } }), video };
+      tiles.set(id, t);
+    }
+    // video source
+    const stream = me ? (currentVideo() ? new MediaStream([currentVideo()]) : null) : S.call.peers.get(id)?.stream || null;
+    if (me) {
+      const cur = t.video.srcObject?.getVideoTracks?.()[0];
+      if (cur !== currentVideo()) t.video.srcObject = stream;
+    } else if (t.video.srcObject !== stream) t.video.srcObject = stream;
+    t.video.classList.toggle("mirror", me && !!S.call.camTrack && !S.call.screenTrack && S.call.facing === "user");
+    const muted = me ? S.selfMute || S.selfDeaf : p.muted;
+    const deaf = me ? S.selfDeaf : p.deaf;
+    const peer = S.call.peers.get(id);
+    const connecting = !me && peer && !["connected", "completed"].includes(peer.pc.connectionState);
+    t.el.className = "tile" + (S.speaking.has(id) ? " speaking" : "") + (stageFocus === id ? " focus" : "") + (stageFocus && stageFocus !== id ? " mini" : "");
+    t.el.style.background = u.bannerColor || hashColor(u.id, BANNER_COLORS);
+    fill(t.el,
+      showVideo ? t.video : h("div", { class: "tile-av" }, avatarEl(u, 88, null)),
+      h("div", { class: "tile-name" }, deaf ? "🔇 " : muted ? "🎙️̸ " : "", nameOf(u), (me ? S.call.screenTrack : p.screen) ? " · 🖥️ sharing" : ""),
+      connecting ? h("div", { class: "tile-wait", text: "connecting…" }) : null);
+    if (showVideo) t.video.play?.().catch(() => {});
+    return t.el;
+  }
+
+  /** a voice channel in the server sidebar, with who's in it underneath */
+  function voiceChannelRow(sv, c) {
+    const people = participantsOf(c.key);
+    return h("li", { class: "voice-row" },
+      h("div", { class: "voice-ch" + (c.key === S.channel ? " active" : ""), title: `Join ${c.name}`, onclick: () => (S.call?.room === c.key ? openChannel(c.key) : joinCall(c.key)) },
+        h("span", { class: "ch-hash", text: "🔊" }), h("span", { class: "ch-name", text: c.name }),
+        owns(sv) ? h("button", { class: "ch-gear", title: "Edit Channel", text: "⚙️", onclick: (e) => { e.stopPropagation(); channelEditDialog(sv, c); } }) : null),
+      people.length ? h("ul", { class: "voice-people" }, ...people.map((p) => {
+        const u = userOf(p.userId);
+        const av = avatarEl(u, 24, null);
+        av.dataset.speaker = p.userId;
+        if (S.speaking.has(p.userId)) av.classList.add("speaking");
+        return h("li", { onclick: (e) => showProfile(u.id, e.currentTarget) }, av, h("span", { class: "vp-name", text: nameOf(u) }),
+          p.video ? h("span", { title: "Camera on", text: "📹" }) : null,
+          p.screen ? h("span", { title: "Sharing screen", text: "🖥️" }) : null,
+          p.deaf ? h("span", { title: "Deafened", text: "🔇" }) : p.muted ? h("span", { class: "muted-mic", title: "Muted", text: "🎙️" }) : null);
+      })) : null);
+  }
+
+  $("#mute-btn").addEventListener("click", toggleMute);
+  $("#deaf-btn").addEventListener("click", toggleDeafen);
+  $("#call-voice-btn").addEventListener("click", () => joinCall(S.channel));
+  $("#call-video-btn").addEventListener("click", () => joinCall(S.channel, { video: true }));
+  window.addEventListener("pagehide", () => S.call && send({ type: "voice_leave" }));
+
+  // =====================================================================
   // Global UI wiring
   // =====================================================================
   $("#settings-btn").addEventListener("click", () => openSettings("account"));
@@ -2426,6 +2938,7 @@
   window.tmcBack = () => {
     const visible = (sel) => !$(sel).classList.contains("hidden");
     if (visible("#lightbox")) { closeLightbox(); return true; }
+    if (stageFocus) { stageFocus = null; renderStage(); return true; }
     if (visible("#modal-backdrop")) { $("#modal-backdrop").click(); return true; }
     if (visible("#emoji-picker")) { closeEmojiPicker(); return true; }
     if (visible("#status-menu")) { $("#status-menu").classList.add("hidden"); updateScrim(); return true; }

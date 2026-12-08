@@ -1,11 +1,13 @@
 package com.tmcchatz.app;
 
+import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.os.Build;
@@ -14,9 +16,11 @@ import android.os.Bundle;
 import android.text.InputType;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowManager;
 import android.view.WindowInsets;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
+import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
@@ -29,6 +33,8 @@ import android.widget.FrameLayout;
 import android.widget.Toast;
 import android.window.OnBackInvokedDispatcher;
 
+import java.util.ArrayList;
+
 /**
  * TMC Chatz is a thin native shell around the live chat site.
  * Everything you see comes from the server, so every deploy shows up in the
@@ -36,6 +42,10 @@ import android.window.OnBackInvokedDispatcher;
  */
 public class MainActivity extends Activity {
     private static final int FILE_REQUEST = 42;
+    private static final int MEDIA_REQUEST = 43;
+    private static final int NOTIFY_REQUEST = 44;
+    private PermissionRequest pendingMedia; // the page asked for camera/mic while Android asks the user
+    private boolean inCall = false;
 
     private WebView web;
     private ValueCallback<Uri[]> fileCallback;
@@ -85,6 +95,82 @@ public class MainActivity extends Activity {
         public void checkForUpdates() {
             runOnUiThread(() -> Updater.checkForUpdate(MainActivity.this, true, true));
         }
+
+        /** a call started: keep running in the background (with a notification) and keep the screen on */
+        @JavascriptInterface
+        public void callStarted(String title) {
+            runOnUiThread(() -> {
+                inCall = true;
+                getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, NOTIFY_REQUEST);
+                }
+                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                    try {
+                        startForegroundService(new Intent(MainActivity.this, CallService.class).putExtra("title", title));
+                    } catch (Exception ignored) {
+                        // the call still works while the app is open
+                    }
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void callEnded() {
+            runOnUiThread(MainActivity.this::endCallMode);
+        }
+    }
+
+    private void endCallMode() {
+        inCall = false;
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        stopService(new Intent(this, CallService.class));
+    }
+
+    /** give the page camera/mic access, but only for our own chat site */
+    private void handleMediaRequest(PermissionRequest request) {
+        Uri origin = request.getOrigin();
+        Uri base = Uri.parse(baseUrl == null ? "" : baseUrl);
+        if (origin == null || base.getHost() == null || !base.getHost().equalsIgnoreCase(origin.getHost())) {
+            request.deny();
+            return;
+        }
+        ArrayList<String> ask = new ArrayList<>();
+        for (String r : request.getResources()) {
+            if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(r) && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                ask.add(Manifest.permission.RECORD_AUDIO);
+            }
+            if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(r) && checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                ask.add(Manifest.permission.CAMERA);
+            }
+        }
+        if (ask.isEmpty()) {
+            grantWhatsAllowed(request);
+            return;
+        }
+        if (pendingMedia != null) pendingMedia.deny();
+        pendingMedia = request;
+        requestPermissions(ask.toArray(new String[0]), MEDIA_REQUEST);
+    }
+
+    private void grantWhatsAllowed(PermissionRequest request) {
+        ArrayList<String> ok = new ArrayList<>();
+        for (String r : request.getResources()) {
+            if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(r) && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) ok.add(r);
+            if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(r) && checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) ok.add(r);
+        }
+        if (ok.isEmpty()) request.deny();
+        else request.grant(ok.toArray(new String[0]));
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
+        if (requestCode == MEDIA_REQUEST && pendingMedia != null) {
+            grantWhatsAllowed(pendingMedia);
+            pendingMedia = null;
+            return;
+        }
+        super.onRequestPermissionsResult(requestCode, permissions, results);
     }
 
     /**
@@ -144,6 +230,13 @@ public class MainActivity extends Activity {
         });
 
         web.setWebChromeClient(new WebChromeClient() {
+            // calls: the page wants the camera and/or microphone
+            @Override
+            public void onPermissionRequest(PermissionRequest request) {
+                runOnUiThread(() -> handleMediaRequest(request));
+            }
+
+
             // lets the web page's "Change Avatar" / "Change Banner" open the phone's picker
             @Override
             public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
@@ -242,7 +335,8 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
-        web.onPause();
+        // during a call the page keeps running in the background (audio keeps flowing)
+        if (!inCall) web.onPause();
         CookieManager.getInstance().flush();
         super.onPause();
     }
@@ -255,6 +349,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (inCall) endCallMode();
         if (web != null) {
             ((ViewGroup) web.getParent()).removeView(web);
             web.destroy();
