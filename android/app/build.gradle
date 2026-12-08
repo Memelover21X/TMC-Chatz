@@ -7,6 +7,9 @@ def env = System.getenv()
 def chatUrl = env.CHAT_URL ?: (project.findProperty("chatUrl") ?: "https://chats.tmclauncher.co.uk/")
 def updateRepo = env.GITHUB_REPOSITORY ?: (project.findProperty("updateRepo") ?: "Memelover21X/TMC-Chatz")
 def buildNumber = (env.GITHUB_RUN_NUMBER ?: "1").toInteger()
+def versionProps = new Properties()
+rootProject.file("version.properties").withInputStream { versionProps.load(it) }
+def appVersionName = versionProps.getProperty("versionName", "1.0.0")
 
 android {
     namespace "com.tmcchatz.app"
@@ -17,7 +20,7 @@ android {
         minSdk 26
         targetSdk 35
         versionCode buildNumber
-        versionName "1.0.${buildNumber}"
+        versionName appVersionName
         buildConfigField "String", "CHAT_URL", "\"${chatUrl}\""
         buildConfigField "String", "UPDATE_REPO", "\"${updateRepo}\""
     }

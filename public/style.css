@@ -611,3 +611,64 @@ input, textarea, select { font: inherit; color: var(--text); }
   .friends-tabs { padding: 10px 12px; gap: 4px; }
   .friends-body { padding: 12px 12px 40px; }
 }
+
+/* ---------- servers & group chats ---------- */
+.rail { overflow-y: auto; scrollbar-width: none; }
+.rail::-webkit-scrollbar { display: none; }
+.rail-group { display: flex; flex-direction: column; gap: 8px; align-items: center; width: 72px; }
+.rail-group:empty { display: none; }
+.rail-item .rail-pill { display: none; }
+.rail-item.unread .rail-pill { display: block; top: 50%; bottom: auto; height: 8px; margin-top: -4px; }
+.rail-item:hover .rail-pill { display: block; top: 50%; bottom: auto; height: 20px; margin-top: -10px; }
+.rail-item.active .rail-pill { display: block; top: 4px; bottom: 4px; height: auto; margin-top: 0; }
+.rail-icon.globals { font-size: 24px; }
+.rail-icon.globals:hover, .rail-item.active .rail-icon.globals { background: var(--green); }
+.rail-icon.server { font-size: 15px; }
+.rail-icon.server:hover, .rail-item.active .rail-icon.server, .rail-icon.home:hover { background: var(--brand); color: #fff; }
+.rail-item:not(.active) .rail-icon.home { background: var(--bg-3); color: var(--text); }
+.rail-item:not(.active) .rail-icon.home:hover { background: var(--brand); color: #fff; }
+.rail-badge {
+  position: absolute; right: 10px; bottom: -2px; background: var(--dnd); color: #fff; font-size: 11px; font-weight: 800;
+  border-radius: 9px; padding: 0 5px; min-width: 18px; height: 18px; line-height: 18px; text-align: center;
+  border: 3px solid var(--bg-1); box-sizing: content-box;
+}
+.server-header.clickable { cursor: pointer; }
+.server-header.clickable:hover { background: var(--hover); }
+.server-header .sh-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.channel-list li .ch-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.channel-list li .ch-gear { display: none; background: none; border: none; padding: 0 2px; font-size: 13px; opacity: .7; }
+.channel-list li:hover .ch-gear, .channel-list li.active .ch-gear { display: inline-block; }
+.dm-list .dm-sub { display: block; font-size: 12px; color: var(--muted); font-weight: 400; }
+.dm-list .dm-text { flex: 1; min-width: 0; overflow: hidden; }
+.dm-list .dm-text .dm-name { display: block; }
+.group-av { display: grid; place-items: center; border-radius: 50%; color: #fff; font-size: 16px; flex-shrink: 0; }
+.chan-menu { font-size: 16px; }
+.pick-list { max-height: 260px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; margin: 8px 0; }
+.pick-row { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 6px; cursor: pointer; }
+.pick-row:hover { background: var(--hover); }
+.pick-row .av { width: 32px; height: 32px; }
+.pick-row .pick-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pick-row input[type=checkbox] { width: 20px; height: 20px; accent-color: var(--brand); }
+.invite-box { display: flex; gap: 8px; background: var(--bg-1); border-radius: 6px; padding: 6px 6px 6px 10px; align-items: center; }
+.invite-box input { flex: 1; min-width: 0; background: none; border: none; outline: none; font-size: 14px; }
+.choice-card { background: var(--bg-2); border-radius: 8px; padding: 14px; margin-bottom: 12px; }
+.choice-card h4 { margin: 0 0 4px; color: var(--text-strong); }
+.choice-card p { margin: 0 0 10px; color: var(--muted); font-size: 14px; }
+.choice-card .row { display: flex; gap: 8px; }
+.choice-card .row .input { flex: 1; min-width: 0; }
+.invite-card { text-align: center; }
+.invite-card .server-big { width: 72px; height: 72px; border-radius: 22px; background: var(--brand); color: #fff; display: grid; place-items: center; font-size: 26px; font-weight: 800; margin: 4px auto 10px; }
+.invite-card h2 { margin: 0 0 4px; color: var(--text-strong); }
+.invite-card p { margin: 0; color: var(--muted); }
+.member-actions { margin-left: auto; }
+@media (max-width: 760px) {
+  .rail {
+    display: flex; position: fixed; inset: 0 auto 0 0; z-index: 31; transform: translateX(-105%);
+    transition: transform .22s ease; padding-top: max(12px, env(safe-area-inset-top));
+  }
+  .app:has(.sidebar.open) .rail { transform: none; }
+  .sidebar { left: 72px; width: min(calc(88vw - 72px), 290px); }
+  .sidebar { transform: translateX(calc(-100% - 80px)); }
+}
+.menu-item.danger-item { color: #fa777c; }
+.menu-item.danger-item:hover { background: var(--red); color: #fff; }

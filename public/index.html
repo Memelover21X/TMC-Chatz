@@ -50,26 +50,16 @@
   <!-- ======================= Main app ======================= -->
   <div id="app" class="app hidden">
     <nav class="rail">
-      <div class="rail-item active" title="TMC Chatz"><div class="rail-pill"></div><div class="rail-icon home">TMC</div></div>
+      <div id="rail-top" class="rail-group"></div>
       <div class="rail-sep"></div>
-      <div class="rail-item" title="Add a friend"><div class="rail-icon add" id="rail-add">＋</div></div>
+      <div id="rail-servers" class="rail-group"></div>
+      <div class="rail-item" title="Add a Server"><div class="rail-icon add" id="rail-add">＋</div></div>
       <div class="rail-item" title="TMC Turbo"><div class="rail-icon turbo" id="rail-turbo">⚡</div></div>
     </nav>
 
     <aside class="sidebar" id="sidebar">
-      <header class="server-header">TMC Chatz <span class="chev">⌄</span></header>
-      <div class="channels-scroll">
-        <ul class="channel-list home-list">
-          <li id="friends-link"><span class="ch-hash">👋</span>Friends<span class="badge hidden" id="friends-badge"></span></li>
-        </ul>
-        <div class="category"><span>⌄ Text Channels</span></div>
-        <ul id="channels" class="channel-list"></ul>
-        <div class="category">
-          <span>⌄ Direct Messages</span>
-          <button class="icon-btn small" id="add-friend-btn" title="Add Friend">＋</button>
-        </div>
-        <ul id="dms" class="channel-list dm-list"></ul>
-      </div>
+      <header class="server-header" id="server-header">TMC Chatz</header>
+      <div class="channels-scroll" id="sidebar-body"></div>
       <section class="user-panel">
         <button class="user-panel-me" id="me-button" title="Set status"></button>
         <button class="icon-btn" id="settings-btn" title="User Settings">⚙️</button>
@@ -83,6 +73,7 @@
         <h2 id="channel-name">globals</h2>
         <span class="divider"></span>
         <span id="channel-topic" class="topic"></span>
+        <button class="icon-btn chan-menu hidden" id="chan-menu-btn" title="Settings">⚙️</button>
         <span id="conn" class="conn"></span>
         <button class="icon-btn" id="members-btn" title="Member List">👥</button>
         <button class="header-me mobile-only" id="header-me" title="You"></button>

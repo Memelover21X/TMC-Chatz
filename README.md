@@ -27,7 +27,10 @@ No servers to manage, and it fits in the free plan.
 - Longer messages (4,000 characters instead of 2,000)
 
 **Chat**
-- One shared channel, **#globals**, that everyone is in.
+- **🌍 Globals:** one shared channel, **#globals**, that everyone is in.
+- **Servers:** anyone can create one and invite people with a link. The owner can create, rename and delete
+  channels, rename the server, reset the invite link, kick people and delete the server.
+- **Group chats** with up to 10 friends: rename them, add people, leave.
 - **Friends:** everyone starts with none. Add people by username, accept or decline requests, and remove friends.
 - **Direct messages** between friends (only the two of you can see them), with unread counts.
 - Unread markers and @mention badges.

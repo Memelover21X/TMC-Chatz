@@ -118,7 +118,10 @@
     channels: [],
     channel: decodeURIComponent(location.hash.slice(1)) || "globals", // "globals", "dm:<id>:<id>" or "friends"
     friends: new Map(), // userId -> { status: "friends" | "incoming" | "outgoing", since }
-    dms: new Map(), // dm channel -> time of the latest message
+    dms: new Map(), // dm / group chat -> time of the latest message
+    servers: new Map(), // id -> { id, name, ownerId, invite, channels: [{key, name, topic}], members: [ids] }
+    groups: new Map(), // id -> { id, key, name, ownerId, members: [ids] }
+    lastIn: new Map(), // space -> last chat you had open there
     friendsTab: "online",
     msgs: new Map(), // channel -> [messages]
     hasMore: new Map(),
@@ -141,7 +144,8 @@
   const dmWith = (userId) => (S.me.id < userId ? `dm:${S.me.id}:${userId}` : `dm:${userId}:${S.me.id}`);
   const dmPartner = (c) => c.split(":").slice(1).find((id) => id !== S.me.id) || S.me.id;
   const friendStatus = (userId) => S.friends.get(userId)?.status || null;
-  const validChannel = (c) => c === GLOBAL || c === "friends" || (isDm(c) && c.split(":").includes(S.me?.id));
+  const validChannel = (c) => c === GLOBAL || c === "friends" || (isDm(c) && c.split(":").includes(S.me?.id)) ||
+    (typeof c === "string" && ((c.startsWith("g:") && S.groups.has(c.slice(2))) || (c.startsWith("ch:") && !!serverOfChannel(c))));
 
   // =====================================================================
   // Avatars & profile cards (shared by everything)
@@ -266,7 +270,10 @@
     for (const m of text.matchAll(URL_RE)) {
       out.push(...styled(text.slice(last, m.index)));
       const url = m[0].replace(/[).,!?'"]+$/, "");
-      out.push(h("a", { href: url, target: "_blank", rel: "noopener noreferrer nofollow", text: url }));
+      const invite = url.startsWith(location.origin + "/#invite/") && url.slice((location.origin + "/#invite/").length);
+      out.push(invite
+        ? h("a", { href: url, text: url, onclick: (e) => { e.preventDefault(); send({ type: "invite_info", code: invite }); } })
+        : h("a", { href: url, target: "_blank", rel: "noopener noreferrer nofollow", text: url }));
       if (!noEmbeds && /^https:\/\/\S+\.(gif|png|jpe?g|webp)(\?\S*)?$/i.test(url)) {
         out.push(h("img", { class: "embed", src: url, alt: "", loading: "lazy", referrerpolicy: "no-referrer", onload: () => stickToBottom() }));
       }
@@ -397,6 +404,8 @@
         S.channels = m.channels;
         S.friends = new Map((m.friends || []).map((f) => [f.userId, f]));
         S.dms = new Map((m.dms || []).map((d) => [d.channel, d.last]));
+        S.servers = new Map((m.servers || []).map((x) => [x.id, x]));
+        S.groups = new Map((m.groups || []).map((x) => [x.id, x]));
         S.quick = m.quickReactions || S.quick;
         S.msgs.clear();
         S.hasMore.clear();
@@ -405,6 +414,53 @@
         renderMembers();
         renderUserPanel();
         openChannel(S.channel, true);
+        if (pendingInvite) { send({ type: "invite_info", code: pendingInvite }); pendingInvite = null; }
+        break;
+      }
+      case "server": {
+        S.servers.set(m.server.id, m.server);
+        // the channel you're in was deleted: go to the server's first channel
+        if (isServerChannel(S.channel) && !validChannel(S.channel) && m.server.channels[0]) openChannel(m.server.channels[0].key);
+        else {
+          renderChannels();
+          renderMembers();
+          if (spaceOf(S.channel) === m.server.id && S.msgs.has(S.channel)) renderMessages(true);
+        }
+        break;
+      }
+      case "server_removed": {
+        const was = spaceOf(S.channel) === m.id;
+        const sv = S.servers.get(m.id);
+        S.servers.delete(m.id);
+        S.lastIn.delete(m.id);
+        if (sv && sv.ownerId !== S.me.id) toast(`you're no longer in ${sv.name}`);
+        if (was) openChannel("friends");
+        else renderChannels();
+        break;
+      }
+      case "group": {
+        S.groups.set(m.group.id, m.group);
+        renderChannels();
+        if (S.channel === m.group.key) {
+          renderMembers();
+          if (S.msgs.has(S.channel)) renderMessages(true); // name in the welcome heading
+        }
+        break;
+      }
+      case "group_removed": {
+        const key = `g:${m.id}`;
+        S.groups.delete(m.id);
+        S.dms.delete(key);
+        if (S.channel === key) openChannel("friends");
+        else renderChannels();
+        break;
+      }
+      case "open": {
+        openChannel(m.channel);
+        break;
+      }
+      case "invite_info": {
+        showInvite(m);
         break;
       }
       case "friends": {
@@ -452,18 +508,19 @@
         const msg = m.message;
         clearTyping(msg.channel, msg.userId);
         if (S.msgs.has(msg.channel)) S.msgs.get(msg.channel).push(msg);
-        if (isDm(msg.channel)) S.dms.set(msg.channel, msg.ts);
+        const personal = isDm(msg.channel) || isGroup(msg.channel);
+        if (personal) S.dms.set(msg.channel, msg.ts);
         if (msg.channel === S.channel) {
           const atBottom = isNearBottom() || msg.userId === S.me.id;
           appendMessage(msg);
           if (atBottom) scrollToBottom();
-          if (isDm(msg.channel)) renderChannels(); // re-sort the DM list
+          if (personal) renderChannels(); // re-sort the DM list
         } else {
           S.unread.add(msg.channel);
-          // DMs always count; in #globals only @mentions do
-          if (msg.userId !== S.me.id && (isDm(msg.channel) || mentionsMe(msg.text))) {
+          // DMs and group chats always count; channels only for @mentions
+          if (msg.userId !== S.me.id && (personal || mentionsMe(msg.text))) {
             S.mentions.set(msg.channel, (S.mentions.get(msg.channel) || 0) + 1);
-            if (isDm(msg.channel)) toast(`💬 ${nameOf(userOf(msg.userId))}: ${msg.text.slice(0, 60)}`);
+            if (personal && msg.kind !== "action") toast(`💬 ${nameOf(userOf(msg.userId))}${isGroup(msg.channel) ? ` in ${channelTitle(msg.channel)}` : ""}: ${msg.text.slice(0, 60)}`);
           }
           renderChannels();
         }
@@ -496,10 +553,8 @@
         S.users.set(m.user.id, m.user);
         renderMembers();
         refreshPopout();
-        if (S.friends.has(m.user.id) || (isDm(S.channel) && dmPartner(S.channel) === m.user.id)) {
-          renderChannels();
-          renderFriends();
-        }
+        renderChannels();
+        renderFriends();
         const looksDifferent = !before || ["displayName", "avatar", "turbo", "username"].some((k) => before[k] !== m.user[k]);
         if (looksDifferent && $$(`.msg[data-user="${CSS.escape(m.user.id)}"]`).length) renderMessages(true);
         break;
@@ -544,72 +599,188 @@
   // =====================================================================
   // Channels
   // =====================================================================
-  function renderChannels() {
-    const unreadCls = (c) => (S.unread.has(c) && c !== S.channel ? " unread" : "");
-    // Friends link
-    $("#friends-link").classList.toggle("active", S.channel === "friends");
+  // =====================================================================
+  // Spaces: Home (friends, DMs, groups), Globals, and servers
+  // =====================================================================
+  const isGroup = (c) => typeof c === "string" && c.startsWith("g:");
+  const isServerChannel = (c) => typeof c === "string" && c.startsWith("ch:");
+  function serverOfChannel(key) {
+    for (const sv of S.servers.values()) if (sv.channels.some((c) => c.key === key)) return sv;
+    return null;
+  }
+  const groupOfChannel = (key) => (isGroup(key) ? S.groups.get(key.slice(2)) || null : null);
+  function spaceOf(key) {
+    if (key === GLOBAL) return "globals";
+    if (isServerChannel(key)) return serverOfChannel(key)?.id || "home";
+    return "home";
+  }
+  function groupName(g) {
+    if (g.name) return g.name;
+    const others = g.members.filter((id) => id !== S.me.id).map((id) => nameOf(userOf(id)));
+    if (!others.length) return "Just you";
+    return others.length > 3 ? `${others.slice(0, 3).join(", ")} +${others.length - 3}` : others.join(", ");
+  }
+  const initials = (name) => name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => [...w][0]).join("").toUpperCase() || "?";
+  const groupAvatar = (g, size) => h("div", { class: "group-av av", text: "👥", style: { width: size + "px", height: size + "px", background: hashColor(g.id, AVATAR_COLORS), fontSize: Math.round(size * 0.5) + "px" } });
+  const isUnread = (key) => S.unread.has(key) && key !== S.channel;
+  const owns = (sv) => sv && sv.ownerId === S.me.id;
+
+  function renderRail() {
+    const space = spaceOf(S.channel);
+    const sum = (keys) => keys.reduce((n, k) => n + (S.mentions.get(k) || 0), 0);
+    const homeKeys = [...new Set([...S.dms.keys(), ...[...S.groups.values()].map((g) => g.key)])];
     const incoming = [...S.friends.values()].filter((f) => f.status === "incoming").length;
-    $("#friends-badge").textContent = incoming;
-    $("#friends-badge").classList.toggle("hidden", !incoming);
-
-    // the one shared channel
-    fill($("#channels"), ...S.channels.map((c) => {
-      const mentions = S.mentions.get(c.name);
-      return h("li", { class: (c.name === S.channel ? "active" : "") + unreadCls(c.name), onclick: () => openChannel(c.name), title: c.topic || c.name },
-        h("span", { class: "ch-hash", text: "#" }), c.name, mentions ? h("span", { class: "badge", text: mentions }) : null);
+    const item = (title, icon, active, unread, badge, onclick) =>
+      h("div", { class: "rail-item" + (active ? " active" : "") + (unread && !active ? " unread" : ""), title, onclick },
+        h("div", { class: "rail-pill" }), icon, badge ? h("span", { class: "rail-badge", text: badge > 99 ? "99+" : badge }) : null);
+    fill($("#rail-top"),
+      item("Home: friends & direct messages", h("div", { class: "rail-icon home", text: "TMC" }), space === "home",
+        homeKeys.some(isUnread), sum(homeKeys) + incoming, () => openChannel(S.lastIn.get("home") || "friends")),
+      item("Globals: everyone's here", h("div", { class: "rail-icon globals", text: "🌍" }), space === "globals",
+        isUnread(GLOBAL), S.mentions.get(GLOBAL) || 0, () => openChannel(GLOBAL)));
+    fill($("#rail-servers"), ...[...S.servers.values()].map((sv) => {
+      const keys = sv.channels.map((c) => c.key);
+      return item(sv.name, h("div", { class: "rail-icon server", text: initials(sv.name) }), space === sv.id,
+        keys.some(isUnread), sum(keys), () => {
+          const last = S.lastIn.get(sv.id);
+          openChannel(keys.includes(last) ? last : keys[0]);
+        });
     }));
+  }
 
-    // DMs: every friend, plus anyone you've got old messages with; most recent first
-    const partners = new Map();
-    for (const [id, f] of S.friends) if (f.status === "friends") partners.set(dmWith(id), id);
-    for (const c of S.dms.keys()) partners.set(c, dmPartner(c));
-    const list = [...partners.entries()].sort(([a, ua], [b, ub]) =>
-      (S.dms.get(b) || 0) - (S.dms.get(a) || 0) || nameOf(userOf(ua)).localeCompare(nameOf(userOf(ub))));
-    fill($("#dms"), ...list.map(([c, id]) => {
-      const u = userOf(id);
-      const count = S.mentions.get(c);
-      return h("li", { class: "dm" + (c === S.channel ? " active" : "") + unreadCls(c), onclick: () => openChannel(c), title: nameOf(u) },
-        avatarEl(u, 32, u.presence), h("span", { class: "dm-name", text: nameOf(u) }), count ? h("span", { class: "badge", text: count }) : null);
-    }), list.length ? null : h("li", { class: "dm-empty", text: "no friends yet, tap ＋ to add some 👋" }));
+  /** the sidebar for whichever space you're in */
+  function renderChannels() {
+    if (!S.me) return;
+    renderRail();
+    const space = spaceOf(S.channel);
+    const header = $("#server-header");
+    const body = $("#sidebar-body");
+    header.onclick = null;
+    header.classList.remove("clickable");
+    const channelRow = (key, name, opts = {}) => {
+      const mentions = S.mentions.get(key);
+      return h("li", { class: (key === S.channel ? "active" : "") + (isUnread(key) ? " unread" : ""), onclick: () => openChannel(key), title: opts.topic || name },
+        h("span", { class: "ch-hash", text: "#" }), h("span", { class: "ch-name", text: name }),
+        mentions ? h("span", { class: "badge", text: mentions }) : null,
+        opts.gear ? h("button", { class: "ch-gear", title: "Edit Channel", text: "⚙️", onclick: (e) => { e.stopPropagation(); opts.gear(); } }) : null);
+    };
 
+    if (space === "globals") {
+      fill(header, h("span", { class: "sh-name", text: "🌍 Globals" }));
+      const g = S.channels.find((c) => c.name === GLOBAL);
+      fill(body,
+        h("div", { class: "category" }, h("span", { text: "⌄ Text Channels" })),
+        h("ul", { class: "channel-list" }, channelRow(GLOBAL, GLOBAL, { topic: g?.topic })));
+    } else if (space !== "home") {
+      const sv = S.servers.get(space);
+      fill(header, h("span", { class: "sh-name", text: sv.name }), h("span", { class: "chev", text: "⌄" }));
+      header.classList.add("clickable");
+      header.onclick = (e) => { e.stopPropagation(); serverMenu(sv, header); };
+      fill(body,
+        h("div", { class: "category" }, h("span", { text: "⌄ Text Channels" }),
+          owns(sv) ? h("button", { class: "icon-btn small", title: "Create Channel", text: "＋", onclick: () => createChannelDialog(sv) }) : null),
+        h("ul", { class: "channel-list" }, ...sv.channels.map((c) =>
+          channelRow(c.key, c.name, { topic: c.topic, gear: owns(sv) ? () => channelEditDialog(sv, c) : null }))));
+    } else {
+      fill(header, h("span", { class: "sh-name", text: "Direct Messages" }));
+      const incoming = [...S.friends.values()].filter((f) => f.status === "incoming").length;
+      // conversations: every friend's DM, anyone with old messages, and your groups; most recent first
+      const convos = new Map();
+      for (const [id, f] of S.friends) if (f.status === "friends") convos.set(dmWith(id), { type: "dm", id });
+      for (const c of S.dms.keys()) if (isDm(c)) convos.set(c, { type: "dm", id: dmPartner(c) });
+      for (const g of S.groups.values()) convos.set(g.key, { type: "group", g });
+      const sortName = ([, v]) => (v.type === "dm" ? nameOf(userOf(v.id)) : groupName(v.g));
+      const list = [...convos.entries()].sort((a, b) => (S.dms.get(b[0]) || 0) - (S.dms.get(a[0]) || 0) || sortName(a).localeCompare(sortName(b)));
+      fill(body,
+        h("ul", { class: "channel-list home-list" },
+          h("li", { class: S.channel === "friends" ? "active" : "", onclick: () => openFriends() },
+            h("span", { class: "ch-hash", text: "👋" }), h("span", { class: "ch-name", text: "Friends" }),
+            incoming ? h("span", { class: "badge", text: incoming }) : null)),
+        h("div", { class: "category" }, h("span", { text: "⌄ Direct Messages" }),
+          h("button", { class: "icon-btn small", title: "New Group Chat", text: "＋", onclick: () => newGroupDialog() })),
+        h("ul", { class: "channel-list dm-list" },
+          ...list.map(([key, v]) => {
+            const count = S.mentions.get(key);
+            const cls = "dm" + (key === S.channel ? " active" : "") + (isUnread(key) ? " unread" : "");
+            if (v.type === "dm") {
+              const u = userOf(v.id);
+              return h("li", { class: cls, onclick: () => openChannel(key), title: nameOf(u) },
+                avatarEl(u, 32, u.presence), h("span", { class: "dm-name", text: nameOf(u) }), count ? h("span", { class: "badge", text: count }) : null);
+            }
+            return h("li", { class: cls, onclick: () => openChannel(key), title: groupName(v.g) },
+              groupAvatar(v.g, 32),
+              h("span", { class: "dm-text" }, h("span", { class: "dm-name", text: groupName(v.g) }), h("span", { class: "dm-sub", text: `${v.g.members.length} members` })),
+              count ? h("span", { class: "badge", text: count }) : null);
+          }),
+          list.length ? null : h("li", { class: "dm-empty", text: "no friends yet: open Friends to add some 👋" })));
+    }
     renderHeader();
   }
 
   function channelTitle(c = S.channel) {
     if (c === "friends") return "Friends";
     if (isDm(c)) return nameOf(userOf(dmPartner(c)));
+    if (isGroup(c)) return groupOfChannel(c) ? groupName(groupOfChannel(c)) : "Group";
+    if (isServerChannel(c)) return serverOfChannel(c)?.channels.find((x) => x.key === c)?.name || "channel";
     return c;
   }
 
   function renderHeader() {
     const c = S.channel;
     const icon = $("#channel-icon");
+    const menuBtn = $("#chan-menu-btn");
+    menuBtn.classList.add("hidden");
+    menuBtn.onclick = null;
+    let topic = "";
     if (isDm(c)) {
       const u = userOf(dmPartner(c));
       fill(icon, avatarEl(u, 24, u.presence));
       icon.firstChild.classList.add("dm-av");
-    } else icon.textContent = c === "friends" ? "👋" : "#";
+      topic = `@${u.username}`;
+    } else if (isGroup(c)) {
+      const g = groupOfChannel(c);
+      fill(icon, g ? groupAvatar(g, 24) : "👥");
+      topic = g ? `${g.members.length} members` : "";
+      if (g) {
+        menuBtn.classList.remove("hidden");
+        menuBtn.title = "Group Settings";
+        menuBtn.onclick = (e) => { e.stopPropagation(); groupMenu(g, menuBtn); };
+      }
+    } else {
+      icon.textContent = c === "friends" ? "👋" : "#";
+      if (c === GLOBAL) topic = S.channels.find((x) => x.name === GLOBAL)?.topic || "";
+      if (isServerChannel(c)) {
+        const sv = serverOfChannel(c);
+        const ch = sv?.channels.find((x) => x.key === c);
+        topic = ch?.topic || sv?.name || "";
+        if (owns(sv) && ch) {
+          menuBtn.classList.remove("hidden");
+          menuBtn.title = "Edit Channel";
+          menuBtn.onclick = () => channelEditDialog(sv, ch);
+        }
+      }
+    }
     $("#channel-name").textContent = channelTitle();
-    const cur = S.channels.find((x) => x.name === c);
-    $("#channel-topic").textContent = c === GLOBAL ? cur?.topic || "" : isDm(c) ? `@${userOf(dmPartner(c)).username}` : "";
+    $("#channel-topic").textContent = topic;
     // you can read old DMs with someone you've unfriended, but not send new ones
     const locked = isDm(c) && friendStatus(dmPartner(c)) !== "friends";
     $("#input").disabled = locked;
     $("#composer").classList.toggle("locked", locked);
-    $("#input").placeholder = locked
-      ? `you're not friends with ${channelTitle()} right now`
-      : isDm(c) ? `Message @${channelTitle()}` : `Message #${c}`;
-    if (!document.hidden) document.title = `${isDm(c) ? "@" : c === "friends" ? "" : "#"}${channelTitle()} · TMC Chatz`;
+    $("#input").placeholder = locked ? `you're not friends with ${channelTitle()} right now`
+      : isDm(c) ? `Message @${channelTitle()}` : isGroup(c) ? `Message ${channelTitle()}` : `Message #${channelTitle()}`;
+    const prefix = isDm(c) ? "@" : c === "friends" || isGroup(c) ? "" : "#";
+    if (!document.hidden) document.title = `${prefix}${channelTitle()} · TMC Chatz`;
   }
 
   function openChannel(name, force = false) {
     $("#sidebar").classList.remove("open");
     updateScrim();
-    if (!validChannel(name)) name = GLOBAL;
+    if (!validChannel(name)) name = "friends";
     if (name === "friends") return openFriends();
     $("#friends-view").classList.add("hidden");
     $("#messages").classList.remove("hidden");
     $(".composer-wrap").classList.remove("hidden");
+    S.lastIn.set(spaceOf(name), name);
     if (name === S.channel && !force && S.msgs.has(name)) return;
     S.channel = name;
     S.unread.delete(name);
@@ -629,12 +800,180 @@
     if (innerWidth > 760 && !$("#input").disabled) $("#input").focus();
   }
 
+  // ---------- small reusable bits for the dialogs below ----------
+  /** a menu (desktop dropdown / phone bottom sheet) */
+  function showMenu(anchor, items) {
+    const menu = $("#status-menu");
+    fill(menu, ...items.map((it) => it === "-" ? h("div", { class: "menu-sep" })
+      : h("button", { class: "menu-item" + (it.danger ? " danger-item" : ""), onclick: () => { menu.classList.add("hidden"); updateScrim(); it.run(); } },
+          h("span", { text: it.icon }), h("div", { text: it.text }))));
+    menu.classList.remove("hidden");
+    place(menu, () => {
+      const r = anchor.getBoundingClientRect();
+      const left = Math.min(Math.max(10, r.left), innerWidth - menu.offsetWidth - 10);
+      Object.assign(menu.style, { left: left + "px", top: r.bottom + 6 + "px" });
+    });
+  }
+  /** checkbox list of friends */
+  function friendPicker(exclude = [], max = MAX_GROUP - 1) {
+    const chosen = new Set();
+    const friends = [...S.friends.entries()].filter(([id, f]) => f.status === "friends" && !exclude.includes(id)).map(([id]) => userOf(id));
+    friends.sort((a, b) => nameOf(a).localeCompare(nameOf(b)));
+    const list = h("div", { class: "pick-list" }, ...friends.map((u) => {
+      const box = h("input", { type: "checkbox" });
+      box.addEventListener("change", () => {
+        if (box.checked && chosen.size >= max) { box.checked = false; return toast(`you can pick up to ${max}`); }
+        box.checked ? chosen.add(u.id) : chosen.delete(u.id);
+      });
+      return h("label", { class: "pick-row" }, avatarEl(u, 32, u.presence), h("span", { class: "pick-name", text: nameOf(u) }), box);
+    }));
+    if (!friends.length) list.append(h("p", { class: "hint", text: "no friends to add (yet) 👋" }));
+    return { list, chosen };
+  }
+  const MAX_GROUP = 10;
+  const field = (label, input) => h("div", { class: "field" }, h("span", { class: "field-label", text: label }), input);
+
+  // ---------- servers ----------
+  function addServerDialog() {
+    const name = h("input", { class: "input", maxlength: 50, placeholder: `${nameOf(S.me)}'s server` });
+    const code = h("input", { class: "input", placeholder: "invite link or code" });
+    const create = () => { send({ type: "server_create", name: name.value.trim() || name.placeholder }); close(); };
+    const join = () => {
+      const m = code.value.trim().match(/([a-z0-9]{6,16})\s*$/i);
+      if (!m) return toast("paste an invite link or code");
+      send({ type: "invite_info", code: m[1] });
+      close();
+    };
+    const close = modal("Add a Server", [
+      h("div", { class: "choice-card" }, h("h4", { text: "✨ Create your own" }), h("p", { text: "Your place to hang out with your friends. You'll be the owner." }),
+        h("div", { class: "row" }, name, h("button", { class: "btn brand", text: "Create", onclick: create }))),
+      h("div", { class: "choice-card" }, h("h4", { text: "🔗 Join a server" }), h("p", { text: "Got an invite? Paste the link or code here." }),
+        h("div", { class: "row" }, code, h("button", { class: "btn", text: "Join", onclick: join }))),
+    ], [{ text: "Close" }]);
+    name.addEventListener("keydown", (e) => e.key === "Enter" && create());
+    code.addEventListener("keydown", (e) => e.key === "Enter" && join());
+    if (innerWidth > 760) name.focus();
+  }
+
+  function serverMenu(sv, anchor) {
+    const items = [{ icon: "👋", text: "Invite People", run: () => inviteDialog(sv) }];
+    if (owns(sv)) {
+      items.push({ icon: "➕", text: "Create Channel", run: () => createChannelDialog(sv) },
+        { icon: "⚙️", text: "Server Settings", run: () => serverSettingsDialog(sv) }, "-",
+        { icon: "🗑️", text: "Delete Server", danger: true, run: () => modal(`Delete ${sv.name}?`,
+          [h("p", { text: `This deletes ${sv.name}, all its channels and every message in them, for everyone. It can't be undone.` })],
+          [{ text: "Cancel" }, { text: "Delete Server", cls: "danger", run: () => send({ type: "server_delete", id: sv.id }) }]) });
+    } else {
+      items.push("-", { icon: "🚪", text: "Leave Server", danger: true, run: () => modal(`Leave ${sv.name}?`,
+        [h("p", { text: "You won't be able to rejoin unless you get invited again." })],
+        [{ text: "Cancel" }, { text: "Leave Server", cls: "danger", run: () => send({ type: "server_leave", id: sv.id }) }]) });
+    }
+    showMenu(anchor, items);
+  }
+
+  const inviteLink = (sv) => `${location.origin}/#invite/${sv.invite}`;
+
+  function inviteDialog(sv) {
+    const link = h("input", { readonly: true, value: inviteLink(sv) });
+    const friends = [...S.friends.entries()].filter(([id, f]) => f.status === "friends" && !sv.members.includes(id)).map(([id]) => userOf(id));
+    modal(`Invite friends to ${sv.name}`, [
+      h("div", { class: "pick-list" }, ...friends.map((u) => h("div", { class: "pick-row" }, avatarEl(u, 32, u.presence), h("span", { class: "pick-name", text: nameOf(u) }),
+        h("button", { class: "btn", text: "Invite", onclick: (e) => {
+          send({ type: "send", channel: dmWith(u.id), text: `come hang out in **${sv.name}** 👉 ${inviteLink(sv)}` });
+          e.currentTarget.textContent = "Sent ✓"; e.currentTarget.disabled = true;
+        } }))),
+        friends.length ? null : h("p", { class: "hint", text: "all your friends are already here (or you need more friends 👀)" })),
+      h("div", { class: "field-label", style: { margin: "12px 0 6px" }, text: "Or send someone this invite link" }),
+      h("div", { class: "invite-box" }, link, h("button", { class: "btn brand", text: "Copy", onclick: () => copyText(inviteLink(sv)) })),
+    ], [{ text: "Done", cls: "brand" }]);
+  }
+
+  function createChannelDialog(sv) {
+    const name = h("input", { class: "input", maxlength: 24, placeholder: "new-channel" });
+    const topic = h("input", { class: "input", maxlength: 120, placeholder: "what's it about? (optional)" });
+    const go = () => send({ type: "channel_create", serverId: sv.id, name: name.value, topic: topic.value });
+    const close = modal("Create Channel", [field("Channel Name", name), field("Topic", topic)],
+      [{ text: "Cancel" }, { text: "Create Channel", cls: "brand", run: go }]);
+    name.addEventListener("keydown", (e) => e.key === "Enter" && (go(), close()));
+    if (innerWidth > 760) name.focus();
+  }
+
+  function channelEditDialog(sv, c) {
+    const name = h("input", { class: "input", maxlength: 24, value: c.name });
+    const topic = h("input", { class: "input", maxlength: 120, value: c.topic || "", placeholder: "what's it about?" });
+    modal(`Edit #${c.name}`, [field("Channel Name", name), field("Topic", topic),
+      h("button", { class: "btn outline-danger", text: "Delete Channel", onclick: () => modal(`Delete #${c.name}?`,
+        [h("p", { text: "All messages in this channel will be deleted for everyone." })],
+        [{ text: "Cancel" }, { text: "Delete Channel", cls: "danger", run: () => send({ type: "channel_delete", key: c.key }) }]) })],
+      [{ text: "Cancel" }, { text: "Save", cls: "brand", run: () => send({ type: "channel_update", key: c.key, name: name.value, topic: topic.value }) }]);
+  }
+
+  function serverSettingsDialog(sv) {
+    const name = h("input", { class: "input", maxlength: 50, value: sv.name });
+    const members = h("div", { class: "pick-list" }, ...sv.members.map((id) => {
+      const u = userOf(id);
+      return h("div", { class: "pick-row" }, avatarEl(u, 32, u.presence), h("span", { class: "pick-name" }, nameOf(u), id === sv.ownerId ? " 👑" : ""),
+        id === S.me.id ? null : h("button", { class: "btn outline-danger", text: "Kick", onclick: (e) => {
+          send({ type: "server_kick", id: sv.id, userId: id });
+          e.currentTarget.closest(".pick-row").remove();
+        } }));
+    }));
+    modal("Server Settings", [
+      field("Server Name", name),
+      h("div", { class: "field" }, h("span", { class: "field-label", text: "Invite Link" }),
+        h("div", { class: "invite-box" }, h("input", { readonly: true, value: inviteLink(sv) }),
+          h("button", { class: "btn", text: "Reset", title: "Old links stop working", onclick: () => { send({ type: "server_update", id: sv.id, resetInvite: true }); toast("invite link reset 🔄"); } }))),
+      h("div", { class: "field-label", text: `Members — ${sv.members.length}` }), members,
+    ], [{ text: "Cancel" }, { text: "Save", cls: "brand", run: () => send({ type: "server_update", id: sv.id, name: name.value }) }]);
+  }
+
+  let pendingInvite = null;
+  function showInvite(m) {
+    if (m.error) return toast(m.error);
+    const sv = m.server;
+    modal("You've been invited! 🎉", [
+      h("div", { class: "invite-card" }, h("div", { class: "server-big", text: initials(sv.name) }), h("h2", { text: sv.name }),
+        h("p", { text: `${sv.members} member${sv.members === 1 ? "" : "s"}` })),
+    ], [{ text: "Not now" }, { text: m.joined ? "Open Server" : "Join Server", cls: "brand", run: () => send({ type: "server_join", code: m.code }) }]);
+  }
+
+  // ---------- group chats ----------
+  function newGroupDialog() {
+    const { list, chosen } = friendPicker([], MAX_GROUP - 1);
+    const name = h("input", { class: "input", maxlength: 50, placeholder: "group name (optional)" });
+    modal("New Group Chat", [h("p", { class: "hint", text: `Pick up to ${MAX_GROUP - 1} friends.` }), list, name], [
+      { text: "Cancel" },
+      { text: "Create", cls: "brand", run: () => {
+        if (!chosen.size) { toast("pick at least one friend"); return false; }
+        if (chosen.size === 1) return openChannel(dmWith([...chosen][0]));
+        send({ type: "group_create", userIds: [...chosen], name: name.value });
+      } },
+    ]);
+  }
+
+  function groupMenu(g, anchor) {
+    showMenu(anchor, [
+      { icon: "✏️", text: "Rename Group", run: () => {
+        const name = h("input", { class: "input", maxlength: 50, value: g.name, placeholder: groupName({ ...g, name: "" }) });
+        modal("Rename Group", [name], [{ text: "Cancel" }, { text: "Save", cls: "brand", run: () => send({ type: "group_rename", groupId: g.id, name: name.value }) }]);
+      } },
+      { icon: "➕", text: "Add Friends", run: () => {
+        const { list, chosen } = friendPicker(g.members, MAX_GROUP - g.members.length);
+        modal("Add friends to the group", [list], [{ text: "Cancel" }, { text: "Add", cls: "brand", run: () => chosen.size && send({ type: "group_add", groupId: g.id, userIds: [...chosen] }) }]);
+      } },
+      "-",
+      { icon: "🚪", text: "Leave Group", danger: true, run: () => modal(`Leave ${groupName(g)}?`, [h("p", { text: "You won't see new messages unless someone adds you back." })],
+        [{ text: "Cancel" }, { text: "Leave Group", cls: "danger", run: () => send({ type: "group_leave", groupId: g.id }) }]) },
+    ]);
+  }
+
   // =====================================================================
   // Friends page
   // =====================================================================
   function openFriends(tab) {
     if (tab) S.friendsTab = tab;
     S.channel = "friends";
+    S.lastIn.set("home", "friends");
     S.editing = null;
     history.replaceState(null, "", "#friends");
     $("#messages").classList.add("hidden");
@@ -760,6 +1099,17 @@
           avatarEl(u, 80),
           h("h1", { text: nameOf(u) }),
           h("p", { text: `This is the beginning of your direct message history with @${u.username}. Only you two can see it.` })));
+      } else if (isGroup(S.channel)) {
+        const g = groupOfChannel(S.channel);
+        nodes.push(h("div", { class: "chan-welcome" },
+          g ? groupAvatar(g, 80) : null,
+          h("h1", { text: channelTitle() }),
+          h("p", { text: "Welcome to the beginning of this group chat. Only the people in it can see it." })));
+      } else if (isServerChannel(S.channel)) {
+        nodes.push(h("div", { class: "chan-welcome" },
+          h("div", { class: "big-hash", text: "#" }),
+          h("h1", { text: `Welcome to #${channelTitle()}!` }),
+          h("p", { text: `This is the start of the #${channelTitle()} channel in ${serverOfChannel(S.channel)?.name || "this server"}.` })));
       } else {
         nodes.push(h("div", { class: "chan-welcome" },
           h("div", { class: "big-hash", text: "#" }),
@@ -1071,6 +1421,8 @@
     let people = [...S.users.values()];
     if (isDm(S.channel)) people = people.filter((u) => S.channel.split(":").includes(u.id));
     else if (S.channel === "friends") people = people.filter((u) => friendStatus(u.id) === "friends" || u.id === S.me.id);
+    else if (isGroup(S.channel)) people = people.filter((u) => groupOfChannel(S.channel)?.members.includes(u.id));
+    else if (isServerChannel(S.channel)) people = people.filter((u) => serverOfChannel(S.channel)?.members.includes(u.id));
     const all = people.map((u) => (u.id === S.me.id ? { ...u, presence: myStatus() } : u));
     all.sort((a, b) => nameOf(a).localeCompare(nameOf(b)));
     const online = all.filter((u) => u.presence !== "offline");
@@ -1185,7 +1537,9 @@
     $("#modal").classList.toggle("wide", !!wide);
     $("#modal").replaceChildren(h("div", { class: "modal-head" }, h("h3", { text: title })), h("div", { class: "modal-body" }, ...bodyNodes), foot);
     back.classList.remove("hidden");
-    back.onclick = (e) => e.target === back && close();
+    back.onclick = (e) => {
+      if (e.target === back) close(); // (no "return false": that would cancel clicks inside the dialog)
+    };
     document.addEventListener("keydown", onKey, true);
     return close;
   }
@@ -1817,9 +2171,7 @@
   // =====================================================================
   $("#settings-btn").addEventListener("click", () => openSettings("account"));
   $("#rail-turbo").addEventListener("click", () => openSettings("turbo"));
-  $("#rail-add").addEventListener("click", () => openFriends("add"));
-  $("#add-friend-btn").addEventListener("click", () => openFriends("add"));
-  $("#friends-link").addEventListener("click", () => openFriends());
+  $("#rail-add").addEventListener("click", addServerDialog);
   $("#me-button").addEventListener("click", (e) => { e.stopPropagation(); openStatusMenu($("#me-button")); });
   $("#header-me").addEventListener("click", (e) => { e.stopPropagation(); openStatusMenu($("#header-me")); });
   $("#menu-btn").addEventListener("click", () => { $("#sidebar").classList.toggle("open"); updateScrim(); });
@@ -1857,7 +2209,7 @@
 
   document.addEventListener("click", (e) => {
     if (!e.target.closest("#popout, .av, .msg-author, .member, .mention-chip, #status-menu, .modal-backdrop")) closePopout();
-    if (!e.target.closest("#status-menu, #me-button, #header-me")) $("#status-menu").classList.add("hidden");
+    if (!e.target.closest("#status-menu, #me-button, #header-me, #server-header, #chan-menu-btn")) $("#status-menu").classList.add("hidden");
     updateScrim();
     if (!e.target.closest("#emoji-picker, #emoji-btn, .msg-actions")) closeEmojiPicker();
   });
@@ -1886,6 +2238,8 @@
 
   window.addEventListener("hashchange", () => {
     const c = decodeURIComponent(location.hash.slice(1));
+    const invite = c.match(/^invite\/([a-z0-9]{6,16})$/i);
+    if (invite) return send({ type: "invite_info", code: invite[1] });
     if (c && c !== S.channel && validChannel(c)) openChannel(c);
   });
 
@@ -1893,6 +2247,8 @@
   // Boot
   // =====================================================================
   (async () => {
+    const inv = decodeURIComponent(location.hash.slice(1)).match(/^invite\/([a-z0-9]{6,16})$/i);
+    if (inv) pendingInvite = inv[1];
     if (inAndroidApp) $$(".android-link").forEach((e) => e.classList.add("hidden"));
     try {
       const cfg = await api("/api/config");

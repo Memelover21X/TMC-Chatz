@@ -16,6 +16,11 @@ import { DurableObject } from "cloudflare:workers";
 const GLOBAL_CHANNEL = "globals";
 const GLOBAL_TOPIC = "everyone's here 🌍 be nice (ish)";
 const MAX_PENDING_REQUESTS = 100;
+const MAX_SERVERS_OWNED = 25;
+const MAX_SERVERS_JOINED = 100;
+const MAX_CHANNELS_PER_SERVER = 50;
+const MAX_GROUP_SIZE = 10;
+const CHANNEL_NAME_RE = /^[a-z0-9][a-z0-9-]{0,23}$/;
 const QUICK_REACTIONS = ["😂", "🔥", "💀", "👍", "❤️", "🫡", "😭", "👀"];
 const MAX_TEXT = 2000;
 const MAX_TEXT_TURBO = 4000;
@@ -75,6 +80,32 @@ const SCHEMA = [
      status TEXT NOT NULL,
      created INTEGER NOT NULL,
      PRIMARY KEY (a, b))`,
+  `CREATE TABLE IF NOT EXISTS servers (
+     id TEXT PRIMARY KEY,
+     name TEXT NOT NULL,
+     owner_id TEXT NOT NULL,
+     invite TEXT NOT NULL UNIQUE,
+     created INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS server_members (
+     server_id TEXT NOT NULL,
+     user_id TEXT NOT NULL,
+     joined INTEGER NOT NULL,
+     PRIMARY KEY (server_id, user_id))`,
+  `CREATE TABLE IF NOT EXISTS server_channels (
+     id TEXT PRIMARY KEY,
+     server_id TEXT NOT NULL,
+     name TEXT NOT NULL,
+     topic TEXT NOT NULL DEFAULT '',
+     position INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS group_chats (
+     id TEXT PRIMARY KEY,
+     name TEXT NOT NULL DEFAULT '',
+     owner_id TEXT NOT NULL,
+     created INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS group_members (
+     group_id TEXT NOT NULL,
+     user_id TEXT NOT NULL,
+     PRIMARY KEY (group_id, user_id))`,
   `CREATE TABLE IF NOT EXISTS versions (
      id TEXT PRIMARY KEY,
      n INTEGER NOT NULL,
@@ -396,22 +427,124 @@ export class Hub extends DurableObject {
     const m = /^dm:([A-Za-z0-9_-]{1,40}):([A-Za-z0-9_-]{1,40})$/.exec(channel);
     return m && m[1] < m[2] ? [m[1], m[2]] : null;
   }
-  canRead(u, channel) {
-    if (channel === GLOBAL_CHANNEL) return true;
-    return !!Hub.dmMembers(channel)?.includes(u.id);
+  /*
+   * Chat keys:
+   *   "globals"        the one channel everyone is in
+   *   "ch:<id>"        a channel in a server (server members)
+   *   "dm:<id>:<id>"   a direct message (the two of them)
+   *   "g:<id>"         a group chat (its members)
+   */
+  /** who can see a chat: null = everyone, [] = nobody */
+  membersOf(channel) {
+    if (channel === GLOBAL_CHANNEL) return null;
+    const dm = Hub.dmMembers(channel);
+    if (dm) return dm;
+    if (channel.startsWith("ch:")) {
+      return this.all(
+        "SELECT m.user_id FROM server_channels c JOIN server_members m ON m.server_id = c.server_id WHERE c.id = ?",
+        channel.slice(3),
+      ).map((r) => r.user_id);
+    }
+    if (channel.startsWith("g:")) {
+      return this.all("SELECT user_id FROM group_members WHERE group_id = ?", channel.slice(2)).map((r) => r.user_id);
+    }
+    return [];
   }
-  /** globals: anyone. DMs: only while you're still friends */
+  canRead(u, channel) {
+    const members = this.membersOf(channel);
+    return members === null || members.includes(u.id);
+  }
+  /** like canRead, except DMs also need you to still be friends */
   canSend(u, channel) {
-    if (channel === GLOBAL_CHANNEL) return true;
-    const members = Hub.dmMembers(channel);
-    if (!members?.includes(u.id)) return false;
-    return this.areFriends(members[0], members[1]);
+    if (!this.canRead(u, channel)) return false;
+    const dm = Hub.dmMembers(channel);
+    return dm ? this.areFriends(dm[0], dm[1]) : true;
   }
   /** send to everyone who can see this channel */
   sendTo(channel, msg, exclude) {
-    const members = channel === GLOBAL_CHANNEL ? null : Hub.dmMembers(channel);
-    if (channel !== GLOBAL_CHANNEL && !members) return;
+    const members = this.membersOf(channel);
+    if (members && !members.length) return;
     this.broadcast(msg, (a, ws) => ws !== exclude && (!members || members.includes(a.userId)));
+  }
+
+  /** a short note in a chat, like "added Bean to the group" */
+  systemNote(channel, userId, text) {
+    const ts = Date.now();
+    const id = `${ts.toString(36)}${b64url(randomBytes(6))}`;
+    this.sql.exec("INSERT INTO messages (id, channel, user_id, kind, text, ts) VALUES (?, ?, ?, 'action', ?, ?)", id, channel, userId, text, ts);
+    this.sendTo(channel, { type: "message", message: { id, channel, userId, kind: "action", text, ts, edited: null, reactions: {} } });
+  }
+
+  // ----- servers -----
+  serverView(s) {
+    return {
+      id: s.id,
+      name: s.name,
+      ownerId: s.owner_id,
+      invite: s.invite,
+      channels: this.all("SELECT * FROM server_channels WHERE server_id = ? ORDER BY position, name", s.id)
+        .map((c) => ({ key: `ch:${c.id}`, name: c.name, topic: c.topic })),
+      members: this.all("SELECT user_id FROM server_members WHERE server_id = ? ORDER BY joined", s.id).map((r) => r.user_id),
+    };
+  }
+  serversOf(userId) {
+    return this.all(
+      "SELECT s.* FROM servers s JOIN server_members m ON m.server_id = s.id WHERE m.user_id = ? ORDER BY m.joined",
+      userId,
+    ).map((s) => this.serverView(s));
+  }
+  /** send the server's new state to its members, and "removed" to anyone who just lost access */
+  pushServer(serverId, removedUserIds = []) {
+    const s = this.one("SELECT * FROM servers WHERE id = ?", serverId);
+    if (s) {
+      const view = this.serverView(s);
+      for (const id of view.members) this.notify(id, { type: "server", server: view });
+    }
+    for (const id of removedUserIds) this.notify(id, { type: "server_removed", id: serverId });
+  }
+  ownedServer(u, serverId) {
+    const s = this.one("SELECT * FROM servers WHERE id = ?", String(serverId ?? ""));
+    return s && s.owner_id === u.id ? s : null;
+  }
+  newInvite() {
+    for (;;) {
+      const code = base32(randomBytes(5)).toLowerCase(); // 8 characters
+      if (!this.one("SELECT id FROM servers WHERE invite = ?", code)) return code;
+    }
+  }
+  static channelName(raw) {
+    const name = String(raw ?? "").toLowerCase().trim().replace(/\s+/g, "-").replace(/^#/, "");
+    return CHANNEL_NAME_RE.test(name) ? name : null;
+  }
+
+  // ----- group chats -----
+  groupView(g) {
+    return {
+      id: g.id,
+      key: `g:${g.id}`,
+      name: g.name,
+      ownerId: g.owner_id,
+      members: this.all("SELECT user_id FROM group_members WHERE group_id = ?", g.id).map((r) => r.user_id),
+    };
+  }
+  groupsOf(userId) {
+    return this.all(
+      "SELECT g.* FROM group_chats g JOIN group_members m ON m.group_id = g.id WHERE m.user_id = ?",
+      userId,
+    ).map((g) => this.groupView(g));
+  }
+  pushGroup(groupId, removedUserIds = []) {
+    const g = this.one("SELECT * FROM group_chats WHERE id = ?", groupId);
+    if (g) {
+      const view = this.groupView(g);
+      for (const id of view.members) this.notify(id, { type: "group", group: view });
+    }
+    for (const id of removedUserIds) this.notify(id, { type: "group_removed", id: groupId });
+  }
+  groupOf(u, groupId) {
+    const g = this.one("SELECT * FROM group_chats WHERE id = ?", String(groupId ?? ""));
+    if (!g || !this.one("SELECT 1 AS x FROM group_members WHERE group_id = ? AND user_id = ?", g.id, u.id)) return null;
+    return g;
   }
 
   friendsOf(userId) {
@@ -423,12 +556,16 @@ export class Hub extends DurableObject {
   }
   /** DM channels this user has messages in, with the time of the latest one */
   dmsOf(userId) {
-    return this.all(
+    const dms = this.all(
       "SELECT channel, MAX(ts) AS last FROM messages WHERE channel LIKE 'dm:%' AND instr(channel, ?) > 0 GROUP BY channel",
       userId,
-    )
-      .filter((r) => Hub.dmMembers(r.channel)?.includes(userId))
-      .map((r) => ({ channel: r.channel, last: r.last }));
+    ).filter((r) => Hub.dmMembers(r.channel)?.includes(userId));
+    const groups = this.all(
+      `SELECT 'g:' || m.group_id AS channel, (SELECT MAX(ts) FROM messages WHERE channel = 'g:' || m.group_id) AS last
+       FROM group_members m WHERE m.user_id = ?`,
+      userId,
+    ).filter((r) => r.last);
+    return [...dms, ...groups].map((r) => ({ channel: r.channel, last: r.last }));
   }
   pushFriends(...userIds) {
     for (const id of userIds) {
@@ -902,6 +1039,8 @@ export class Hub extends DurableObject {
             channels: this.channels(),
             friends: this.friendsOf(u.id),
             dms: this.dmsOf(u.id),
+            servers: this.serversOf(u.id),
+            groups: this.groupsOf(u.id),
             quickReactions: QUICK_REACTIONS,
           }),
         );
@@ -996,6 +1135,185 @@ export class Hub extends DurableObject {
       case "typing": {
         const channel = String(d.channel ?? "").slice(0, 100);
         if (this.canSend(u, channel)) this.sendTo(channel, { type: "typing", channel, userId: u.id }, ws);
+        return;
+      }
+
+      // ----- servers -----
+      case "server_create": {
+        const name = oneLine(d.name, 50);
+        if (!name) return err("give your server a name");
+        const owned = this.one("SELECT COUNT(*) AS n FROM servers WHERE owner_id = ?", u.id).n;
+        if (owned >= MAX_SERVERS_OWNED) return err(`you can own up to ${MAX_SERVERS_OWNED} servers`);
+        const id = randomId(), now = Date.now(), chan = randomId();
+        this.sql.exec("INSERT INTO servers (id, name, owner_id, invite, created) VALUES (?, ?, ?, ?, ?)", id, name, u.id, this.newInvite(), now);
+        this.sql.exec("INSERT INTO server_members (server_id, user_id, joined) VALUES (?, ?, ?)", id, u.id, now);
+        this.sql.exec("INSERT INTO server_channels (id, server_id, name, topic, position) VALUES (?, ?, 'general', '', 0)", chan, id);
+        this.pushServer(id);
+        ws.send(JSON.stringify({ type: "open", channel: `ch:${chan}` }));
+        return;
+      }
+
+      case "invite_info": {
+        const code = String(d.code ?? "").trim().toLowerCase();
+        const s = this.one("SELECT * FROM servers WHERE invite = ?", code);
+        if (!s) return ws.send(JSON.stringify({ type: "invite_info", code, error: "that invite is invalid or has been reset 😕" }));
+        const members = this.one("SELECT COUNT(*) AS n FROM server_members WHERE server_id = ?", s.id).n;
+        const joined = !!this.one("SELECT 1 AS x FROM server_members WHERE server_id = ? AND user_id = ?", s.id, u.id);
+        ws.send(JSON.stringify({ type: "invite_info", code, server: { id: s.id, name: s.name, members }, joined }));
+        return;
+      }
+
+      case "server_join": {
+        const s = this.one("SELECT * FROM servers WHERE invite = ?", String(d.code ?? "").trim().toLowerCase());
+        if (!s) return err("that invite is invalid or has been reset 😕");
+        if (!this.one("SELECT 1 AS x FROM server_members WHERE server_id = ? AND user_id = ?", s.id, u.id)) {
+          const joined = this.one("SELECT COUNT(*) AS n FROM server_members WHERE user_id = ?", u.id).n;
+          if (joined >= MAX_SERVERS_JOINED) return err(`you're in ${MAX_SERVERS_JOINED} servers already`);
+          this.sql.exec("INSERT INTO server_members (server_id, user_id, joined) VALUES (?, ?, ?)", s.id, u.id, Date.now());
+          this.pushServer(s.id);
+          const first = this.one("SELECT id FROM server_channels WHERE server_id = ? ORDER BY position LIMIT 1", s.id);
+          if (first) this.systemNote(`ch:${first.id}`, u.id, "joined the server 👋");
+        }
+        const first = this.one("SELECT id FROM server_channels WHERE server_id = ? ORDER BY position LIMIT 1", s.id);
+        if (first) ws.send(JSON.stringify({ type: "open", channel: `ch:${first.id}` }));
+        return;
+      }
+
+      case "server_leave": {
+        const s = this.one("SELECT * FROM servers WHERE id = ?", String(d.id ?? ""));
+        if (!s) return;
+        if (s.owner_id === u.id) return err("you own this server: delete it instead (or it'd have no owner)");
+        this.sql.exec("DELETE FROM server_members WHERE server_id = ? AND user_id = ?", s.id, u.id);
+        this.pushServer(s.id, [u.id]);
+        return;
+      }
+
+      case "server_kick": {
+        const s = this.ownedServer(u, d.id);
+        const who = String(d.userId ?? "");
+        if (!s || who === u.id) return;
+        this.sql.exec("DELETE FROM server_members WHERE server_id = ? AND user_id = ?", s.id, who);
+        this.pushServer(s.id, [who]);
+        return;
+      }
+
+      case "server_update": {
+        const s = this.ownedServer(u, d.id);
+        if (!s) return;
+        if ("name" in d) {
+          const name = oneLine(d.name, 50);
+          if (!name) return err("the server needs a name");
+          this.sql.exec("UPDATE servers SET name = ? WHERE id = ?", name, s.id);
+        }
+        if (d.resetInvite) this.sql.exec("UPDATE servers SET invite = ? WHERE id = ?", this.newInvite(), s.id);
+        this.pushServer(s.id);
+        return;
+      }
+
+      case "server_delete": {
+        const s = this.ownedServer(u, d.id);
+        if (!s) return;
+        const members = this.all("SELECT user_id FROM server_members WHERE server_id = ?", s.id).map((r) => r.user_id);
+        for (const c of this.all("SELECT id FROM server_channels WHERE server_id = ?", s.id)) {
+          this.sql.exec("DELETE FROM messages WHERE channel = ?", `ch:${c.id}`);
+        }
+        this.sql.exec("DELETE FROM server_channels WHERE server_id = ?", s.id);
+        this.sql.exec("DELETE FROM server_members WHERE server_id = ?", s.id);
+        this.sql.exec("DELETE FROM servers WHERE id = ?", s.id);
+        this.pushServer(s.id, members);
+        return;
+      }
+
+      case "channel_create": {
+        const s = this.ownedServer(u, d.serverId);
+        if (!s) return err("only the server owner can make channels");
+        const name = Hub.channelName(d.name);
+        if (!name) return err("channel names: a–z, 0–9 and dashes, max 24 characters");
+        if (this.one("SELECT id FROM server_channels WHERE server_id = ? AND name = ?", s.id, name)) return err("that channel already exists");
+        const count = this.one("SELECT COUNT(*) AS n, COALESCE(MAX(position), 0) AS p FROM server_channels WHERE server_id = ?", s.id);
+        if (count.n >= MAX_CHANNELS_PER_SERVER) return err("that's a lot of channels already 😅");
+        const id = randomId();
+        this.sql.exec("INSERT INTO server_channels (id, server_id, name, topic, position) VALUES (?, ?, ?, ?, ?)", id, s.id, name, oneLine(d.topic, 120), count.p + 1);
+        this.pushServer(s.id);
+        ws.send(JSON.stringify({ type: "open", channel: `ch:${id}` }));
+        return;
+      }
+
+      case "channel_update":
+      case "channel_delete": {
+        const key = String(d.key ?? "");
+        const c = key.startsWith("ch:") && this.one("SELECT * FROM server_channels WHERE id = ?", key.slice(3));
+        const s = c && this.ownedServer(u, c.server_id);
+        if (!s) return err("only the server owner can change channels");
+        if (d.type === "channel_delete") {
+          if (this.one("SELECT COUNT(*) AS n FROM server_channels WHERE server_id = ?", s.id).n <= 1) {
+            return err("a server needs at least one channel");
+          }
+          this.sql.exec("DELETE FROM messages WHERE channel = ?", key);
+          this.sql.exec("DELETE FROM server_channels WHERE id = ?", c.id);
+        } else {
+          const name = Hub.channelName(d.name);
+          if (!name) return err("channel names: a–z, 0–9 and dashes, max 24 characters");
+          if (this.one("SELECT id FROM server_channels WHERE server_id = ? AND name = ? AND id != ?", s.id, name, c.id)) return err("that channel already exists");
+          this.sql.exec("UPDATE server_channels SET name = ?, topic = ? WHERE id = ?", name, oneLine(d.topic, 120), c.id);
+        }
+        this.pushServer(s.id);
+        return;
+      }
+
+      // ----- group chats -----
+      case "group_create": {
+        const ids = [...new Set((Array.isArray(d.userIds) ? d.userIds : []).map(String))].filter((id) => id !== u.id);
+        if (ids.length < 2) return err("pick at least 2 friends for a group (or just DM them)");
+        if (ids.length + 1 > MAX_GROUP_SIZE) return err(`groups can have up to ${MAX_GROUP_SIZE} people`);
+        if (!ids.every((id) => this.areFriends(u.id, id))) return err("you can only add your friends");
+        const id = randomId();
+        this.sql.exec("INSERT INTO group_chats (id, name, owner_id, created) VALUES (?, ?, ?, ?)", id, oneLine(d.name, 50), u.id, Date.now());
+        for (const m of [u.id, ...ids]) this.sql.exec("INSERT INTO group_members (group_id, user_id) VALUES (?, ?)", id, m);
+        this.pushGroup(id);
+        this.systemNote(`g:${id}`, u.id, "started the group 🎉");
+        ws.send(JSON.stringify({ type: "open", channel: `g:${id}` }));
+        return;
+      }
+
+      case "group_add": {
+        const g = this.groupOf(u, d.groupId);
+        if (!g) return;
+        const current = this.groupView(g).members;
+        const ids = [...new Set((Array.isArray(d.userIds) ? d.userIds : []).map(String))].filter((id) => !current.includes(id));
+        if (!ids.length) return;
+        if (current.length + ids.length > MAX_GROUP_SIZE) return err(`groups can have up to ${MAX_GROUP_SIZE} people`);
+        if (!ids.every((id) => this.areFriends(u.id, id))) return err("you can only add your friends");
+        for (const m of ids) this.sql.exec("INSERT INTO group_members (group_id, user_id) VALUES (?, ?)", g.id, m);
+        this.pushGroup(g.id);
+        const names = ids.map((id) => this.user(id)?.display_name).filter(Boolean).join(", ");
+        this.systemNote(`g:${g.id}`, u.id, `added ${names} to the group`);
+        return;
+      }
+
+      case "group_rename": {
+        const g = this.groupOf(u, d.groupId);
+        if (!g) return;
+        const name = oneLine(d.name, 50);
+        this.sql.exec("UPDATE group_chats SET name = ? WHERE id = ?", name, g.id);
+        this.pushGroup(g.id);
+        this.systemNote(`g:${g.id}`, u.id, name ? `renamed the group to **${name}**` : "removed the group name");
+        return;
+      }
+
+      case "group_leave": {
+        const g = this.groupOf(u, d.groupId);
+        if (!g) return;
+        this.sql.exec("DELETE FROM group_members WHERE group_id = ? AND user_id = ?", g.id, u.id);
+        const left = this.all("SELECT user_id FROM group_members WHERE group_id = ?", g.id);
+        if (!left.length) {
+          this.sql.exec("DELETE FROM messages WHERE channel = ?", `g:${g.id}`);
+          this.sql.exec("DELETE FROM group_chats WHERE id = ?", g.id);
+        } else if (g.owner_id === u.id) {
+          this.sql.exec("UPDATE group_chats SET owner_id = ? WHERE id = ?", left[0].user_id, g.id);
+        }
+        this.pushGroup(g.id, [u.id]);
+        if (left.length) this.systemNote(`g:${g.id}`, u.id, "left the group 👋");
         return;
       }
 
