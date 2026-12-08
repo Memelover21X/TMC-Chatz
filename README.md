@@ -148,8 +148,8 @@ Settings → Admin → Backups. Keep backup files private: they include password
 
 **Automatic nightly backups** (optional) go to R2, Cloudflare's file storage, keeping the newest 14:
 
-1. `npx wrangler r2 bucket create tmc-chatz-backups`
-2. In `wrangler.toml`, remove the `#` from the three `[[r2_buckets]]` lines near the bottom, then deploy.
+This is switched on: `wrangler.toml` connects the `tmc-chatz-backups` bucket (create it in the Cloudflare
+dashboard under **R2 Object Storage** if you set up a new copy of TMC Chatz, or deploys will fail).
 
 ## TMC Turbo payments (optional, Stripe)
 

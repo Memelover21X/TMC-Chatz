@@ -34,10 +34,10 @@ deleted_classes = ["ChatRoom", "ChannelList"]
 [triggers]
 crons = ["17 3 * * *"]
 
-# Optional: automatic nightly backups to R2 (Cloudflare's file storage). First create the bucket:
-#   npx wrangler r2 bucket create tmc-chatz-backups
-# then remove the # from these three lines and deploy:
-# [[r2_buckets]]
-# binding = "BACKUPS"
-# bucket_name = "tmc-chatz-backups"
+# Automatic nightly backups go to this R2 bucket (Cloudflare's file storage).
+# The bucket must exist (Cloudflare dashboard → R2 Object Storage, or: npx wrangler r2 bucket create tmc-chatz-backups).
+# To turn nightly backups off, delete or comment out these three lines.
+[[r2_buckets]]
+binding = "BACKUPS"
+bucket_name = "tmc-chatz-backups"
 
