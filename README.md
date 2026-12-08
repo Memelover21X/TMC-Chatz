@@ -27,7 +27,10 @@ No servers to manage, and it fits in the free plan.
 - Longer messages (4,000 characters instead of 2,000)
 
 **Chat**
-- Channels (anyone can create more), unread markers and @mention badges.
+- One shared channel, **#globals**, that everyone is in.
+- **Friends:** everyone starts with none. Add people by username, accept or decline requests, and remove friends.
+- **Direct messages** between friends (only the two of you can see them), with unread counts.
+- Unread markers and @mention badges.
 - Realtime messages, edit (✏️ or press ↑) and delete, emoji reactions, typing indicator.
 - `**bold**`, `_italic_`, `` `code` ``, links, inline images/GIFs, `@username` mentions.
 - Fun commands: `/roll [sides]`, `/flip`, `/me`, `/shrug`, `/tableflip`, `/unflip`, `/lenny`, `/party` 🎉

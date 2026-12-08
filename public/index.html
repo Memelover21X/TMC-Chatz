@@ -52,18 +52,23 @@
     <nav class="rail">
       <div class="rail-item active" title="TMC Chatz"><div class="rail-pill"></div><div class="rail-icon home">TMC</div></div>
       <div class="rail-sep"></div>
-      <div class="rail-item" title="Create a channel"><div class="rail-icon add" id="rail-add">＋</div></div>
+      <div class="rail-item" title="Add a friend"><div class="rail-icon add" id="rail-add">＋</div></div>
       <div class="rail-item" title="TMC Turbo"><div class="rail-icon turbo" id="rail-turbo">⚡</div></div>
     </nav>
 
     <aside class="sidebar" id="sidebar">
       <header class="server-header">TMC Chatz <span class="chev">⌄</span></header>
       <div class="channels-scroll">
-        <div class="category">
-          <span>⌄ Text Channels</span>
-          <button class="icon-btn small" id="add-channel" title="Create Channel">＋</button>
-        </div>
+        <ul class="channel-list home-list">
+          <li id="friends-link"><span class="ch-hash">👋</span>Friends<span class="badge hidden" id="friends-badge"></span></li>
+        </ul>
+        <div class="category"><span>⌄ Text Channels</span></div>
         <ul id="channels" class="channel-list"></ul>
+        <div class="category">
+          <span>⌄ Direct Messages</span>
+          <button class="icon-btn small" id="add-friend-btn" title="Add Friend">＋</button>
+        </div>
+        <ul id="dms" class="channel-list dm-list"></ul>
       </div>
       <section class="user-panel">
         <button class="user-panel-me" id="me-button" title="Set status"></button>
@@ -74,8 +79,8 @@
     <main class="chat">
       <header class="chat-header">
         <button class="icon-btn mobile-only" id="menu-btn" title="Channels">☰</button>
-        <span class="hash">#</span>
-        <h2 id="channel-name">general</h2>
+        <span class="hash" id="channel-icon">#</span>
+        <h2 id="channel-name">globals</h2>
         <span class="divider"></span>
         <span id="channel-topic" class="topic"></span>
         <span id="conn" class="conn"></span>
@@ -85,10 +90,11 @@
 
       <div class="chat-body">
         <section class="chat-main">
+          <div id="friends-view" class="friends-view hidden"></div>
           <div id="messages" class="messages"></div>
           <div class="composer-wrap">
             <form id="composer" class="composer">
-              <textarea id="input" rows="1" placeholder="Message #general"></textarea>
+              <textarea id="input" rows="1" placeholder="Message #globals"></textarea>
               <span id="char-count" class="char-count"></span>
               <button type="button" class="icon-btn" id="emoji-btn" title="Emoji">😀</button>
               <button type="submit" class="send-btn" id="send-btn" title="Send">➤</button>

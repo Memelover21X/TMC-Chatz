@@ -12,15 +12,11 @@ import { DurableObject } from "cloudflare:workers";
 // ---------------------------------------------------------------------------
 // Settings
 // ---------------------------------------------------------------------------
-const DEFAULT_CHANNELS = [
-  ["general", "chat about literally anything"],
-  ["memes", "quality content only (this is a lie)"],
-  ["random", "🎲 chaos zone"],
-  ["gaming", "gg no re"],
-  ["music", "drop your bangers"],
-];
+// One shared channel everyone is in. Everything else is direct messages between friends.
+const GLOBAL_CHANNEL = "globals";
+const GLOBAL_TOPIC = "everyone's here 🌍 be nice (ish)";
+const MAX_PENDING_REQUESTS = 100;
 const QUICK_REACTIONS = ["😂", "🔥", "💀", "👍", "❤️", "🫡", "😭", "👀"];
-const MAX_CHANNELS = 50;
 const MAX_TEXT = 2000;
 const MAX_TEXT_TURBO = 4000;
 const HISTORY_PAGE = 50;
@@ -72,6 +68,13 @@ const SCHEMA = [
      edited INTEGER,
      reactions TEXT NOT NULL DEFAULT '{}')`,
   `CREATE INDEX IF NOT EXISTS messages_by_channel ON messages(channel, ts)`,
+  `CREATE TABLE IF NOT EXISTS friendships (
+     a TEXT NOT NULL,
+     b TEXT NOT NULL,
+     requester TEXT NOT NULL,
+     status TEXT NOT NULL,
+     created INTEGER NOT NULL,
+     PRIMARY KEY (a, b))`,
   `CREATE TABLE IF NOT EXISTS versions (
      id TEXT PRIMARY KEY,
      n INTEGER NOT NULL,
@@ -364,10 +367,91 @@ export class Hub extends DurableObject {
     this.loginFails = new Map(); // username -> {count, until}
     this.inserts = 0;
     for (const q of SCHEMA) this.sql.exec(q);
-    if (!this.one("SELECT name FROM channels LIMIT 1")) {
-      DEFAULT_CHANNELS.forEach(([name, topic], i) =>
-        this.sql.exec("INSERT INTO channels (name, topic, position) VALUES (?, ?, ?)", name, topic, i),
-      );
+    // One shared channel. Older versions had #general (+ others): #general becomes #globals and
+    // keeps its messages; the other channels are removed from the list (their old messages are left alone).
+    if (!this.one("SELECT name FROM channels WHERE name = ?", GLOBAL_CHANNEL)) {
+      this.sql.exec("UPDATE messages SET channel = ? WHERE channel = 'general'", GLOBAL_CHANNEL);
+      this.sql.exec("INSERT INTO channels (name, topic, position) VALUES (?, ?, 0)", GLOBAL_CHANNEL, GLOBAL_TOPIC);
+    }
+    this.sql.exec("DELETE FROM channels WHERE name != ?", GLOBAL_CHANNEL);
+  }
+
+  // ----- friends & direct messages -----
+  static pair(x, y) {
+    return x < y ? [x, y] : [y, x];
+  }
+  friendship(x, y) {
+    const [a, b] = Hub.pair(x, y);
+    return this.one("SELECT * FROM friendships WHERE a = ? AND b = ?", a, b);
+  }
+  areFriends(x, y) {
+    return this.friendship(x, y)?.status === "accepted";
+  }
+  static dmChannel(x, y) {
+    const [a, b] = Hub.pair(x, y);
+    return `dm:${a}:${b}`;
+  }
+  /** the two user ids of a DM channel, or null */
+  static dmMembers(channel) {
+    const m = /^dm:([A-Za-z0-9_-]{1,40}):([A-Za-z0-9_-]{1,40})$/.exec(channel);
+    return m && m[1] < m[2] ? [m[1], m[2]] : null;
+  }
+  canRead(u, channel) {
+    if (channel === GLOBAL_CHANNEL) return true;
+    return !!Hub.dmMembers(channel)?.includes(u.id);
+  }
+  /** globals: anyone. DMs: only while you're still friends */
+  canSend(u, channel) {
+    if (channel === GLOBAL_CHANNEL) return true;
+    const members = Hub.dmMembers(channel);
+    if (!members?.includes(u.id)) return false;
+    return this.areFriends(members[0], members[1]);
+  }
+  /** send to everyone who can see this channel */
+  sendTo(channel, msg, exclude) {
+    const members = channel === GLOBAL_CHANNEL ? null : Hub.dmMembers(channel);
+    if (channel !== GLOBAL_CHANNEL && !members) return;
+    this.broadcast(msg, (a, ws) => ws !== exclude && (!members || members.includes(a.userId)));
+  }
+
+  friendsOf(userId) {
+    return this.all("SELECT * FROM friendships WHERE a = ? OR b = ?", userId, userId).map((f) => ({
+      userId: f.a === userId ? f.b : f.a,
+      status: f.status === "accepted" ? "friends" : f.requester === userId ? "outgoing" : "incoming",
+      since: f.created,
+    }));
+  }
+  /** DM channels this user has messages in, with the time of the latest one */
+  dmsOf(userId) {
+    return this.all(
+      "SELECT channel, MAX(ts) AS last FROM messages WHERE channel LIKE 'dm:%' AND instr(channel, ?) > 0 GROUP BY channel",
+      userId,
+    )
+      .filter((r) => Hub.dmMembers(r.channel)?.includes(userId))
+      .map((r) => ({ channel: r.channel, last: r.last }));
+  }
+  pushFriends(...userIds) {
+    for (const id of userIds) {
+      const data = JSON.stringify({ type: "friends", friends: this.friendsOf(id) });
+      for (const ws of this.ctx.getWebSockets(id)) {
+        if (!ws.deserializeAttachment()?.ready) continue;
+        try {
+          ws.send(data);
+        } catch {
+          /* gone */
+        }
+      }
+    }
+  }
+  notify(userId, msg) {
+    const data = JSON.stringify(msg);
+    for (const ws of this.ctx.getWebSockets(userId)) {
+      if (!ws.deserializeAttachment()?.ready) continue;
+      try {
+        ws.send(data);
+      } catch {
+        /* gone */
+      }
     }
   }
 
@@ -816,6 +900,8 @@ export class Hub extends DurableObject {
             me: this.privateUser(u),
             users: this.all("SELECT * FROM users").map((x) => this.publicUser(x)),
             channels: this.channels(),
+            friends: this.friendsOf(u.id),
+            dms: this.dmsOf(u.id),
             quickReactions: QUICK_REACTIONS,
           }),
         );
@@ -825,6 +911,7 @@ export class Hub extends DurableObject {
 
       case "history": {
         const channel = String(d.channel ?? "");
+        if (!this.canRead(u, channel)) return err("you can't see that chat");
         const before = Number(d.before) || Number.MAX_SAFE_INTEGER;
         const rows = this.all(
           "SELECT * FROM messages WHERE channel = ? AND ts < ? ORDER BY ts DESC LIMIT ?",
@@ -840,7 +927,9 @@ export class Hub extends DurableObject {
 
       case "send": {
         const channel = String(d.channel ?? "");
-        if (!this.one("SELECT name FROM channels WHERE name = ?", channel)) return err("that channel doesn't exist");
+        if (!this.canSend(u, channel)) {
+          return err(Hub.dmMembers(channel) ? "you can only message your friends 👋" : "that chat doesn't exist");
+        }
         let text = clean(d.text, u.turbo_since ? MAX_TEXT_TURBO : MAX_TEXT);
         if (!text) return;
         if (this.tooFast(u.id)) return err("whoa, slow down there speedy 🐢");
@@ -862,27 +951,27 @@ export class Hub extends DurableObject {
           "INSERT INTO messages (id, channel, user_id, kind, text, ts) VALUES (?, ?, ?, ?, ?, ?)",
           id, channel, u.id, kind, text, ts,
         );
-        this.broadcast({ type: "message", message: { id, channel, userId: u.id, kind, text, ts, edited: null, reactions: {} } });
+        this.sendTo(channel, { type: "message", message: { id, channel, userId: u.id, kind, text, ts, edited: null, reactions: {} } });
         if (++this.inserts % 200 === 0) this.prune(channel);
         return;
       }
 
       case "edit": {
         const row = this.one("SELECT * FROM messages WHERE id = ?", String(d.id ?? ""));
-        if (!row || row.user_id !== u.id || row.kind !== "text") return;
+        if (!row || row.user_id !== u.id || row.kind !== "text" || !this.canRead(u, row.channel)) return;
         const text = clean(d.text, u.turbo_since ? MAX_TEXT_TURBO : MAX_TEXT);
         if (!text || text === row.text) return;
         const edited = Date.now();
         this.sql.exec("UPDATE messages SET text = ?, edited = ? WHERE id = ?", text, edited, row.id);
-        this.broadcast({ type: "message_update", message: this.message({ ...row, text, edited }) });
+        this.sendTo(row.channel, { type: "message_update", message: this.message({ ...row, text, edited }) });
         return;
       }
 
       case "delete": {
         const row = this.one("SELECT * FROM messages WHERE id = ?", String(d.id ?? ""));
-        if (!row || row.user_id !== u.id) return;
+        if (!row || row.user_id !== u.id || !this.canRead(u, row.channel)) return;
         this.sql.exec("DELETE FROM messages WHERE id = ?", row.id);
-        this.broadcast({ type: "message_delete", id: row.id, channel: row.channel });
+        this.sendTo(row.channel, { type: "message_delete", id: row.id, channel: row.channel });
         return;
       }
 
@@ -890,6 +979,7 @@ export class Hub extends DurableObject {
         const row = this.one("SELECT * FROM messages WHERE id = ?", String(d.id ?? ""));
         const emoji = String(d.emoji ?? "");
         if (!row || !emoji || emoji.length > 16 || /[\s<>]/.test(emoji)) return;
+        if (!this.canSend(u, row.channel)) return;
         const reactions = JSON.parse(row.reactions);
         const who = reactions[emoji] || [];
         const i = who.indexOf(u.id);
@@ -899,27 +989,65 @@ export class Hub extends DurableObject {
         else delete reactions[emoji];
         if (Object.keys(reactions).length > 20) return err("that's enough reactions on one message 😅");
         this.sql.exec("UPDATE messages SET reactions = ? WHERE id = ?", JSON.stringify(reactions), row.id);
-        this.broadcast({ type: "reactions", id: row.id, channel: row.channel, reactions });
+        this.sendTo(row.channel, { type: "reactions", id: row.id, channel: row.channel, reactions });
         return;
       }
 
       case "typing": {
-        const channel = String(d.channel ?? "").slice(0, 40);
-        this.broadcast({ type: "typing", channel, userId: u.id }, (x, other) => other !== ws);
+        const channel = String(d.channel ?? "").slice(0, 100);
+        if (this.canSend(u, channel)) this.sendTo(channel, { type: "typing", channel, userId: u.id }, ws);
         return;
       }
 
-      case "create_channel": {
-        const name = String(d.name ?? "").toLowerCase().trim().replace(/\s+/g, "-");
-        if (!/^[a-z0-9][a-z0-9-]{0,23}$/.test(name)) return err("channel names: a–z, 0–9 and dashes, max 24 characters");
-        if (this.one("SELECT name FROM channels WHERE name = ?", name)) return err("that channel already exists");
-        const count = this.one("SELECT COUNT(*) AS n, COALESCE(MAX(position), 0) AS p FROM channels");
-        if (count.n >= MAX_CHANNELS) return err("too many channels already 😅");
-        this.sql.exec("INSERT INTO channels (name, topic, position) VALUES (?, ?, ?)", name, oneLine(d.topic, 120), count.p + 1);
-        this.broadcast({ type: "channels", channels: this.channels(), created: name, by: u.id });
+      // ----- friends -----
+      case "friend_request": {
+        const username = String(d.username ?? "").trim().replace(/^@/, "").toLowerCase();
+        const them = this.one("SELECT * FROM users WHERE username = ?", username);
+        const reply = (ok, text) => ws.send(JSON.stringify({ type: "friend_result", ok, text }));
+        if (!them) return reply(false, `there's no one called "${username.slice(0, 32)}" 🤔 check the spelling`);
+        if (them.id === u.id) return reply(false, "you can't friend yourself (nice try) 😅");
+        const f = this.friendship(u.id, them.id);
+        if (f?.status === "accepted") return reply(false, `you're already friends with ${them.display_name} 🫶`);
+        if (f && f.requester === u.id) return reply(false, `you already sent ${them.display_name} a request ⏳`);
+        if (f) {
+          // they already asked you: that's a yes
+          this.acceptFriend(u, them.id);
+          return reply(true, `you and ${them.display_name} are now friends 🎉`);
+        }
+        const pending = this.one("SELECT COUNT(*) AS n FROM friendships WHERE requester = ? AND status = 'pending'", u.id).n;
+        if (pending >= MAX_PENDING_REQUESTS) return reply(false, "you've got loads of requests waiting already, give it a bit");
+        const [a, b] = Hub.pair(u.id, them.id);
+        this.sql.exec("INSERT INTO friendships (a, b, requester, status, created) VALUES (?, ?, ?, 'pending', ?)", a, b, u.id, Date.now());
+        this.pushFriends(u.id, them.id);
+        this.notify(them.id, { type: "friend_event", kind: "request", userId: u.id });
+        return reply(true, `friend request sent to ${them.display_name} ✉️`);
+      }
+
+      case "friend_accept": {
+        const f = this.friendship(u.id, String(d.userId ?? ""));
+        if (!f || f.status !== "pending" || f.requester === u.id) return;
+        this.acceptFriend(u, f.requester);
+        return;
+      }
+
+      // decline an incoming request, cancel an outgoing one, or unfriend
+      case "friend_remove": {
+        const other = String(d.userId ?? "");
+        const f = this.friendship(u.id, other);
+        if (!f) return;
+        const [a, b] = Hub.pair(u.id, other);
+        this.sql.exec("DELETE FROM friendships WHERE a = ? AND b = ?", a, b);
+        this.pushFriends(u.id, other);
         return;
       }
     }
+  }
+
+  acceptFriend(u, otherId) {
+    const [a, b] = Hub.pair(u.id, otherId);
+    this.sql.exec("UPDATE friendships SET status = 'accepted', created = ? WHERE a = ? AND b = ?", Date.now(), a, b);
+    this.pushFriends(u.id, otherId);
+    this.notify(otherId, { type: "friend_event", kind: "accepted", userId: u.id });
   }
 
   tooFast(userId) {

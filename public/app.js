@@ -116,7 +116,10 @@
     me: null,
     users: new Map(),
     channels: [],
-    channel: decodeURIComponent(location.hash.slice(1)) || "general",
+    channel: decodeURIComponent(location.hash.slice(1)) || "globals", // "globals", "dm:<id>:<id>" or "friends"
+    friends: new Map(), // userId -> { status: "friends" | "incoming" | "outgoing", since }
+    dms: new Map(), // dm channel -> time of the latest message
+    friendsTab: "online",
     msgs: new Map(), // channel -> [messages]
     hasMore: new Map(),
     loadingOlder: false,
@@ -133,6 +136,12 @@
     S.users.get(id) || { id, username: "deleted-user", displayName: "Deleted User", presence: "offline" };
   const nameOf = (u) => u.displayName || u.username;
   const myStatus = () => (S.me.status === "invisible" ? "offline" : S.me.status);
+  const GLOBAL = "globals";
+  const isDm = (c) => typeof c === "string" && c.startsWith("dm:");
+  const dmWith = (userId) => (S.me.id < userId ? `dm:${S.me.id}:${userId}` : `dm:${userId}:${S.me.id}`);
+  const dmPartner = (c) => c.split(":").slice(1).find((id) => id !== S.me.id) || S.me.id;
+  const friendStatus = (userId) => S.friends.get(userId)?.status || null;
+  const validChannel = (c) => c === GLOBAL || c === "friends" || (isDm(c) && c.split(":").includes(S.me?.id));
 
   // =====================================================================
   // Avatars & profile cards (shared by everything)
@@ -179,6 +188,8 @@
     );
     if (isMe && !preview) {
       body.append(h("button", { class: "btn", text: "✏️ Edit Profile", onclick: () => { closePopout(); openSettings("profile"); } }));
+    } else if (!isMe && !preview && S.me) {
+      body.append(friendButton(u));
     }
     card.append(body);
     return card;
@@ -384,14 +395,39 @@
         S.me = m.me;
         S.users = new Map(m.users.map((u) => [u.id, u]));
         S.channels = m.channels;
+        S.friends = new Map((m.friends || []).map((f) => [f.userId, f]));
+        S.dms = new Map((m.dms || []).map((d) => [d.channel, d.last]));
         S.quick = m.quickReactions || S.quick;
         S.msgs.clear();
         S.hasMore.clear();
-        if (!S.channels.some((c) => c.name === S.channel)) S.channel = S.channels[0]?.name || "general";
+        if (!validChannel(S.channel)) S.channel = GLOBAL;
         renderChannels();
         renderMembers();
         renderUserPanel();
         openChannel(S.channel, true);
+        break;
+      }
+      case "friends": {
+        S.friends = new Map(m.friends.map((f) => [f.userId, f]));
+        renderChannels();
+        renderFriends();
+        renderMembers();
+        refreshPopout();
+        break;
+      }
+      case "friend_event": {
+        const u = userOf(m.userId);
+        if (m.kind === "request") toast(`${nameOf(u)} sent you a friend request 👋`);
+        if (m.kind === "accepted") toast(`${nameOf(u)} accepted your friend request 🎉`);
+        break;
+      }
+      case "friend_result": {
+        const res = $("#add-friend-result");
+        if (res && S.channel === "friends") {
+          res.textContent = m.text;
+          res.className = "add-friend-result " + (m.ok ? "ok" : "bad");
+          if (m.ok) $("#add-friend-input").value = "";
+        } else toast(m.text);
         break;
       }
       case "history": {
@@ -416,13 +452,19 @@
         const msg = m.message;
         clearTyping(msg.channel, msg.userId);
         if (S.msgs.has(msg.channel)) S.msgs.get(msg.channel).push(msg);
+        if (isDm(msg.channel)) S.dms.set(msg.channel, msg.ts);
         if (msg.channel === S.channel) {
           const atBottom = isNearBottom() || msg.userId === S.me.id;
           appendMessage(msg);
           if (atBottom) scrollToBottom();
+          if (isDm(msg.channel)) renderChannels(); // re-sort the DM list
         } else {
           S.unread.add(msg.channel);
-          if (mentionsMe(msg.text) && msg.userId !== S.me.id) S.mentions.set(msg.channel, (S.mentions.get(msg.channel) || 0) + 1);
+          // DMs always count; in #globals only @mentions do
+          if (msg.userId !== S.me.id && (isDm(msg.channel) || mentionsMe(msg.text))) {
+            S.mentions.set(msg.channel, (S.mentions.get(msg.channel) || 0) + 1);
+            if (isDm(msg.channel)) toast(`💬 ${nameOf(userOf(msg.userId))}: ${msg.text.slice(0, 60)}`);
+          }
           renderChannels();
         }
         if (msg.text.includes("PARTY TIME")) confetti();
@@ -454,6 +496,10 @@
         S.users.set(m.user.id, m.user);
         renderMembers();
         refreshPopout();
+        if (S.friends.has(m.user.id) || (isDm(S.channel) && dmPartner(S.channel) === m.user.id)) {
+          renderChannels();
+          renderFriends();
+        }
         const looksDifferent = !before || ["displayName", "avatar", "turbo", "username"].some((k) => before[k] !== m.user[k]);
         if (looksDifferent && $$(`.msg[data-user="${CSS.escape(m.user.id)}"]`).length) renderMessages(true);
         break;
@@ -474,7 +520,6 @@
       case "channels": {
         S.channels = m.channels;
         renderChannels();
-        if (m.by === S.me.id && m.created) openChannel(m.created);
         break;
       }
       case "error":
@@ -500,32 +545,71 @@
   // Channels
   // =====================================================================
   function renderChannels() {
-    const ul = $("#channels");
-    ul.replaceChildren(
-      ...S.channels.map((c) => {
-        const mentions = S.mentions.get(c.name);
-        return h("li",
-          {
-            class: [c.name === S.channel && "active", S.unread.has(c.name) && c.name !== S.channel && "unread"].filter(Boolean).join(" "),
-            onclick: () => openChannel(c.name),
-            title: c.topic || c.name,
-          },
-          h("span", { class: "ch-hash", text: "#" }),
-          c.name,
-          mentions ? h("span", { class: "badge", text: mentions }) : null,
-        );
-      }),
-    );
-    const cur = S.channels.find((c) => c.name === S.channel);
-    $("#channel-name").textContent = S.channel;
-    $("#channel-topic").textContent = cur?.topic || "";
-    $("#input").placeholder = `Message #${S.channel}`;
-    if (!document.hidden) document.title = `#${S.channel} · TMC Chatz`;
+    const unreadCls = (c) => (S.unread.has(c) && c !== S.channel ? " unread" : "");
+    // Friends link
+    $("#friends-link").classList.toggle("active", S.channel === "friends");
+    const incoming = [...S.friends.values()].filter((f) => f.status === "incoming").length;
+    $("#friends-badge").textContent = incoming;
+    $("#friends-badge").classList.toggle("hidden", !incoming);
+
+    // the one shared channel
+    fill($("#channels"), ...S.channels.map((c) => {
+      const mentions = S.mentions.get(c.name);
+      return h("li", { class: (c.name === S.channel ? "active" : "") + unreadCls(c.name), onclick: () => openChannel(c.name), title: c.topic || c.name },
+        h("span", { class: "ch-hash", text: "#" }), c.name, mentions ? h("span", { class: "badge", text: mentions }) : null);
+    }));
+
+    // DMs: every friend, plus anyone you've got old messages with; most recent first
+    const partners = new Map();
+    for (const [id, f] of S.friends) if (f.status === "friends") partners.set(dmWith(id), id);
+    for (const c of S.dms.keys()) partners.set(c, dmPartner(c));
+    const list = [...partners.entries()].sort(([a, ua], [b, ub]) =>
+      (S.dms.get(b) || 0) - (S.dms.get(a) || 0) || nameOf(userOf(ua)).localeCompare(nameOf(userOf(ub))));
+    fill($("#dms"), ...list.map(([c, id]) => {
+      const u = userOf(id);
+      const count = S.mentions.get(c);
+      return h("li", { class: "dm" + (c === S.channel ? " active" : "") + unreadCls(c), onclick: () => openChannel(c), title: nameOf(u) },
+        avatarEl(u, 32, u.presence), h("span", { class: "dm-name", text: nameOf(u) }), count ? h("span", { class: "badge", text: count }) : null);
+    }), list.length ? null : h("li", { class: "dm-empty", text: "no friends yet, tap ＋ to add some 👋" }));
+
+    renderHeader();
+  }
+
+  function channelTitle(c = S.channel) {
+    if (c === "friends") return "Friends";
+    if (isDm(c)) return nameOf(userOf(dmPartner(c)));
+    return c;
+  }
+
+  function renderHeader() {
+    const c = S.channel;
+    const icon = $("#channel-icon");
+    if (isDm(c)) {
+      const u = userOf(dmPartner(c));
+      fill(icon, avatarEl(u, 24, u.presence));
+      icon.firstChild.classList.add("dm-av");
+    } else icon.textContent = c === "friends" ? "👋" : "#";
+    $("#channel-name").textContent = channelTitle();
+    const cur = S.channels.find((x) => x.name === c);
+    $("#channel-topic").textContent = c === GLOBAL ? cur?.topic || "" : isDm(c) ? `@${userOf(dmPartner(c)).username}` : "";
+    // you can read old DMs with someone you've unfriended, but not send new ones
+    const locked = isDm(c) && friendStatus(dmPartner(c)) !== "friends";
+    $("#input").disabled = locked;
+    $("#composer").classList.toggle("locked", locked);
+    $("#input").placeholder = locked
+      ? `you're not friends with ${channelTitle()} right now`
+      : isDm(c) ? `Message @${channelTitle()}` : `Message #${c}`;
+    if (!document.hidden) document.title = `${isDm(c) ? "@" : c === "friends" ? "" : "#"}${channelTitle()} · TMC Chatz`;
   }
 
   function openChannel(name, force = false) {
     $("#sidebar").classList.remove("open");
     updateScrim();
+    if (!validChannel(name)) name = GLOBAL;
+    if (name === "friends") return openFriends();
+    $("#friends-view").classList.add("hidden");
+    $("#messages").classList.remove("hidden");
+    $(".composer-wrap").classList.remove("hidden");
     if (name === S.channel && !force && S.msgs.has(name)) return;
     S.channel = name;
     S.unread.delete(name);
@@ -533,6 +617,7 @@
     S.editing = null;
     history.replaceState(null, "", "#" + encodeURIComponent(name));
     renderChannels();
+    renderMembers();
     renderTyping();
     if (S.msgs.has(name)) {
       renderMessages();
@@ -541,24 +626,114 @@
       $("#messages").replaceChildren(h("div", { class: "load-more", text: "loading…" }));
       send({ type: "history", channel: name });
     }
-    if (innerWidth > 760) $("#input").focus();
+    if (innerWidth > 760 && !$("#input").disabled) $("#input").focus();
   }
 
-  function createChannelDialog() {
-    const name = h("input", { class: "input", maxlength: 24, placeholder: "new-channel" });
-    const topic = h("input", { class: "input", maxlength: 120, placeholder: "what's it about? (optional)" });
-    const close = modal("Create Channel",
-      [
-        h("div", { class: "field" }, h("span", { class: "field-label", text: "Channel Name" }), name),
-        h("div", { class: "field" }, h("span", { class: "field-label", text: "Topic" }), topic),
-      ],
-      [
-        { text: "Cancel" },
-        { text: "Create Channel", cls: "brand", run: () => { send({ type: "create_channel", name: name.value, topic: topic.value }); } },
-      ],
-    );
-    name.focus();
-    name.addEventListener("keydown", (e) => e.key === "Enter" && (send({ type: "create_channel", name: name.value, topic: topic.value }), close()));
+  // =====================================================================
+  // Friends page
+  // =====================================================================
+  function openFriends(tab) {
+    if (tab) S.friendsTab = tab;
+    S.channel = "friends";
+    S.editing = null;
+    history.replaceState(null, "", "#friends");
+    $("#messages").classList.add("hidden");
+    $(".composer-wrap").classList.add("hidden");
+    $("#friends-view").classList.remove("hidden");
+    $("#sidebar").classList.remove("open");
+    updateScrim();
+    renderChannels();
+    renderMembers();
+    renderFriends();
+    if (S.friendsTab === "add" && innerWidth > 760) $("#add-friend-input")?.focus();
+  }
+
+  function renderFriends() {
+    if (S.channel !== "friends") return;
+    const view = $("#friends-view");
+    const typed = $("#add-friend-input")?.value || "";
+    const all = [...S.friends.entries()].map(([id, f]) => ({ u: userOf(id), ...f }));
+    const pending = all.filter((f) => f.status !== "friends");
+    const tab = (key, label, extra) =>
+      h("button", { class: (S.friendsTab === key ? "active " : "") + (key === "add" ? "add" : ""), onclick: () => openFriends(key) }, label, extra);
+    const tabs = h("div", { class: "friends-tabs" },
+      h("span", { class: "ft-title", text: "👋 Friends" }),
+      tab("online", "Online"), tab("all", "All"),
+      tab("pending", "Pending", pending.some((f) => f.status === "incoming") ? h("span", { class: "badge", text: pending.filter((f) => f.status === "incoming").length }) : null),
+      tab("add", "Add Friend"));
+
+    let body;
+    if (S.friendsTab === "add") {
+      const input = h("input", { id: "add-friend-input", placeholder: "Enter a username", maxlength: 33, autocomplete: "off", autocapitalize: "none", spellcheck: "false" });
+      input.value = typed;
+      const sendReq = () => {
+        if (!input.value.trim()) return;
+        send({ type: "friend_request", username: input.value.trim() });
+      };
+      input.addEventListener("keydown", (e) => e.key === "Enter" && sendReq());
+      body = h("div", { class: "add-friend" },
+        h("h3", { text: "Add Friend" }),
+        h("p", { text: "Add a friend with their TMC Chatz username. You can see anyone's username on their profile in #globals." }),
+        h("div", { class: "add-friend-box" }, input, h("button", { class: "btn brand", text: "Send Request", onclick: sendReq })),
+        h("div", { id: "add-friend-result", class: "add-friend-result" }));
+    } else {
+      let rows, label, empty;
+      if (S.friendsTab === "pending") {
+        rows = pending.sort((a, b) => (a.status === "incoming" ? -1 : 1) - (b.status === "incoming" ? -1 : 1));
+        label = `Pending — ${rows.length}`;
+        empty = ["📭", "no pending friend requests"];
+      } else {
+        rows = all.filter((f) => f.status === "friends" && (S.friendsTab === "all" || f.u.presence !== "offline"));
+        rows.sort((a, b) => nameOf(a.u).localeCompare(nameOf(b.u)));
+        label = `${S.friendsTab === "all" ? "All Friends" : "Online"} — ${rows.length}`;
+        empty = S.friends.size
+          ? ["😴", S.friendsTab === "all" ? "no friends yet" : "none of your friends are online right now"]
+          : ["🫂", "no friends yet. Add someone by their username!"];
+      }
+      body = rows.length
+        ? h("div", {}, h("div", { class: "friends-count", text: label }), ...rows.map(friendRow))
+        : h("div", { class: "friends-empty" }, h("div", { class: "big", text: empty[0] }), h("p", { text: empty[1] }),
+            S.friendsTab !== "pending" && !all.some((f) => f.status === "friends") ? h("button", { class: "btn brand", text: "Add Friend", onclick: () => openFriends("add") }) : null);
+    }
+    fill(view, tabs, h("div", { class: "friends-body" }, body));
+  }
+
+  function friendRow({ u, status }) {
+    const sub = status === "incoming" ? "Incoming friend request" : status === "outgoing" ? "Outgoing friend request"
+      : u.customStatus || (u.presence === "offline" ? "Offline" : STATUS_INFO[u.presence]?.label || "Online");
+    const btn = (cls, icon, title, fn) => h("button", { class: "round-btn " + cls, title, text: icon, onclick: (e) => { e.stopPropagation(); fn(); } });
+    const actions = h("div", { class: "friend-actions" });
+    if (status === "friends") {
+      actions.append(btn("", "💬", "Message", () => openChannel(dmWith(u.id))), btn("no", "✕", "Remove Friend", () => removeFriendDialog(u)));
+    } else if (status === "incoming") {
+      actions.append(btn("ok", "✓", "Accept", () => send({ type: "friend_accept", userId: u.id })), btn("no", "✕", "Decline", () => send({ type: "friend_remove", userId: u.id })));
+    } else {
+      actions.append(btn("no", "✕", "Cancel Request", () => send({ type: "friend_remove", userId: u.id })));
+    }
+    const row = h("div", { class: "friend-row", onclick: () => (status === "friends" ? openChannel(dmWith(u.id)) : showProfile(u.id, row)) },
+      avatarEl(u, 36, status === "friends" ? u.presence : null),
+      h("div", { class: "friend-info" },
+        h("div", { class: "friend-name" }, nameOf(u), h("small", { text: u.username })),
+        h("div", { class: "friend-sub", text: sub })),
+      actions);
+    return row;
+  }
+
+  function removeFriendDialog(u) {
+    modal(`Remove ${nameOf(u)}?`, [h("p", { text: `Are you sure you want to remove ${nameOf(u)} as a friend? You'll still see your old messages, but you won't be able to send new ones.` })], [
+      { text: "Cancel" },
+      { text: "Remove Friend", cls: "danger", run: () => send({ type: "friend_remove", userId: u.id }) },
+    ]);
+  }
+
+  /** friend button for someone's profile card */
+  function friendButton(u) {
+    const st = friendStatus(u.id);
+    const close = () => closePopout();
+    if (st === "friends") return h("button", { class: "btn brand", text: "💬 Send Message", onclick: () => { close(); openChannel(dmWith(u.id)); } });
+    if (st === "incoming") return h("button", { class: "btn add-friend-btn", text: "✓ Accept Friend Request", onclick: () => send({ type: "friend_accept", userId: u.id }) });
+    if (st === "outgoing") return h("button", { class: "btn", text: "⏳ Friend Request Sent", disabled: true });
+    return h("button", { class: "btn add-friend-btn", text: "👋 Add Friend", onclick: () => send({ type: "friend_request", username: u.username }) });
   }
 
   // =====================================================================
@@ -579,10 +754,18 @@
     const nodes = [];
     if (S.hasMore.get(S.channel)) nodes.push(h("div", { class: "load-more", id: "load-more", text: "scroll up for older messages" }));
     else {
-      nodes.push(h("div", { class: "chan-welcome" },
-        h("div", { class: "big-hash", text: "#" }),
-        h("h1", { text: `Welcome to #${S.channel}!` }),
-        h("p", { text: `This is the start of the #${S.channel} channel.` })));
+      if (isDm(S.channel)) {
+        const u = userOf(dmPartner(S.channel));
+        nodes.push(h("div", { class: "chan-welcome" },
+          avatarEl(u, 80),
+          h("h1", { text: nameOf(u) }),
+          h("p", { text: `This is the beginning of your direct message history with @${u.username}. Only you two can see it.` })));
+      } else {
+        nodes.push(h("div", { class: "chan-welcome" },
+          h("div", { class: "big-hash", text: "#" }),
+          h("h1", { text: `Welcome to #${S.channel}!` }),
+          h("p", { text: `This is the start of #${S.channel}, the one chat everyone's in. 🌍 Add friends to DM them.` })));
+      }
     }
     let prev = null;
     for (const m of list) {
@@ -884,7 +1067,11 @@
   // Members list & user panel
   // =====================================================================
   function renderMembers() {
-    const all = [...S.users.values()].map((u) => (u.id === S.me.id ? { ...u, presence: myStatus() } : u));
+    if (!S.me) return;
+    let people = [...S.users.values()];
+    if (isDm(S.channel)) people = people.filter((u) => S.channel.split(":").includes(u.id));
+    else if (S.channel === "friends") people = people.filter((u) => friendStatus(u.id) === "friends" || u.id === S.me.id);
+    const all = people.map((u) => (u.id === S.me.id ? { ...u, presence: myStatus() } : u));
     all.sort((a, b) => nameOf(a).localeCompare(nameOf(b)));
     const online = all.filter((u) => u.presence !== "offline");
     const offline = all.filter((u) => u.presence === "offline");
@@ -1630,8 +1817,9 @@
   // =====================================================================
   $("#settings-btn").addEventListener("click", () => openSettings("account"));
   $("#rail-turbo").addEventListener("click", () => openSettings("turbo"));
-  $("#rail-add").addEventListener("click", createChannelDialog);
-  $("#add-channel").addEventListener("click", createChannelDialog);
+  $("#rail-add").addEventListener("click", () => openFriends("add"));
+  $("#add-friend-btn").addEventListener("click", () => openFriends("add"));
+  $("#friends-link").addEventListener("click", () => openFriends());
   $("#me-button").addEventListener("click", (e) => { e.stopPropagation(); openStatusMenu($("#me-button")); });
   $("#header-me").addEventListener("click", (e) => { e.stopPropagation(); openStatusMenu($("#header-me")); });
   $("#menu-btn").addEventListener("click", () => { $("#sidebar").classList.toggle("open"); updateScrim(); });
@@ -1698,7 +1886,7 @@
 
   window.addEventListener("hashchange", () => {
     const c = decodeURIComponent(location.hash.slice(1));
-    if (c && c !== S.channel && S.channels.some((x) => x.name === c)) openChannel(c);
+    if (c && c !== S.channel && validChannel(c)) openChannel(c);
   });
 
   // =====================================================================
