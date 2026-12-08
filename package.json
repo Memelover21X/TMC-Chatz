@@ -1,0 +1,13 @@
+{
+  "name": "tmc-chatz",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A chill, not-at-all-corporate group chat that runs on Cloudflare Workers.",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}

@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>TMC Chatz</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>💬</text></svg>" />
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <!-- Sign-in screen -->
+  <div id="login" class="login">
+    <form id="login-form" class="login-card">
+      <div class="logo-big">💬</div>
+      <h1>TMC Chatz</h1>
+      <p class="tagline">no meetings. no "per my last email". just vibes.</p>
+
+      <label for="nick">what do we call you?</label>
+      <input id="nick" maxlength="24" placeholder="e.g. sir chats-a-lot" autocomplete="off" required />
+
+      <label>pick your face</label>
+      <div id="avatar-picker" class="picker"></div>
+
+      <label>pick your colour</label>
+      <div id="color-picker" class="picker"></div>
+
+      <button type="submit" class="big-btn">let me in 🚀</button>
+    </form>
+  </div>
+
+  <!-- Main app -->
+  <div id="app" class="app hidden">
+    <aside class="sidebar" id="sidebar">
+      <div class="brand">💬 TMC Chatz</div>
+
+      <div class="section-title">
+        <span>channels</span>
+        <button id="add-channel" class="icon-btn" title="new channel">＋</button>
+      </div>
+      <ul id="channels" class="channel-list"></ul>
+
+      <div class="section-title"><span>hanging out here</span><span id="online-count" class="pill">0</span></div>
+      <ul id="users" class="user-list"></ul>
+
+      <div class="me" id="me">
+        <span class="avatar" id="me-avatar"></span>
+        <span id="me-name"></span>
+        <button id="logout" class="icon-btn" title="change name">✏️</button>
+      </div>
+    </aside>
+
+    <main class="chat">
+      <header class="chat-header">
+        <button id="menu" class="icon-btn menu-btn" title="channels">☰</button>
+        <h2 id="channel-title"># general</h2>
+        <span id="status" class="status">connecting…</span>
+      </header>
+
+      <div id="messages" class="messages"></div>
+
+      <div id="typing" class="typing"></div>
+
+      <form id="composer" class="composer">
+        <button type="button" id="emoji-btn" class="icon-btn" title="emoji">😀</button>
+        <div id="emoji-panel" class="emoji-panel hidden"></div>
+        <textarea id="input" rows="1" maxlength="2000" placeholder="say something unhinged…"></textarea>
+        <button type="submit" class="send-btn" title="send">➤</button>
+      </form>
+      <div class="hint">try <code>/roll</code> <code>/flip</code> <code>/shrug</code> <code>/tableflip</code> <code>/me</code> · <b>**bold**</b> <i>_italic_</i> · paste a gif link</div>
+    </main>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

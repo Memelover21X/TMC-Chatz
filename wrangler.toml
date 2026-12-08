@@ -1,0 +1,23 @@
+name = "tmc-chatz"
+main = "src/index.js"
+compatibility_date = "2025-04-01"
+
+# Frontend files (HTML/CSS/JS) are served straight from ./public
+[assets]
+directory = "./public"
+binding = "ASSETS"
+
+# One Durable Object per channel holds the live sockets + message history
+[[durable_objects.bindings]]
+name = "ROOMS"
+class_name = "ChatRoom"
+
+# A single Durable Object that remembers which channels exist
+[[durable_objects.bindings]]
+name = "CHANNELS"
+class_name = "ChannelList"
+
+# SQLite-backed Durable Objects work on the Workers free plan
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["ChatRoom", "ChannelList"]
