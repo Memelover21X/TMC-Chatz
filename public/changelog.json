@@ -1,6 +1,18 @@
 {
   "releases": [
     {
+      "version": "1.4.0",
+      "name": "Bookmark",
+      "date": "December 2026",
+      "items": [
+        "Unread badges are saved: they're still there after closing the app or restarting your phone",
+        "Read something on one device and the badge clears on your others too",
+        "Missed DM and @mention counts are worked out while you were away",
+        "New accounts start with #globals already read",
+        "“Mark as Read” in the server menu"
+      ]
+    },
+    {
       "version": "1.3.0",
       "name": "Guardian",
       "date": "December 2026",

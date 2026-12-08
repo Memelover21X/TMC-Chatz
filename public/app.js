@@ -428,6 +428,9 @@
         S.servers = new Map((m.servers || []).map((x) => [x.id, x]));
         S.groups = new Map((m.groups || []).map((x) => [x.id, x]));
         S.voice = new Map(Object.entries(m.voice || {}));
+        // unread badges saved on the server (so they survive restarts and sync across devices)
+        S.unread = new Set(Object.keys(m.unread || {}));
+        S.mentions = new Map(Object.entries(m.unread || {}).filter(([, v]) => v.mentions > 0).map(([k, v]) => [k, v.mentions]));
         // reconnected mid-call: rejoin (everyone reconnects to us with fresh connections)
         if (S.call) {
           for (const id of [...S.call.peers.keys()]) closePeer(id);
@@ -489,6 +492,12 @@
       case "server_bans":
         renderServerBans(m);
         break;
+      case "read": {
+        // read on another device
+        for (const c of m.channels) { S.unread.delete(c); S.mentions.delete(c); }
+        renderChannels();
+        break;
+      }
       case "admin_users":
         renderAdminUsers(m.users);
         break;
@@ -555,6 +564,7 @@
         if (personal) S.dms.set(msg.channel, msg.ts);
         if (msg.channel === S.channel) {
           const atBottom = isNearBottom() || msg.userId === S.me.id;
+          if (!document.hidden && msg.userId !== S.me.id) markRead(msg.channel);
           appendMessage(msg);
           if (atBottom) scrollToBottom();
           if (personal) renderChannels(); // re-sort the DM list
@@ -628,6 +638,14 @@
     }
   }
 
+  /** tell the server you've read a chat (at most every 2s per chat) */
+  const readTimers = new Map();
+  function markRead(channel) {
+    if (!channel || channel === "friends" || readTimers.has(channel)) return;
+    send({ type: "read", channel });
+    readTimers.set(channel, setTimeout(() => readTimers.delete(channel), 2000));
+  }
+
   // tab title "(3) TMC Chatz" while you're away
   let away = 0;
   function bumpTitle() {
@@ -636,6 +654,7 @@
   }
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) {
+      if (S.me && S.channel !== "friends" && !isVoiceChannel(S.channel)) markRead(S.channel);
       away = 0;
       document.title = `#${S.channel} · TMC Chatz`;
     }
@@ -849,6 +868,7 @@
     S.channel = name;
     S.unread.delete(name);
     S.mentions.delete(name);
+    markRead(name);
     S.editing = null;
     if (!uploading && S.pending?.length) { for (const p of S.pending) URL.revokeObjectURL(p.url); S.pending = []; renderTray(); }
     history.replaceState(null, "", "#" + encodeURIComponent(name));
@@ -925,7 +945,13 @@
   }
 
   function serverMenu(sv, anchor) {
-    const items = [{ icon: "👋", text: "Invite People", run: () => inviteDialog(sv) }];
+    const items = [{ icon: "👋", text: "Invite People", run: () => inviteDialog(sv) },
+      { icon: "✅", text: "Mark as Read", run: () => {
+        const keys = sv.channels.map((c) => c.key);
+        send({ type: "read", channels: keys });
+        for (const k of keys) { S.unread.delete(k); S.mentions.delete(k); }
+        renderChannels();
+      } }];
     if (!owns(sv) && isStaff(sv)) items.push({ icon: "🔨", text: "Moderation", run: () => serverSettingsDialog(sv) });
     if (owns(sv)) {
       items.push({ icon: "➕", text: "Create Channel", run: () => createChannelDialog(sv) },

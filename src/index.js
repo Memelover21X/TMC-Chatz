@@ -130,6 +130,11 @@ const SCHEMA = [
      reason TEXT NOT NULL DEFAULT '',
      at INTEGER NOT NULL,
      PRIMARY KEY (server_id, user_id))`,
+  `CREATE TABLE IF NOT EXISTS read_states (
+     user_id TEXT NOT NULL,
+     channel TEXT NOT NULL,
+     last_read INTEGER NOT NULL,
+     PRIMARY KEY (user_id, channel))`,
   `CREATE TABLE IF NOT EXISTS blocks (
      blocker TEXT NOT NULL,
      blocked TEXT NOT NULL,
@@ -1191,6 +1196,7 @@ export class Hub extends DurableObject {
             servers: this.serversOf(u.id),
             groups: this.groupsOf(u.id),
             voice: this.voiceFor(u),
+            unread: this.unreadFor(u),
             quickReactions: QUICK_REACTIONS,
           }),
         );
@@ -1248,6 +1254,7 @@ export class Hub extends DurableObject {
           id, channel, u.id, kind, text, ts, attachments.length ? JSON.stringify(attachments) : null,
         );
         for (const a of attachments) this.sql.exec("UPDATE media SET channel = ? WHERE id = ?", channel, a.id);
+        this.markRead(u, channel, ts); // sending counts as reading
         this.sendTo(channel, { type: "message", message: { id, channel, userId: u.id, kind, text, ts, edited: null, reactions: {}, attachments } });
         if (++this.inserts % 200 === 0) this.prune(channel);
         return;
@@ -1292,6 +1299,20 @@ export class Hub extends DurableObject {
       case "typing": {
         const channel = String(d.channel ?? "").slice(0, 100);
         if (this.canSend(u, channel)) this.sendTo(channel, { type: "typing", channel, userId: u.id }, ws);
+        return;
+      }
+
+      // ----- read state -----
+      case "read": {
+        const keys = (Array.isArray(d.channels) ? d.channels : [d.channel]).map(String).slice(0, 100);
+        const now = Date.now();
+        const done = keys.filter((k) => this.canRead(u, k));
+        for (const k of done) this.markRead(u, k, now);
+        // clear the badge on your other devices too
+        if (done.length) {
+          const msg = JSON.stringify({ type: "read", channels: done });
+          for (const other of this.ctx.getWebSockets(u.id)) if (other !== ws && other.deserializeAttachment()?.ready) other.send(msg);
+        }
         return;
       }
 
@@ -1759,6 +1780,44 @@ export class Hub extends DurableObject {
       const u = this.user(a.userId);
       if (!u || !this.callable(u, a.voice.room)) this.leaveVoice(ws, "the call ended for you");
     }
+  }
+
+  // ----- read state (unread badges that survive restarts and sync across devices) -----
+  /** every text chat this person can see */
+  chatsOf(u) {
+    const keys = [GLOBAL_CHANNEL];
+    for (const c of this.all(
+      "SELECT c.id FROM server_channels c JOIN server_members m ON m.server_id = c.server_id WHERE m.user_id = ? AND c.type != 'voice'", u.id,
+    )) keys.push(`ch:${c.id}`);
+    for (const g of this.all("SELECT group_id FROM group_members WHERE user_id = ?", u.id)) keys.push(`g:${g.group_id}`);
+    for (const d of this.dmsOf(u.id)) if (d.channel.startsWith("dm:")) keys.push(d.channel);
+    return keys;
+  }
+  /** { chat: { mentions } } for chats with messages you haven't read (from other people) */
+  unreadFor(u) {
+    const out = {};
+    const reads = new Map(this.all("SELECT channel, last_read FROM read_states WHERE user_id = ?", u.id).map((r) => [r.channel, r.last_read]));
+    for (const key of this.chatsOf(u)) {
+      // before you ever opened a chat, everything from before you joined counts as read
+      const since = reads.get(key) ?? u.created_at;
+      const personal = key.startsWith("dm:") || key.startsWith("g:");
+      const row = personal
+        ? this.one("SELECT COUNT(*) AS n FROM (SELECT 1 FROM messages WHERE channel = ? AND ts > ? AND user_id != ? LIMIT 100)", key, since, u.id)
+        : this.one("SELECT COUNT(*) AS n FROM (SELECT 1 FROM messages WHERE channel = ? AND ts > ? AND user_id != ? LIMIT 1)", key, since, u.id);
+      if (!row.n) continue;
+      const mentions = personal ? row.n
+        : this.one("SELECT COUNT(*) AS n FROM (SELECT 1 FROM messages WHERE channel = ? AND ts > ? AND user_id != ? AND instr(lower(text), ?) > 0 LIMIT 100)",
+            key, since, u.id, `@${u.username}`).n;
+      out[key] = { mentions };
+    }
+    return out;
+  }
+  markRead(u, channel, ts) {
+    this.sql.exec(
+      `INSERT INTO read_states (user_id, channel, last_read) VALUES (?, ?, ?)
+       ON CONFLICT (user_id, channel) DO UPDATE SET last_read = MAX(last_read, excluded.last_read)`,
+      u.id, channel, ts,
+    );
   }
 
   tooFast(userId) {
