@@ -29,7 +29,7 @@
       "items": [
         "Link previews: paste a link and a card shows the site, title, description and picture (YouTube shows the video thumbnail)",
         "Voice messages: tap 🎙️, talk (up to 2 minutes), send. They play right in the chat",
-        "GIF search in the emoji picker (once your admin adds a Tenor key)",
+        "GIF search in the emoji picker, powered by GIPHY (once your admin adds a GIPHY key)",
         "Server icons: owners can upload and crop a picture for their server"
       ]
     },

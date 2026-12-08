@@ -175,14 +175,16 @@ Use Stripe's **test mode** keys first to try it with a test card (4242 4242 4242
 
 ## GIF search (optional)
 
-The GIF tab in the emoji picker uses Tenor. Get a free API key (Google Cloud console → enable the **Tenor API** →
-Credentials → Create API key), then:
+The GIF tab in the emoji picker uses GIPHY (Google shut down Tenor's API in June 2026). Get a free key:
+[developers.giphy.com](https://developers.giphy.com) → **Create an App** → **API** → copy the key. Then add it in
+Cloudflare (**tmc-chatz → Settings → Variables and Secrets**, runtime **Secret** named `GIPHY_API_KEY`), or:
 
 ```bash
-npx wrangler secret put TENOR_API_KEY
+npx wrangler secret put GIPHY_API_KEY
 ```
 
-Without it the GIF tab is hidden (pasting GIF links still works).
+A free key allows 100 searches an hour (results are cached for 5 minutes). Without a key the GIF tab is hidden;
+pasting GIF links still works.
 
 ## Calls: optional relay server (TURN)
 

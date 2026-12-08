@@ -2147,7 +2147,7 @@
     });
   }
   function gifPanel(onGif) {
-    const q = h("input", { class: "input gif-search", placeholder: "Search Tenor", autocomplete: "off" });
+    const q = h("input", { class: "input gif-search", placeholder: "Search GIPHY", autocomplete: "off" });
     const grid = h("div", { class: "gif-grid" }, h("p", { class: "hint", text: "loading…" }));
     let t, n = 0;
     const load = async () => {
@@ -2163,7 +2163,7 @@
     q.addEventListener("input", () => { clearTimeout(t); t = setTimeout(load, 300); });
     load();
     setTimeout(() => innerWidth > 760 && q.focus(), 0);
-    return h("div", { class: "gif-panel" }, q, grid, h("div", { class: "tenor-credit", text: "Powered by Tenor" }));
+    return h("div", { class: "gif-panel" }, q, grid, h("div", { class: "tenor-credit", text: "Powered by GIPHY" }));
   }
 
   function closeEmojiPicker() {

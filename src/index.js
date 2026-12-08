@@ -997,7 +997,7 @@ export class Hub extends DurableObject {
 
     if (path === "/api/config" && method === "GET") {
       return json({
-        inviteRequired: !!this.env.INVITE_CODE, featureVersion: this.featureVersion(), gifSearch: !!this.env.TENOR_API_KEY,
+        inviteRequired: !!this.env.INVITE_CODE, featureVersion: this.featureVersion(), gifSearch: !!this.env.GIPHY_API_KEY,
         turboPaid: this.stripeReady(), turboPrice: this.env.TURBO_PRICE_LABEL || null,
       });
     }
@@ -1446,23 +1446,28 @@ export class Hub extends DurableObject {
     this.sql.exec("DELETE FROM messages WHERE channel = ?", channel);
   }
 
-  /** GIF search via Tenor (needs TENOR_API_KEY). Empty search = trending. */
+  /**
+   * GIF search via GIPHY (needs GIPHY_API_KEY; Tenor's API was shut down by Google in June 2026).
+   * Empty search = trending. Results are cached for 5 minutes, which keeps a free key (100 calls/hour) comfortable.
+   */
   async gifSearch(q) {
-    const key = this.env.TENOR_API_KEY;
+    const key = this.env.GIPHY_API_KEY;
     if (!key) fail(404, "GIF search isn't set up");
-    const params = new URLSearchParams({ key, client_key: "tmc_chatz", limit: "24", media_filter: "gif,tinygif", contentfilter: "medium" });
-    if (q.trim()) params.set("q", q.trim().slice(0, 100));
-    const r = await fetch(`https://tenor.googleapis.com/v2/${q.trim() ? "search" : "featured"}?${params}`, { cf: { cacheTtl: 300, cacheEverything: true } });
+    const base = this.env.GIPHY_API_BASE || "https://api.giphy.com";
+    const params = new URLSearchParams({ api_key: key, limit: "24", rating: "pg-13", bundle: "messaging_non_clips" });
+    if (q.trim()) params.set("q", q.trim().slice(0, 50));
+    const r = await fetch(`${base}/v1/gifs/${q.trim() ? "search" : "trending"}?${params}`, { cf: { cacheTtl: 300, cacheEverything: true } });
+    if (r.status === 429) fail(429, "lots of GIF searches right now, try again in a bit");
     if (!r.ok) fail(502, "GIF search isn't working right now");
     const data = await r.json();
     return json({
-      results: (data.results || []).map((g) => ({
+      results: (data.data || []).map((g) => ({
         id: g.id,
-        preview: g.media_formats?.tinygif?.url,
-        url: g.media_formats?.gif?.url,
-        w: g.media_formats?.tinygif?.dims?.[0],
-        h: g.media_formats?.tinygif?.dims?.[1],
-        title: g.content_description || "",
+        preview: g.images?.fixed_width_small?.url || g.images?.fixed_width?.url,
+        url: g.images?.downsized?.url || g.images?.original?.url,
+        w: Number(g.images?.fixed_width_small?.width) || null,
+        h: Number(g.images?.fixed_width_small?.height) || null,
+        title: g.title || "",
       })).filter((g) => g.preview && g.url),
     });
   }
