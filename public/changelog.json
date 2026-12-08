@@ -1,6 +1,17 @@
 {
   "releases": [
     {
+      "version": "1.7.0",
+      "name": "Postcard",
+      "date": "December 2026",
+      "items": [
+        "Link previews: paste a link and a card shows the site, title, description and picture (YouTube shows the video thumbnail)",
+        "Voice messages: tap 🎙️, talk (up to 2 minutes), send. They play right in the chat",
+        "GIF search in the emoji picker (once your admin adds a Tenor key)",
+        "Server icons: owners can upload and crop a picture for their server"
+      ]
+    },
+    {
       "version": "1.6.0",
       "name": "Echo",
       "date": "December 2026",

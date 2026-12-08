@@ -633,7 +633,7 @@
           const pingsMe = mentionsMe(msg.text) || msg.replyTo?.userId === S.me.id;
           if (msg.userId !== S.me.id && ((personal && !isMuted(msg.channel)) || pingsMe)) {
             S.mentions.set(msg.channel, (S.mentions.get(msg.channel) || 0) + 1);
-            if (personal && msg.kind !== "action") toast(`💬 ${nameOf(userOf(msg.userId))}${isGroup(msg.channel) ? ` in ${channelTitle(msg.channel)}` : ""}: ${msg.text ? msg.text.slice(0, 60) : "sent an image 🖼️"}`);
+            if (personal && msg.kind !== "action") toast(`💬 ${nameOf(userOf(msg.userId))}${isGroup(msg.channel) ? ` in ${channelTitle(msg.channel)}` : ""}: ${msg.text ? msg.text.slice(0, 60) : msg.attachments?.some((x) => x.mime?.startsWith("audio/")) ? "sent a voice message 🎙️" : "sent an image 🖼️"}`);
           }
           renderChannels();
         }
@@ -764,7 +764,7 @@
         isUnread(GLOBAL), S.mentions.get(GLOBAL) || 0, () => openChannel(GLOBAL)));
     fill($("#rail-servers"), ...[...S.servers.values()].map((sv) => {
       const keys = sv.channels.map((c) => c.key);
-      return item(sv.name, h("div", { class: "rail-icon server", text: initials(sv.name) }), space === sv.id,
+      return item(sv.name, sv.icon ? h("img", { class: "rail-icon server img", src: sv.icon, alt: sv.name }) : h("div", { class: "rail-icon server", text: initials(sv.name) }), space === sv.id,
         keys.some(isUnread), sum(keys), () => {
           const last = S.lastIn.get(sv.id);
           openChannel(keys.includes(last) ? last : keys[0]);
@@ -1104,6 +1104,11 @@
     send({ type: "server_bans", id: sv.id });
     modal(owner ? "Server Settings" : `${sv.name}: Moderation`, [
       owner ? field("Server Name", name) : null,
+      owner ? h("div", { class: "field" }, h("span", { class: "field-label", text: "Server Icon" }),
+        h("div", { class: "btn-row" },
+          sv.icon ? h("img", { class: "icon-preview", src: sv.icon, alt: "" }) : h("div", { class: "icon-preview", text: initials(sv.name) }),
+          h("button", { class: "btn brand", text: "Change Icon", onclick: () => pickServerIcon(sv) }),
+          sv.icon ? h("button", { class: "btn link", text: "Remove", onclick: async () => { await api(`/api/servers/${sv.id}/icon`, { method: "DELETE" }).catch((e) => toast(e.message)); $("#modal-backdrop").click(); } }) : null)) : null,
       owner ? h("div", { class: "field" }, h("span", { class: "field-label", text: "Invite Link" }),
         h("div", { class: "invite-box" }, h("input", { readonly: true, value: inviteLink(sv) }),
           h("button", { class: "btn", text: "Reset", title: "Old links stop working", onclick: () => { send({ type: "server_update", id: sv.id, resetInvite: true }); toast("invite link reset 🔄"); } }))) : null,
@@ -1112,6 +1117,28 @@
     ].filter(Boolean), owner
       ? [{ text: "Cancel" }, { text: "Save", cls: "brand", run: () => send({ type: "server_update", id: sv.id, name: name.value }) }]
       : [{ text: "Done", cls: "brand" }], { wide: true });
+  }
+
+  function pickServerIcon(sv) {
+    $("#file-pick")?.remove();
+    const inp = h("input", { type: "file", id: "file-pick", class: "hidden", accept: IMAGE_ACCEPT() });
+    document.body.append(inp);
+    inp.addEventListener("change", async () => {
+      const file = inp.files[0];
+      inp.remove();
+      if (!file) return;
+      try {
+        const keepGif = file.type === "image/gif" && S.me.turbo;
+        const blob = keepGif ? file : await cropImage(file, "icon");
+        if (!blob) return;
+        await api(`/api/servers/${sv.id}/icon`, { method: "POST", raw: blob });
+        $("#modal-backdrop").click();
+        toast("server icon updated 🖼️");
+      } catch (e) {
+        toast(e.message);
+      }
+    });
+    inp.click();
   }
 
   function renderServerBans(m) {
@@ -1130,7 +1157,7 @@
     if (m.error) return toast(m.error);
     const sv = m.server;
     modal("You've been invited! 🎉", [
-      h("div", { class: "invite-card" }, h("div", { class: "server-big", text: initials(sv.name) }), h("h2", { text: sv.name }),
+      h("div", { class: "invite-card" }, sv.icon ? h("img", { class: "server-big", src: sv.icon, alt: "" }) : h("div", { class: "server-big", text: initials(sv.name) }), h("h2", { text: sv.name }),
         h("p", { text: `${sv.members} member${sv.members === 1 ? "" : "s"}` })),
     ], [{ text: "Not now" }, { text: m.joined ? "Open Server" : "Join Server", cls: "brand", run: () => send({ type: "server_join", code: m.code }) }]);
   }
@@ -1447,6 +1474,7 @@
       }
     }
     if (m.attachments?.length) content.append(attachmentsEl(m.attachments));
+    if (m.embed) content.append(embedEl(m.embed));
 
     const reactions = h("div", { class: "reactions" });
     for (const [emoji, who] of Object.entries(m.reactions || {})) {
@@ -1502,7 +1530,10 @@
         h("button", { text: "➕", title: "More emoji", onclick: () => { closePopout(); setTimeout(() => openEmojiPicker(document.body, (emoji) => send({ type: "react", id: m.id, emoji })), 0); } })),
       h("div", { class: "sheet-group" },
         m.text ? item("📋", "Copy Text", () => copyText(m.text)) : null,
-        ...(m.attachments || []).slice(0, 1).map((a) => item("🖼️", m.attachments.length > 1 ? "View Images" : "View Image", () => openLightbox(m.attachments, 0))),
+        ...(() => {
+          const imgs = (m.attachments || []).filter((a) => a.mime?.startsWith("image/"));
+          return imgs.length ? [item("🖼️", imgs.length > 1 ? "View Images" : "View Image", () => openLightbox(imgs, 0))] : [];
+        })(),
         item("👤", "View Profile", () => showProfile(m.userId, document.body)),
         item("↩️", "Reply", () => startReply(m)),
         canPinHere(m.channel) ? item("📌", m.pinned ? "Unpin Message" : "Pin Message", () => send({ type: m.pinned ? "unpin" : "pin", id: m.id })) : null,
@@ -1812,7 +1843,7 @@
   function uploadOne(p, onProgress) {
     return new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest();
-      xhr.open("POST", `/api/attachments?w=${p.w || ""}&h=${p.h || ""}`);
+      xhr.open("POST", `/api/attachments?w=${p.w || ""}&h=${p.h || ""}&d=${p.d || ""}`);
       xhr.setRequestHeader("content-type", p.blob.type || "application/octet-stream");
       xhr.upload.onprogress = (e) => e.lengthComputable && onProgress(e.loaded / e.total);
       xhr.onload = () => {
@@ -1855,9 +1886,52 @@
     }
   }
 
+  /** link preview card */
+  function embedEl(e) {
+    const open = { href: e.url, target: "_blank", rel: "noopener noreferrer nofollow" };
+    const big = e.image && (e.large || e.video);
+    const img = e.image ? h("img", { src: e.image, alt: "", loading: "lazy", referrerpolicy: "no-referrer", onload: () => stickToBottom(), onerror: (ev) => ev.target.closest(".embed-media, .embed-thumb")?.remove() }) : null;
+    return h("div", { class: "embed-card" + (big ? " big" : ""), style: { borderLeftColor: e.color || "var(--bg-1)" } },
+      h("div", { class: "embed-text" },
+        h("div", { class: "embed-site", text: e.site || "" }),
+        e.title ? h("a", { class: "embed-title", ...open, text: e.title }) : null,
+        e.description ? h("div", { class: "embed-desc", text: e.description }) : null,
+        big ? h("a", { class: "embed-media", ...open }, img, e.video ? h("span", { class: "embed-play", text: "▶" }) : null) : null),
+      !big && img ? h("a", { class: "embed-thumb", ...open }, img) : null);
+  }
+
+  /** a voice message player */
+  function voiceEl(a) {
+    const audio = new Audio();
+    audio.preload = "none";
+    audio.src = a.url;
+    const fmt = (ms) => { const sec = Math.max(0, Math.round(ms / 1000)); return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`; };
+    const total = a.duration || 0;
+    const btn = h("button", { type: "button", class: "vm-play", title: "Play", text: "▶" });
+    const fillBar = h("div", { class: "vm-fill" });
+    const time = h("span", { class: "vm-time", text: fmt(total) });
+    const bar = h("div", { class: "vm-bar" }, fillBar);
+    btn.onclick = () => (audio.paused ? audio.play().catch(() => toast("couldn't play that")) : audio.pause());
+    audio.onplay = () => { btn.textContent = "⏸"; };
+    audio.onpause = () => { btn.textContent = "▶"; };
+    audio.ontimeupdate = () => {
+      const dur = isFinite(audio.duration) ? audio.duration * 1000 : total;
+      fillBar.style.width = dur ? `${Math.min(100, (audio.currentTime * 1000 / dur) * 100)}%` : "0";
+      time.textContent = fmt(audio.currentTime * 1000);
+    };
+    audio.onended = () => { btn.textContent = "▶"; fillBar.style.width = "0"; time.textContent = fmt(total); };
+    bar.onclick = (ev) => {
+      const r = bar.getBoundingClientRect();
+      const dur = isFinite(audio.duration) ? audio.duration : total / 1000;
+      if (dur) { audio.currentTime = ((ev.clientX - r.left) / r.width) * dur; if (audio.paused) audio.play().catch(() => {}); }
+    };
+    return h("div", { class: "voice-msg" }, btn, h("span", { class: "vm-icon", text: "🎙️" }), bar, time);
+  }
+
   function attachmentsEl(list) {
-    const wrap = h("div", { class: "attachments" + (list.length > 1 ? " multi" : "") });
+    const wrap = h("div", { class: "attachments" + (list.filter((a) => a.mime?.startsWith("image/")).length > 1 ? " multi" : "") });
     list.forEach((a, i) => {
+      if (a.mime?.startsWith("audio/")) return wrap.append(voiceEl(a));
       const img = h("img", { class: "att-img", src: a.url, alt: "image", loading: "lazy", onload: () => stickToBottom() });
       if (a.w && a.h) {
         // reserve the right space before it loads, so the chat doesn't jump
@@ -1865,7 +1939,8 @@
         img.height = a.h;
         img.style.aspectRatio = `${a.w} / ${a.h}`;
       }
-      wrap.append(h("button", { type: "button", class: "att", title: "View", onclick: () => openLightbox(list, i) }, img,
+      const images = list.filter((x) => x.mime?.startsWith("image/"));
+      wrap.append(h("button", { type: "button", class: "att", title: "View", onclick: () => openLightbox(images, images.indexOf(a)) }, img,
         a.mime === "image/gif" ? h("span", { class: "gif-tag", text: "GIF" }) : null));
     });
     return wrap;
@@ -1930,6 +2005,72 @@
     if (shown("#app") && !$(".composer-wrap").classList.contains("hidden")) addFiles(e.dataTransfer.files);
   });
 
+  // ---------- voice messages ----------
+  let rec = null; // { recorder, stream, chunks, started, timer, cancelled }
+  const MAX_VOICE_MS = 120_000;
+  async function startRecording() {
+    if (rec || uploading) return;
+    if ($("#input").disabled) return toast("you can't send messages here");
+    if (!window.MediaRecorder || !navigator.mediaDevices?.getUserMedia) return toast("voice messages aren't supported here");
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+    } catch {
+      return toast("couldn't use your microphone. Allow microphone access and try again 🎙️");
+    }
+    const type = ["audio/webm;codecs=opus", "audio/ogg;codecs=opus", "audio/mp4", "audio/webm"].find((t) => MediaRecorder.isTypeSupported?.(t));
+    const recorder = new MediaRecorder(stream, type ? { mimeType: type, audioBitsPerSecond: 32000 } : undefined);
+    rec = { recorder, stream, chunks: [], started: Date.now(), cancelled: false };
+    recorder.ondataavailable = (e) => e.data.size && rec?.chunks.push(e.data);
+    recorder.onstop = () => finishRecording();
+    recorder.start(250);
+    const time = h("span", { class: "rec-time", text: "0:00" });
+    fill($("#recorder"),
+      h("span", { class: "rec-dot" }), h("span", { text: "Recording" }), time,
+      h("span", { class: "rec-spacer" }),
+      h("button", { type: "button", class: "btn small-btn", text: "Cancel", onclick: () => stopRecording(true) }),
+      h("button", { type: "button", class: "btn small-btn brand", text: "Send ➤", onclick: () => stopRecording(false) }));
+    $("#recorder").classList.remove("hidden");
+    $("#composer").classList.add("hidden");
+    rec.timer = setInterval(() => {
+      const ms = Date.now() - rec.started;
+      time.textContent = `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, "0")}`;
+      if (ms >= MAX_VOICE_MS) stopRecording(false);
+    }, 250);
+  }
+  function stopRecording(cancel) {
+    if (!rec) return;
+    rec.cancelled = cancel;
+    rec.duration = Date.now() - rec.started;
+    clearInterval(rec.timer);
+    if (rec.recorder.state !== "inactive") rec.recorder.stop();
+    else finishRecording();
+  }
+  async function finishRecording() {
+    const r = rec;
+    if (!r) return;
+    rec = null;
+    for (const t of r.stream.getTracks()) t.stop();
+    $("#recorder").classList.add("hidden");
+    $("#composer").classList.remove("hidden");
+    if (r.cancelled) return;
+    if ((r.duration || 0) < 700) return toast("hold on, that was too short 🎙️");
+    const blob = new Blob(r.chunks, { type: (r.recorder.mimeType || "audio/webm").split(";")[0] });
+    const channel = S.channel;
+    uploading = true;
+    toast("sending voice message…");
+    try {
+      const res = await uploadOne({ blob, d: r.duration }, () => {});
+      send({ type: "send", channel, text: "", attachments: [res.id], replyTo: S.replyTo?.id });
+      clearReply();
+    } catch (e) {
+      toast(e.message);
+    } finally {
+      uploading = false;
+    }
+  }
+  $("#voice-btn").addEventListener("click", startRecording);
+
   function submit() {
     if (uploading) return;
     let text = input.value.trim();
@@ -1978,11 +2119,22 @@
 
   // emoji picker (used by composer and reactions)
   let pickerDone = null;
-  function openEmojiPicker(anchor, onPick, onClose) {
+  /** emoji grid, plus a GIF search tab (when onGif is given and GIF search is set up) */
+  function openEmojiPicker(anchor, onPick, onClose, onGif) {
     const p = $("#emoji-picker");
     pickerDone?.();
     pickerDone = onClose || null;
-    p.replaceChildren(...EMOJIS.map((em) => h("button", { type: "button", text: em, onclick: () => { onPick(em); closeEmojiPicker(); } })));
+    const emojiGrid = () => h("div", { class: "emoji-grid" }, ...EMOJIS.map((em) => h("button", { type: "button", text: em, onclick: () => { onPick(em); closeEmojiPicker(); } })));
+    if (onGif && S.gifSearch) {
+      const body = h("div", { class: "picker-body" }, emojiGrid());
+      const tab = (name, make) => h("button", { type: "button", class: "picker-tab", text: name, onclick: (ev) => {
+        $$(".picker-tab", p).forEach((t) => t.classList.toggle("active", t === ev.currentTarget));
+        fill(body, make());
+      } });
+      const tabs = h("div", { class: "picker-tabs" }, tab("😀 Emoji", emojiGrid), tab("GIFs", () => gifPanel(onGif)));
+      tabs.firstChild.classList.add("active");
+      fill(p, tabs, body);
+    } else fill(p, emojiGrid());
     p.classList.remove("hidden");
     place(p, () => {
       const r = anchor.getBoundingClientRect();
@@ -1991,6 +2143,26 @@
       Object.assign(p.style, { left: left + "px", top: top + "px" });
     });
   }
+  function gifPanel(onGif) {
+    const q = h("input", { class: "input gif-search", placeholder: "Search Tenor", autocomplete: "off" });
+    const grid = h("div", { class: "gif-grid" }, h("p", { class: "hint", text: "loading…" }));
+    let t, n = 0;
+    const load = async () => {
+      const mine = ++n;
+      try {
+        const r = await api(`/api/gifs?q=${encodeURIComponent(q.value)}`);
+        if (mine !== n) return;
+        fill(grid, ...r.results.map((g) => h("button", { type: "button", class: "gif-item", title: g.title, onclick: () => { onGif(g.url); closeEmojiPicker(); } },
+          h("img", { src: g.preview, alt: g.title, loading: "lazy", referrerpolicy: "no-referrer" }))),
+        r.results.length ? null : h("p", { class: "hint", text: "no GIFs found" }));
+      } catch (e) { fill(grid, h("p", { class: "hint", text: e.message })); }
+    };
+    q.addEventListener("input", () => { clearTimeout(t); t = setTimeout(load, 300); });
+    load();
+    setTimeout(() => innerWidth > 760 && q.focus(), 0);
+    return h("div", { class: "gif-panel" }, q, grid, h("div", { class: "tenor-credit", text: "Powered by Tenor" }));
+  }
+
   function closeEmojiPicker() {
     $("#emoji-picker").classList.add("hidden");
     pickerDone?.();
@@ -2006,6 +2178,10 @@
       input.focus();
       input.selectionStart = input.selectionEnd = pos + em.length;
       autosize();
+    }, null, (gifUrl) => {
+      // a GIF is sent as its own message (it shows inline)
+      send({ type: "send", channel: S.channel, text: gifUrl, replyTo: S.replyTo?.id });
+      clearReply();
     });
   });
 
@@ -2679,6 +2855,7 @@
   // =====================================================================
   const CROP = {
     avatar: { title: "Edit Avatar", w: 256, h: 256, round: true },
+    icon: { title: "Edit Server Icon", w: 256, h: 256, round: true },
     banner: { title: "Edit Banner", w: 960, h: 384, round: false },
   };
 
@@ -3429,6 +3606,7 @@
     if (visible("#lightbox")) { closeLightbox(); return true; }
     if (stageFocus) { stageFocus = null; renderStage(); return true; }
     if (S.replyTo) { clearReply(); return true; }
+    if (rec) { stopRecording(true); return true; }
     if (visible("#modal-backdrop")) { $("#modal-backdrop").click(); return true; }
     if (visible("#emoji-picker")) { closeEmojiPicker(); return true; }
     if (visible("#status-menu")) { $("#status-menu").classList.add("hidden"); updateScrim(); return true; }
@@ -3459,6 +3637,7 @@
     try {
       const cfg = await api("/api/config");
       featureVersion = cfg.featureVersion || null;
+      S.gifSearch = !!cfg.gifSearch;
       $("#register-form .invite").classList.toggle("hidden", !cfg.inviteRequired);
       $("#register-form [name=invite]").required = !!cfg.inviteRequired;
     } catch { /* ignore */ }

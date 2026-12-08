@@ -130,6 +130,10 @@ const SCHEMA = [
      reason TEXT NOT NULL DEFAULT '',
      at INTEGER NOT NULL,
      PRIMARY KEY (server_id, user_id))`,
+  `CREATE TABLE IF NOT EXISTS link_previews (
+     url TEXT PRIMARY KEY,
+     data TEXT,
+     fetched INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS mutes (
      user_id TEXT NOT NULL,
      target TEXT NOT NULL,
@@ -167,6 +171,9 @@ const ADDED_COLUMNS = [
   ["messages", "reply_to", "TEXT"], // id of the message this replies to
   ["messages", "pinned_at", "INTEGER"],
   ["messages", "pinned_by", "TEXT"],
+  ["messages", "embed", "TEXT"], // link preview (JSON)
+  ["media", "duration", "INTEGER"], // voice messages, in ms
+  ["servers", "icon", "TEXT"], // media id
   ["server_members", "role", "TEXT NOT NULL DEFAULT 'member'"], // member | mod (the owner is servers.owner_id)
 ];
 
@@ -432,6 +439,79 @@ function sniffImage(b) {
   return null;
 }
 
+/** voice messages: the browser records webm/ogg (Opus) or mp4/m4a */
+function sniffAudio(b) {
+  const str = (i, n) => String.fromCharCode(...b.slice(i, i + n));
+  if (b[0] === 0x1a && b[1] === 0x45 && b[2] === 0xdf && b[3] === 0xa3) return "audio/webm";
+  if (str(0, 4) === "OggS") return "audio/ogg";
+  if (str(4, 4) === "ftyp") return "audio/mp4";
+  if (str(0, 3) === "ID3" || (b[0] === 0xff && (b[1] & 0xe0) === 0xe0)) return "audio/mpeg";
+  if (str(0, 4) === "RIFF" && str(8, 4) === "WAVE") return "audio/wav";
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// Link previews: read a page's title/description/picture (Open Graph tags)
+// ---------------------------------------------------------------------------
+const decodeEntities = (t) => t
+  .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
+  .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d)))
+  .replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&");
+
+async function fetchPreview(url) {
+  let u;
+  try { u = new URL(url); } catch { return null; }
+  if (!/^https?:$/.test(u.protocol)) return null;
+  // no previews of addresses that aren't public websites
+  if (/^(localhost|[\d.]+|\[.*\])$/i.test(u.hostname) || !u.hostname.includes(".")) return null;
+  const clip = (t, n) => (t ? decodeEntities(String(t)).replace(/\s+/g, " ").trim().slice(0, n) : "");
+  const opts = { headers: { "user-agent": "Mozilla/5.0 (compatible; TMCChatzBot/1.0; link previews)", accept: "text/html,application/json" }, redirect: "follow", signal: AbortSignal.timeout(6000) };
+
+  // YouTube's own lookup is far more reliable than its page
+  if (/(^|\.)(youtube\.com|youtu\.be)$/i.test(u.hostname)) {
+    try {
+      const r = await fetch(`https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(url)}`, opts);
+      if (r.ok) {
+        const j = await r.json();
+        return { url, site: "YouTube", title: clip(j.title, 200), description: clip(j.author_name, 100), image: j.thumbnail_url, video: true, color: "#ff0000" };
+      }
+    } catch { /* fall through */ }
+  }
+  let r;
+  try { r = await fetch(url, opts); } catch { return null; }
+  if (!r.ok || !(r.headers.get("content-type") || "").includes("html")) return null;
+  // only read the start of the page (the tags are in <head>)
+  const reader = r.body.getReader();
+  let html = "", bytes = 0;
+  const dec = new TextDecoder();
+  while (bytes < 400_000) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    bytes += value.length;
+    html += dec.decode(value, { stream: true });
+    if (/<\/head>/i.test(html)) break;
+  }
+  reader.cancel().catch(() => {});
+  const meta = {};
+  for (const tag of html.match(/<meta\s[^>]*>/gi) || []) {
+    const key = (tag.match(/(?:property|name)\s*=\s*["']([^"']+)["']/i) || [])[1];
+    const val = (tag.match(/content\s*=\s*["']([^"']*)["']/i) || tag.match(/content\s*=\s*"([^"]*)"/i) || [])[1];
+    if (key && val != null && !(key.toLowerCase() in meta)) meta[key.toLowerCase()] = val;
+  }
+  const title = clip(meta["og:title"] || meta["twitter:title"] || (html.match(/<title[^>]*>([^<]*)<\/title>/i) || [])[1], 200);
+  const description = clip(meta["og:description"] || meta["twitter:description"] || meta.description, 300);
+  if (!title && !description) return null;
+  let image = meta["og:image"] || meta["og:image:url"] || meta["twitter:image"] || "";
+  try { image = image ? new URL(decodeEntities(image), r.url).href : ""; } catch { image = ""; }
+  if (!image.startsWith("https://")) image = "";
+  const color = /^#[0-9a-f]{3,8}$/i.test(meta["theme-color"] || "") ? meta["theme-color"] : null;
+  return {
+    url, title, description, image: image || null, color,
+    site: clip(meta["og:site_name"], 80) || new URL(r.url).hostname.replace(/^www\./, ""),
+    large: meta["twitter:card"] === "summary_large_image" || /video/.test(meta["og:type"] || ""),
+  };
+}
+
 function cookieValue(req, name) {
   const m = (req.headers.get("Cookie") || "").match(new RegExp(`(?:^|;\\s*)${name}=([^;]+)`));
   return m ? m[1] : null;
@@ -539,6 +619,7 @@ export class Hub extends DurableObject {
       name: s.name,
       ownerId: s.owner_id,
       invite: s.invite,
+      icon: s.icon ? `/api/media/${s.icon}` : null,
       channels: this.all("SELECT * FROM server_channels WHERE server_id = ? ORDER BY position, name", s.id)
         .map((c) => ({ key: `ch:${c.id}`, name: c.name, topic: c.topic, type: c.type || "text" })),
       members: this.all("SELECT user_id FROM server_members WHERE server_id = ? ORDER BY joined", s.id).map((r) => r.user_id),
@@ -760,7 +841,26 @@ export class Hub extends DurableObject {
       attachments: row.attachments ? JSON.parse(row.attachments) : [],
       replyTo: row.reply_to ? this.replyPreview(row.reply_to) : null,
       pinned: !!row.pinned_at,
+      embed: row.embed ? JSON.parse(row.embed) : null,
     };
+  }
+
+  /** after a message with a link is sent: fetch a preview (cached for a day) and add it */
+  async addPreview(messageId, channel, text) {
+    const url = (text.match(/https?:\/\/[^\s<>"]+/) || [])[0]?.replace(/[).,!?'"]+$/, "");
+    if (!url || /\.(gif|png|jpe?g|webp)(\?\S*)?$/i.test(url) || url.includes("/#invite/")) return;
+    let data;
+    const cached = this.one("SELECT data, fetched FROM link_previews WHERE url = ?", url);
+    if (cached && cached.fetched > Date.now() - 86_400_000) data = cached.data ? JSON.parse(cached.data) : null;
+    else {
+      data = await fetchPreview(url).catch(() => null);
+      this.sql.exec("INSERT OR REPLACE INTO link_previews (url, data, fetched) VALUES (?, ?, ?)", url, data ? JSON.stringify(data) : null, Date.now());
+    }
+    if (!data) return;
+    const row = this.one("SELECT * FROM messages WHERE id = ?", messageId);
+    if (!row) return;
+    this.sql.exec("UPDATE messages SET embed = ? WHERE id = ?", JSON.stringify(data), messageId);
+    this.sendTo(channel, { type: "message_update", message: this.message({ ...row, embed: JSON.stringify(data) }) });
   }
   /** a short quote of the message being replied to (or a note that it's gone) */
   replyPreview(id) {
@@ -869,7 +969,7 @@ export class Hub extends DurableObject {
     }
 
     if (path === "/api/config" && method === "GET") {
-      return json({ inviteRequired: !!this.env.INVITE_CODE, featureVersion: this.featureVersion() });
+      return json({ inviteRequired: !!this.env.INVITE_CODE, featureVersion: this.featureVersion(), gifSearch: !!this.env.TENOR_API_KEY });
     }
     if (path === "/api/register" && method === "POST") return this.register(await readJson(req));
     if (path === "/api/login" && method === "POST") return this.login(await readJson(req));
@@ -882,6 +982,9 @@ export class Hub extends DurableObject {
 
     if (path === "/api/ws") return this.openSocket(req, s);
     if (path === "/api/ice" && method === "GET") return this.iceServers();
+    if (path === "/api/gifs" && method === "GET") return this.gifSearch(url.searchParams.get("q") || "");
+    const icon = path.match(/^\/api\/servers\/([A-Za-z0-9_-]{1,40})\/icon$/);
+    if (icon && (method === "POST" || method === "DELETE")) return this.serverIcon(req, u, icon[1], method);
     if (path === "/api/me" && method === "GET") return json(this.privateUser(u));
     if (path === "/api/me" && method === "PATCH") return this.updateProfile(u, await readJson(req));
     if (path === "/api/logout" && method === "POST") {
@@ -1069,6 +1172,7 @@ export class Hub extends DurableObject {
       } else {
         for (const c of this.all("SELECT id FROM server_channels WHERE server_id = ?", sv.id)) this.deleteChat(`ch:${c.id}`);
         this.sql.exec("DELETE FROM server_channels WHERE server_id = ?", sv.id);
+        if (sv.icon) this.deleteMedia(sv.icon);
         this.sql.exec("DELETE FROM servers WHERE id = ?", sv.id);
       }
     }
@@ -1242,13 +1346,14 @@ export class Hub extends DurableObject {
     const buf = new Uint8Array(await req.arrayBuffer());
     if (buf.byteLength > limit) fail(413, u.turbo_since ? "that file is over 25 MB 😅" : "that file is over 8 MB (TMC Turbo allows 25 MB ⚡)");
     if (!buf.byteLength) fail(400, "that file is empty");
-    const mime = sniffImage(buf.subarray(0, 16));
-    if (!mime) fail(415, "you can send JPG, PNG, WebP or GIF images");
+    const mime = sniffImage(buf.subarray(0, 16)) || sniffAudio(buf.subarray(0, 16));
+    if (!mime) fail(415, "you can send JPG, PNG, WebP or GIF images, or voice messages");
     const dim = (v) => Math.min(20000, Math.max(0, parseInt(v, 10) || 0)) || null;
     const id = randomId();
     this.sql.exec(
-      "INSERT INTO media (id, user_id, mime, data, created, kind, w, h, size) VALUES (?, ?, ?, ?, ?, 'attachment', ?, ?, ?)",
+      "INSERT INTO media (id, user_id, mime, data, created, kind, w, h, size, duration) VALUES (?, ?, ?, ?, ?, 'attachment', ?, ?, ?, ?)",
       id, u.id, mime, new Uint8Array(0), Date.now(), dim(url.searchParams.get("w")), dim(url.searchParams.get("h")), buf.byteLength,
+      Math.min(600_000, Math.max(0, parseInt(url.searchParams.get("d"), 10) || 0)) || null,
     );
     for (let i = 0, idx = 0; i < buf.byteLength; i += CHUNK, idx++) {
       this.sql.exec("INSERT INTO media_chunks (media_id, idx, data) VALUES (?, ?, ?)", id, idx, buf.subarray(i, i + CHUNK));
@@ -1264,6 +1369,49 @@ export class Hub extends DurableObject {
   deleteChat(channel) {
     for (const m of this.all("SELECT id FROM media WHERE kind = 'attachment' AND channel = ?", channel)) this.deleteMedia(m.id);
     this.sql.exec("DELETE FROM messages WHERE channel = ?", channel);
+  }
+
+  /** GIF search via Tenor (needs TENOR_API_KEY). Empty search = trending. */
+  async gifSearch(q) {
+    const key = this.env.TENOR_API_KEY;
+    if (!key) fail(404, "GIF search isn't set up");
+    const params = new URLSearchParams({ key, client_key: "tmc_chatz", limit: "24", media_filter: "gif,tinygif", contentfilter: "medium" });
+    if (q.trim()) params.set("q", q.trim().slice(0, 100));
+    const r = await fetch(`https://tenor.googleapis.com/v2/${q.trim() ? "search" : "featured"}?${params}`, { cf: { cacheTtl: 300, cacheEverything: true } });
+    if (!r.ok) fail(502, "GIF search isn't working right now");
+    const data = await r.json();
+    return json({
+      results: (data.results || []).map((g) => ({
+        id: g.id,
+        preview: g.media_formats?.tinygif?.url,
+        url: g.media_formats?.gif?.url,
+        w: g.media_formats?.tinygif?.dims?.[0],
+        h: g.media_formats?.tinygif?.dims?.[1],
+        title: g.content_description || "",
+      })).filter((g) => g.preview && g.url),
+    });
+  }
+
+  /** server icons (owner only) */
+  async serverIcon(req, u, serverId, method) {
+    const s = this.ownedServer(u, serverId);
+    if (!s) fail(403, "only the server owner can change the icon");
+    if (method === "DELETE") {
+      if (s.icon) this.deleteMedia(s.icon);
+      this.sql.exec("UPDATE servers SET icon = NULL WHERE id = ?", s.id);
+    } else {
+      const buf = await req.arrayBuffer();
+      if (buf.byteLength > MAX_UPLOAD) fail(413, "that image is too big (max 1.5 MB)");
+      const mime = sniffImage(new Uint8Array(buf, 0, Math.min(16, buf.byteLength)));
+      if (!mime) fail(415, "that doesn't look like a JPG, PNG, WebP or GIF");
+      if (mime === "image/gif" && !u.turbo_since) fail(403, "animated icons need TMC Turbo ⚡");
+      const id = randomId();
+      this.sql.exec("INSERT INTO media (id, user_id, mime, data, created) VALUES (?, ?, ?, ?, ?)", id, u.id, mime, buf, Date.now());
+      if (s.icon) this.deleteMedia(s.icon);
+      this.sql.exec("UPDATE servers SET icon = ? WHERE id = ?", id, s.id);
+    }
+    this.pushServer(s.id);
+    return json({ ok: true });
   }
 
   deleteMedia(id) {
@@ -1367,8 +1515,8 @@ export class Hub extends DurableObject {
         const ids = [...new Set((Array.isArray(d.attachments) ? d.attachments : []).map(String))].slice(0, MAX_ATTACHMENTS_PER_MESSAGE);
         const attachments = [];
         for (const mid of ids) {
-          const m = this.one("SELECT id, mime, w, h, size FROM media WHERE id = ? AND user_id = ? AND kind = 'attachment' AND channel IS NULL", mid, u.id);
-          if (m) attachments.push({ id: m.id, url: `/api/media/${m.id}`, mime: m.mime, w: m.w, h: m.h, size: m.size });
+          const m = this.one("SELECT id, mime, w, h, size, duration FROM media WHERE id = ? AND user_id = ? AND kind = 'attachment' AND channel IS NULL", mid, u.id);
+          if (m) attachments.push({ id: m.id, url: `/api/media/${m.id}`, mime: m.mime, w: m.w, h: m.h, size: m.size, duration: m.duration });
         }
         if (!text && !attachments.length) return;
         if (this.tooFast(u.id)) return err("whoa, slow down there speedy 🐢");
@@ -1393,6 +1541,7 @@ export class Hub extends DurableObject {
         );
         for (const a of attachments) this.sql.exec("UPDATE media SET channel = ? WHERE id = ?", channel, a.id);
         this.markRead(u, channel, ts); // sending counts as reading
+        if (kind === "text" && /https?:\/\//.test(text)) this.ctx.waitUntil(this.addPreview(id, channel, text));
         this.sendTo(channel, { type: "message", message: { id, channel, userId: u.id, kind, text, ts, edited: null, reactions: {}, attachments, replyTo: replyTo ? this.replyPreview(replyTo) : null, pinned: false } });
         if (++this.inserts % 200 === 0) this.prune(channel);
         return;
@@ -1576,7 +1725,7 @@ export class Hub extends DurableObject {
         if (!s) return ws.send(JSON.stringify({ type: "invite_info", code, error: "that invite is invalid or has been reset 😕" }));
         const members = this.one("SELECT COUNT(*) AS n FROM server_members WHERE server_id = ?", s.id).n;
         const joined = !!this.one("SELECT 1 AS x FROM server_members WHERE server_id = ? AND user_id = ?", s.id, u.id);
-        ws.send(JSON.stringify({ type: "invite_info", code, server: { id: s.id, name: s.name, members }, joined }));
+        ws.send(JSON.stringify({ type: "invite_info", code, server: { id: s.id, name: s.name, members, icon: s.icon ? `/api/media/${s.icon}` : null }, joined }));
         return;
       }
 
@@ -1747,6 +1896,7 @@ export class Hub extends DurableObject {
         }
         this.sql.exec("DELETE FROM server_channels WHERE server_id = ?", s.id);
         this.sql.exec("DELETE FROM server_members WHERE server_id = ?", s.id);
+        if (s.icon) this.deleteMedia(s.icon);
         this.sql.exec("DELETE FROM servers WHERE id = ?", s.id);
         this.pushServer(s.id, members);
         this.enforceVoiceAccess();

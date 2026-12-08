@@ -119,6 +119,17 @@ npx wrangler secret put ADMIN_USERNAMES
 Server owners can also make **moderators** in their own servers (from someone's profile → ⋯ → Make moderator), who
 can kick, ban and delete messages there.
 
+## GIF search (optional)
+
+The GIF tab in the emoji picker uses Tenor. Get a free API key (Google Cloud console → enable the **Tenor API** →
+Credentials → Create API key), then:
+
+```bash
+npx wrangler secret put TENOR_API_KEY
+```
+
+Without it the GIF tab is hidden (pasting GIF links still works).
+
 ## Calls: optional relay server (TURN)
 
 Calls connect people directly (WebRTC), so they don't cost anything to host. Some networks (often mobile data or
