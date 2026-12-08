@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, interactive-widget=resizes-content" />
   <meta name="theme-color" content="#1e1f22" />
   <title>TMC Chatz</title>
   <link rel="icon" href="/favicon.svg" />
@@ -80,6 +80,7 @@
         <span id="channel-topic" class="topic"></span>
         <span id="conn" class="conn"></span>
         <button class="icon-btn" id="members-btn" title="Member List">👥</button>
+        <button class="header-me mobile-only" id="header-me" title="You"></button>
       </header>
 
       <div class="chat-body">
@@ -90,6 +91,7 @@
               <textarea id="input" rows="1" placeholder="Message #general"></textarea>
               <span id="char-count" class="char-count"></span>
               <button type="button" class="icon-btn" id="emoji-btn" title="Emoji">😀</button>
+              <button type="submit" class="send-btn" id="send-btn" title="Send">➤</button>
             </form>
             <div id="typing" class="typing"></div>
           </div>
@@ -119,6 +121,7 @@
     </section>
   </div>
 
+  <div id="scrim" class="scrim hidden"></div>
   <div id="popout" class="popout hidden"></div>
   <div id="status-menu" class="menu hidden"></div>
   <div id="emoji-picker" class="emoji-picker hidden"></div>

@@ -184,6 +184,35 @@
     return card;
   }
 
+  // ----- phones: dimmed background + bottom sheets -----
+  const isMobile = () => matchMedia("(max-width: 760px)").matches;
+  const isTouch = matchMedia("(hover: none)").matches;
+  const shown = (sel) => !$(sel).classList.contains("hidden");
+  function updateScrim() {
+    const on = isMobile() && ($("#sidebar").classList.contains("open") || $("#members").classList.contains("show") ||
+      shown("#popout") || shown("#status-menu") || shown("#emoji-picker"));
+    $("#scrim").classList.toggle("hidden", !on);
+  }
+  function closeAllPanels() {
+    $("#sidebar").classList.remove("open");
+    $("#members").classList.remove("show");
+    closePopout();
+    $("#status-menu").classList.add("hidden");
+    closeEmojiPicker();
+    updateScrim();
+  }
+  /** on phones floating things become bottom sheets; on desktop `position()` places them */
+  function place(el, position) {
+    if (isMobile()) {
+      el.classList.add("sheet");
+      el.style.left = el.style.top = "";
+    } else {
+      el.classList.remove("sheet");
+      position();
+    }
+    updateScrim();
+  }
+
   let popoutFor = null;
   function showProfile(userId, anchor) {
     const pop = $("#popout");
@@ -191,6 +220,9 @@
     popoutFor = userId;
     pop.replaceChildren(profileCard(userOf(userId)));
     pop.classList.remove("hidden");
+    place(pop, () => positionPopout(pop, anchor));
+  }
+  function positionPopout(pop, anchor) {
     const r = anchor.getBoundingClientRect();
     const w = pop.offsetWidth, ht = pop.offsetHeight;
     let left = r.right + 12;
@@ -202,9 +234,11 @@
   function closePopout() {
     popoutFor = null;
     $("#popout").classList.add("hidden");
+    $$(".msg.pressed").forEach((e) => e.classList.remove("pressed"));
+    updateScrim();
   }
   function refreshPopout() {
-    if (popoutFor && !$("#popout").classList.contains("hidden")) {
+    if (popoutFor && !popoutFor.startsWith("msg:") && !$("#popout").classList.contains("hidden")) {
       $("#popout").replaceChildren(profileCard(userOf(popoutFor)));
     }
   }
@@ -295,7 +329,7 @@
     const r = await api("/api/register", { method: "POST", body: data });
     form.reset();
     enterApp(r.me);
-    setTimeout(() => toast("welcome to TMC Chatz! 🎉 click your name bottom-left to set your status"), 600);
+    setTimeout(() => toast(isMobile() ? "welcome to TMC Chatz! 🎉 tap your avatar (top right) to set your status" : "welcome to TMC Chatz! 🎉 click your name bottom-left to set your status"), 600);
   });
   wireForm("#totp-form", async (data, form) => {
     const r = await api("/api/login/2fa", { method: "POST", body: { ticket, code: data.code } });
@@ -491,6 +525,7 @@
 
   function openChannel(name, force = false) {
     $("#sidebar").classList.remove("open");
+    updateScrim();
     if (name === S.channel && !force && S.msgs.has(name)) return;
     S.channel = name;
     S.unread.delete(name);
@@ -643,7 +678,52 @@
     if (mine && m.kind === "text") actions.append(h("button", { title: "Edit", text: "✏️", onclick: () => startEdit(m.id) }));
     if (mine) actions.append(h("button", { title: "Delete", text: "🗑️", onclick: (e) => confirmDelete(m, e.shiftKey) }));
     row.append(actions);
+    // phones: long-press (Android fires "contextmenu" for it) opens the message sheet
+    row.addEventListener("contextmenu", (e) => {
+      if (!isTouch && !isMobile()) return;
+      if (e.target.closest("a, .edit-box")) return;
+      e.preventDefault();
+      openMessageSheet(m, row);
+    });
     return row;
+  }
+
+  /** phones: long-press a message for reactions, copy, edit and delete */
+  function openMessageSheet(m, row) {
+    const mine = m.userId === S.me.id;
+    const pop = $("#popout");
+    popoutFor = "msg:" + m.id;
+    row?.classList.add("pressed");
+    const item = (icon, label, fn, danger) =>
+      h("button", { class: "menu-item" + (danger ? " danger" : ""), onclick: () => { closePopout(); setTimeout(fn, 0); } },
+        h("span", { text: icon }), h("div", { text: label }));
+    fill(pop, h("div", { class: "msg-sheet" },
+      h("div", { class: "sheet-handle" }),
+      h("div", { class: "sheet-preview", text: `${nameOf(userOf(m.userId))}: ${m.text}` }),
+      h("div", { class: "sheet-reacts" },
+        ...S.quick.slice(0, 7).map((emoji) => h("button", { text: emoji, onclick: () => { send({ type: "react", id: m.id, emoji }); closePopout(); } })),
+        h("button", { text: "➕", title: "More emoji", onclick: () => { closePopout(); setTimeout(() => openEmojiPicker(document.body, (emoji) => send({ type: "react", id: m.id, emoji })), 0); } })),
+      h("div", { class: "sheet-group" },
+        item("📋", "Copy Text", () => copyText(m.text)),
+        item("👤", "View Profile", () => showProfile(m.userId, document.body)),
+        mine && m.kind === "text" ? item("✏️", "Edit Message", () => startEdit(m.id)) : null,
+        mine ? item("🗑️", "Delete Message", () => confirmDelete(m, false), true) : null)));
+    pop.classList.remove("hidden");
+    place(pop, () => {});
+  }
+
+  async function copyText(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const ta = h("textarea", { style: { position: "fixed", opacity: "0" } });
+      ta.value = text;
+      document.body.append(ta);
+      ta.select();
+      document.execCommand("copy");
+      ta.remove();
+    }
+    toast("copied 📋");
   }
 
   function startEdit(id) {
@@ -744,8 +824,14 @@
   }
 
   $("#composer").addEventListener("submit", (e) => { e.preventDefault(); submit(); });
+  // keep the keyboard open when tapping send
+  $("#send-btn").addEventListener("pointerdown", (e) => e.preventDefault());
+  // keyboard opening shrinks the screen: stay pinned to the newest message
+  let wasAtBottom = true;
+  $("#messages").addEventListener("scroll", () => (wasAtBottom = isNearBottom()), { passive: true });
+  (window.visualViewport || window).addEventListener("resize", () => wasAtBottom && scrollToBottom());
   input.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey) {
+    if (e.key === "Enter" && !e.shiftKey && !isTouch) {
       e.preventDefault();
       submit();
     } else if (e.key === "ArrowUp" && !input.value) {
@@ -769,15 +855,18 @@
     pickerDone = onClose || null;
     p.replaceChildren(...EMOJIS.map((em) => h("button", { type: "button", text: em, onclick: () => { onPick(em); closeEmojiPicker(); } })));
     p.classList.remove("hidden");
-    const r = anchor.getBoundingClientRect();
-    const left = Math.min(Math.max(10, r.right - p.offsetWidth), innerWidth - p.offsetWidth - 10);
-    const top = r.top - p.offsetHeight - 8 > 10 ? r.top - p.offsetHeight - 8 : r.bottom + 8;
-    Object.assign(p.style, { left: left + "px", top: top + "px" });
+    place(p, () => {
+      const r = anchor.getBoundingClientRect();
+      const left = Math.min(Math.max(10, r.right - p.offsetWidth), innerWidth - p.offsetWidth - 10);
+      const top = r.top - p.offsetHeight - 8 > 10 ? r.top - p.offsetHeight - 8 : r.bottom + 8;
+      Object.assign(p.style, { left: left + "px", top: top + "px" });
+    });
   }
   function closeEmojiPicker() {
     $("#emoji-picker").classList.add("hidden");
     pickerDone?.();
     pickerDone = null;
+    updateScrim();
   }
   $("#emoji-btn").addEventListener("click", (e) => {
     e.stopPropagation();
@@ -823,30 +912,36 @@
         h("div", { class: "up-name", text: nameOf(me) }),
         h("div", { class: "up-sub", text: me.customStatus || STATUS_INFO[me.status]?.label || me.username })));
     $(".user-panel").style.setProperty("--ring", "#232428");
+    fill($("#header-me"), avatarEl(me, 30, myStatus()));
     renderMembers();
   }
 
-  function openStatusMenu() {
+  function openStatusMenu(anchor = $("#me-button")) {
     const menu = $("#status-menu");
-    if (!menu.classList.contains("hidden")) return menu.classList.add("hidden");
+    if (!menu.classList.contains("hidden")) { menu.classList.add("hidden"); return updateScrim(); }
     const item = (status) =>
-      h("button", { class: "menu-item", onclick: () => { menu.classList.add("hidden"); patchMe({ status }); } },
+      h("button", { class: "menu-item", onclick: () => { menu.classList.add("hidden"); updateScrim(); patchMe({ status }); } },
         h("span", { class: `status-dot ${status === "invisible" ? "offline" : status}` }),
         h("div", {}, STATUS_INFO[status].label, STATUS_INFO[status].sub ? h("small", { text: STATUS_INFO[status].sub }) : null));
     fill(menu, 
-      h("button", { class: "menu-item", onclick: () => { menu.classList.add("hidden"); showProfile(S.me.id, $("#me-button")); } }, "👤", h("div", { text: "View Profile" })),
+      h("button", { class: "menu-item", onclick: () => { menu.classList.add("hidden"); setTimeout(() => showProfile(S.me.id, anchor), 0); } }, "👤", h("div", { text: "View Profile" })),
+      h("button", { class: "menu-item", onclick: () => { menu.classList.add("hidden"); updateScrim(); openSettings("account"); } }, "⚙️", h("div", { text: "User Settings" })),
       h("div", { class: "menu-sep" }),
       ...["online", "idle", "dnd", "invisible"].map(item),
       h("div", { class: "menu-sep" }),
-      h("button", { class: "menu-item", onclick: () => { menu.classList.add("hidden"); customStatusDialog(); } }, "💬",
+      h("button", { class: "menu-item", onclick: () => { menu.classList.add("hidden"); updateScrim(); customStatusDialog(); } }, "💬",
         h("div", { text: S.me.customStatus ? "Edit Custom Status" : "Set a Custom Status" })),
       S.me.customStatus
-        ? h("button", { class: "menu-item", onclick: () => { menu.classList.add("hidden"); patchMe({ customStatus: "" }); } }, "🧹", h("div", { text: "Clear Custom Status" }))
+        ? h("button", { class: "menu-item", onclick: () => { menu.classList.add("hidden"); updateScrim(); patchMe({ customStatus: "" }); } }, "🧹", h("div", { text: "Clear Custom Status" }))
         : null,
     );
     menu.classList.remove("hidden");
-    const r = $("#me-button").getBoundingClientRect();
-    Object.assign(menu.style, { left: r.left + "px", top: r.top - menu.offsetHeight - 8 + "px" });
+    place(menu, () => {
+      const r = anchor.getBoundingClientRect();
+      const top = r.top - menu.offsetHeight - 8 > 10 ? r.top - menu.offsetHeight - 8 : r.bottom + 8;
+      const left = Math.min(r.left, innerWidth - menu.offsetWidth - 10);
+      Object.assign(menu.style, { left: left + "px", top: top + "px" });
+    });
   }
 
   function customStatusDialog() {
@@ -1339,17 +1434,45 @@
   $("#rail-turbo").addEventListener("click", () => openSettings("turbo"));
   $("#rail-add").addEventListener("click", createChannelDialog);
   $("#add-channel").addEventListener("click", createChannelDialog);
-  $("#me-button").addEventListener("click", (e) => { e.stopPropagation(); openStatusMenu(); });
-  $("#menu-btn").addEventListener("click", () => $("#sidebar").classList.toggle("open"));
+  $("#me-button").addEventListener("click", (e) => { e.stopPropagation(); openStatusMenu($("#me-button")); });
+  $("#header-me").addEventListener("click", (e) => { e.stopPropagation(); openStatusMenu($("#header-me")); });
+  $("#menu-btn").addEventListener("click", () => { $("#sidebar").classList.toggle("open"); updateScrim(); });
   $("#members-btn").addEventListener("click", () => {
     const m = $("#members");
     if (innerWidth <= 1000) m.classList.toggle("show");
     else m.classList.toggle("hidden");
+    updateScrim();
   });
+  $("#scrim").addEventListener("click", closeAllPanels);
+
+  // phones: swipe right for channels, swipe left for members
+  let touch = null;
+  document.addEventListener("touchstart", (e) => {
+    const t = e.touches[0];
+    touch = e.touches.length === 1 ? { x: t.clientX, y: t.clientY, at: Date.now() } : null;
+  }, { passive: true });
+  document.addEventListener("touchend", (e) => {
+    if (!touch || !isMobile() || !shown("#app") || shown("#settings") || shown("#modal-backdrop")) return;
+    if (e.target.closest("#popout, #emoji-picker, #status-menu, .composer, .edit-box, code")) return;
+    const t = e.changedTouches[0];
+    const dx = t.clientX - touch.x, dy = t.clientY - touch.y;
+    touch = null;
+    if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 1.8) return;
+    const sidebar = $("#sidebar").classList.contains("open"), members = $("#members").classList.contains("show");
+    if (dx > 0) {
+      if (members) $("#members").classList.remove("show");
+      else $("#sidebar").classList.add("open");
+    } else {
+      if (sidebar) $("#sidebar").classList.remove("open");
+      else $("#members").classList.add("show");
+    }
+    updateScrim();
+  }, { passive: true });
 
   document.addEventListener("click", (e) => {
     if (!e.target.closest("#popout, .av, .msg-author, .member, .mention-chip, #status-menu, .modal-backdrop")) closePopout();
-    if (!e.target.closest("#status-menu, #me-button")) $("#status-menu").classList.add("hidden");
+    if (!e.target.closest("#status-menu, #me-button, #header-me")) $("#status-menu").classList.add("hidden");
+    updateScrim();
     if (!e.target.closest("#emoji-picker, #emoji-btn, .msg-actions")) closeEmojiPicker();
   });
   document.addEventListener("keydown", (e) => {
@@ -1364,11 +1487,11 @@
     const visible = (sel) => !$(sel).classList.contains("hidden");
     if (visible("#modal-backdrop")) { $("#modal-backdrop").click(); return true; }
     if (visible("#emoji-picker")) { closeEmojiPicker(); return true; }
-    if (visible("#status-menu")) { $("#status-menu").classList.add("hidden"); return true; }
+    if (visible("#status-menu")) { $("#status-menu").classList.add("hidden"); updateScrim(); return true; }
     if (visible("#popout")) { closePopout(); return true; }
     if (visible("#settings")) { closeSettings(); return true; }
-    if ($("#members").classList.contains("show")) { $("#members").classList.remove("show"); return true; }
-    if ($("#sidebar").classList.contains("open")) { $("#sidebar").classList.remove("open"); return true; }
+    if ($("#members").classList.contains("show")) { $("#members").classList.remove("show"); updateScrim(); return true; }
+    if ($("#sidebar").classList.contains("open")) { $("#sidebar").classList.remove("open"); updateScrim(); return true; }
     if (S.editing) { const id = S.editing; S.editing = null; rerenderMessage(id); return true; }
     if (visible("#totp-form") || visible("#register-form")) { showAuth("login"); return true; }
     return false;
