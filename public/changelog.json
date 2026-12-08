@@ -1,6 +1,18 @@
 {
   "releases": [
     {
+      "version": "2.0.0",
+      "name": "Beacon",
+      "date": "December 2026",
+      "items": [
+        "Notifications when TMC Chatz is closed: DMs, group chats, @mentions, replies, friend requests and calls",
+        "Turn them on per device in Settings → My Account → Notifications (with a test button)",
+        "No notifications while you're looking at the app, and muted chats stay quiet (mentions still come through)",
+        "Tap a notification to jump straight to that chat",
+        "In the Android app this uses Firebase. It needs a one-time setup by your TMC Chatz admin"
+      ]
+    },
+    {
       "version": "1.7.0",
       "name": "Postcard",
       "date": "December 2026",

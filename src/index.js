@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+import { generateVapidKeys, sendWebPush, fcmAccessToken, sendFcm } from "./push.js";
 
 /*
  * TMC Chatz backend.
@@ -130,6 +131,17 @@ const SCHEMA = [
      reason TEXT NOT NULL DEFAULT '',
      at INTEGER NOT NULL,
      PRIMARY KEY (server_id, user_id))`,
+  `CREATE TABLE IF NOT EXISTS settings (
+     key TEXT PRIMARY KEY,
+     value TEXT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS push_subs (
+     id TEXT PRIMARY KEY,
+     user_id TEXT NOT NULL,
+     kind TEXT NOT NULL,
+     endpoint TEXT,
+     p256dh TEXT,
+     auth TEXT,
+     created INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS link_previews (
      url TEXT PRIMARY KEY,
      data TEXT,
@@ -982,6 +994,19 @@ export class Hub extends DurableObject {
 
     if (path === "/api/ws") return this.openSocket(req, s);
     if (path === "/api/ice" && method === "GET") return this.iceServers();
+    if (path === "/api/push/key" && method === "GET") return json({ publicKey: (await this.vapid(url.origin)).publicKey, fcm: !!this.env.FCM_SERVICE_ACCOUNT });
+    if (path === "/api/push/subscribe" && method === "POST") return this.pushSubscribe(u, await readJson(req));
+    if (path === "/api/push/unsubscribe" && method === "POST") {
+      const b = await readJson(req);
+      this.sql.exec("DELETE FROM push_subs WHERE id = ? AND user_id = ?", String(b.id ?? ""), u.id);
+      return json({ ok: true });
+    }
+    if (path === "/api/push/test" && method === "POST") {
+      const n = this.one("SELECT COUNT(*) AS n FROM push_subs WHERE user_id = ?", u.id).n;
+      if (!n) fail(400, "notifications aren't on for any of your devices yet");
+      await this.pushTo([u.id], { title: "TMC Chatz 🔔", body: "Notifications are working!", tag: "test", url: "/" }, { force: true });
+      return json({ ok: true, devices: n });
+    }
     if (path === "/api/gifs" && method === "GET") return this.gifSearch(url.searchParams.get("q") || "");
     const icon = path.match(/^\/api\/servers\/([A-Za-z0-9_-]{1,40})\/icon$/);
     if (icon && (method === "POST" || method === "DELETE")) return this.serverIcon(req, u, icon[1], method);
@@ -1192,6 +1217,7 @@ export class Hub extends DurableObject {
     this.sql.exec("DELETE FROM friendships WHERE a = ? OR b = ?", id, id);
     this.sql.exec("DELETE FROM blocks WHERE blocker = ? OR blocked = ?", id, id);
     this.sql.exec("DELETE FROM read_states WHERE user_id = ?", id);
+    this.sql.exec("DELETE FROM push_subs WHERE user_id = ?", id);
     this.sql.exec("DELETE FROM tickets WHERE user_id = ?", id);
     this.sql.exec("DELETE FROM sessions WHERE user_id = ?", id);
     if (b.deleteMessages) {
@@ -1542,6 +1568,7 @@ export class Hub extends DurableObject {
         for (const a of attachments) this.sql.exec("UPDATE media SET channel = ? WHERE id = ?", channel, a.id);
         this.markRead(u, channel, ts); // sending counts as reading
         if (kind === "text" && /https?:\/\//.test(text)) this.ctx.waitUntil(this.addPreview(id, channel, text));
+        this.pushForMessage(u, { channel, text, kind, attachments, replyTo: replyTo ? this.replyPreview(replyTo) : null });
         this.sendTo(channel, { type: "message", message: { id, channel, userId: u.id, kind, text, ts, edited: null, reactions: {}, attachments, replyTo: replyTo ? this.replyPreview(replyTo) : null, pinned: false } });
         if (++this.inserts % 200 === 0) this.prune(channel);
         return;
@@ -1642,6 +1669,12 @@ export class Hub extends DurableObject {
         return;
       }
 
+      // is this tab / app in front? (no push notifications while you're looking)
+      case "focus": {
+        ws.serializeAttachment({ ...ws.deserializeAttachment(), visible: !!d.visible });
+        return;
+      }
+
       // ----- read state -----
       case "read": {
         const keys = (Array.isArray(d.channels) ? d.channels : [d.channel]).map(String).slice(0, 100);
@@ -1673,9 +1706,12 @@ export class Hub extends DurableObject {
         this.pushVoice(room, { skip: ws });
         // nobody was in this DM/group call yet: ring everyone else
         if (!already.length && !room.startsWith("ch:")) {
-          for (const id of this.membersOf(room) || []) {
-            if (id !== u.id) this.notify(id, { type: "call_ring", room, from: u.id, video: !!d.video });
-          }
+          const ring = (this.membersOf(room) || []).filter((id) => id !== u.id && !this.blockedEitherWay(id, u.id));
+          for (const id of ring) this.notify(id, { type: "call_ring", room, from: u.id, video: !!d.video });
+          this.ctx.waitUntil(this.pushTo(ring.filter((id) => !this.isMutedFor(id, room)), {
+            kind: "call", title: `${d.video ? "📹" : "📞"} ${u.display_name} is calling`, tag: `call:${room}`,
+            body: room.startsWith("g:") ? "Tap to join the group call" : "Tap to join", url: `/#${encodeURIComponent(room)}`,
+          }, { ttl: 45 }));
         }
         return;
       }
@@ -1860,6 +1896,7 @@ export class Hub extends DurableObject {
         if (d.type === "admin_ban") {
           this.sql.exec("UPDATE users SET banned_at = ?, ban_reason = ?, admin = 0 WHERE id = ?", Date.now(), oneLine(d.reason, 200), t.id);
           this.sql.exec("DELETE FROM sessions WHERE user_id = ?", t.id);
+          this.sql.exec("DELETE FROM push_subs WHERE user_id = ?", t.id);
           if (d.purge) for (const row of this.all("SELECT * FROM messages WHERE user_id = ? AND channel = ?", t.id, GLOBAL_CHANNEL)) this.removeMessage(row);
           for (const s2 of this.ctx.getWebSockets(t.id)) {
             try { s2.close(4003, "banned"); } catch { /* gone */ }
@@ -2021,6 +2058,7 @@ export class Hub extends DurableObject {
         this.sql.exec("INSERT INTO friendships (a, b, requester, status, created) VALUES (?, ?, ?, 'pending', ?)", a, b, u.id, Date.now());
         this.pushFriends(u.id, them.id);
         this.notify(them.id, { type: "friend_event", kind: "request", userId: u.id });
+        this.ctx.waitUntil(this.pushTo([them.id], { kind: "friend", title: "New friend request 👋", body: `${u.display_name} (@${u.username}) wants to be friends`, tag: `friend:${u.id}`, url: "/#friends" }));
         return reply(true, `friend request sent to ${them.display_name} ✉️`);
       }
 
@@ -2174,6 +2212,115 @@ export class Hub extends DurableObject {
        ON CONFLICT (user_id, channel) DO UPDATE SET last_read = MAX(last_read, excluded.last_read)`,
       u.id, channel, ts,
     );
+  }
+
+  // ----- push notifications -----
+  setting(key) {
+    return this.one("SELECT value FROM settings WHERE key = ?", key)?.value ?? null;
+  }
+  /** the Web Push (VAPID) key pair, made the first time it's needed */
+  async vapid(origin) {
+    let v = this.setting("vapid");
+    if (!v) {
+      v = JSON.stringify({ ...(await generateVapidKeys()), subject: origin || "https://tmc-chatz.invalid" });
+      this.sql.exec("INSERT OR IGNORE INTO settings (key, value) VALUES ('vapid', ?)", v);
+      v = this.setting("vapid");
+    }
+    return JSON.parse(v);
+  }
+  pushSubscribe(u, b) {
+    if (b.kind === "fcm") {
+      const token = String(b.token ?? "").slice(0, 4096);
+      if (!token) fail(400, "missing token");
+      this.sql.exec("INSERT OR REPLACE INTO push_subs (id, user_id, kind, endpoint, created) VALUES (?, ?, 'fcm', ?, ?)", `fcm:${token}`, u.id, token, Date.now());
+      return json({ ok: true, id: `fcm:${token}` });
+    }
+    const endpoint = String(b.endpoint ?? "");
+    const p256dh = String(b.keys?.p256dh ?? ""), auth = String(b.keys?.auth ?? "");
+    // (DEV_PUSH_HTTP=1 is only for local testing with a fake push service on this machine)
+    const devHttp = this.env.DEV_PUSH_HTTP === "1" && /^http:\/\/127\.0\.0\.1:\d+\//.test(endpoint);
+    if ((!/^https:\/\//.test(endpoint) && !devHttp) || endpoint.length > 2000 || !p256dh || !auth) fail(400, "that's not a push subscription");
+    this.sql.exec("INSERT OR REPLACE INTO push_subs (id, user_id, kind, endpoint, p256dh, auth, created) VALUES (?, ?, 'web', ?, ?, ?, ?)", endpoint, u.id, endpoint, p256dh, auth, Date.now());
+    // cap: 10 devices per person (oldest go first)
+    this.sql.exec("DELETE FROM push_subs WHERE user_id = ? AND id NOT IN (SELECT id FROM push_subs WHERE user_id = ? ORDER BY created DESC LIMIT 10)", u.id, u.id);
+    return json({ ok: true, id: endpoint });
+  }
+  /** someone's looking at TMC Chatz right now (a visible tab or the app in front) */
+  isLooking(userId) {
+    return this.ctx.getWebSockets(userId).some((ws) => {
+      const a = ws.deserializeAttachment();
+      return a?.ready && a.visible !== false;
+    });
+  }
+  isMutedFor(userId, channel) {
+    const now = Date.now();
+    const sid = this.channelServer(channel);
+    return !!this.one(
+      "SELECT 1 AS x FROM mutes WHERE user_id = ? AND (target = ? OR target = ?) AND (until IS NULL OR until > ?)",
+      userId, channel, sid ? `server:${sid}` : "-", now,
+    );
+  }
+  /** send a notification to everyone's devices (skipping people who are looking at the app, unless force) */
+  async pushTo(userIds, payload, { force = false, ttl = 3600 } = {}) {
+    const targets = userIds.filter((id) => force || !this.isLooking(id));
+    if (!targets.length) return;
+    const subs = this.all(`SELECT * FROM push_subs WHERE user_id IN (${targets.map(() => "?").join(",")})`, ...targets);
+    if (!subs.length) return;
+    let vapid = null, fcm = null;
+    const gone = [];
+    await Promise.all(subs.map(async (sub) => {
+      try {
+        if (sub.kind === "web") {
+          vapid ||= await this.vapid();
+          const status = await sendWebPush(sub, payload, vapid, vapid.subject, { ttl });
+          if (status === 404 || status === 410) gone.push(sub.id);
+        } else if (sub.kind === "fcm" && this.env.FCM_SERVICE_ACCOUNT) {
+          fcm ||= await this.fcmToken();
+          const status = await sendFcm(fcm.projectId, fcm.token, sub.endpoint, payload);
+          if (status === 404 || status === 400) gone.push(sub.id);
+        }
+      } catch (e) {
+        console.warn("push failed", e?.message);
+      }
+    }));
+    for (const id of gone) this.sql.exec("DELETE FROM push_subs WHERE id = ?", id);
+  }
+  async fcmToken() {
+    if (this.fcm?.expires > Date.now()) return this.fcm;
+    const sa = JSON.parse(this.env.FCM_SERVICE_ACCOUNT);
+    this.fcm = { ...(await fcmAccessToken(sa)), projectId: sa.project_id };
+    return this.fcm;
+  }
+  /** who gets a notification for a new message, and what it says */
+  pushForMessage(u, msg) {
+    const members = this.membersOf(msg.channel); // null = #globals (everyone)
+    const personal = msg.channel.startsWith("dm:") || msg.channel.startsWith("g:");
+    const replyAuthor = msg.replyTo && !msg.replyTo.missing ? msg.replyTo.userId : null;
+    const candidates = members ?? this.all("SELECT id FROM users WHERE banned_at IS NULL").map((r) => r.id);
+    const lowered = msg.text.toLowerCase();
+    const targets = candidates.filter((id) => {
+      if (id === u.id || this.blockedEitherWay(id, u.id)) return false;
+      const pinged = id === replyAuthor || lowered.includes(`@${this.user(id)?.username}`);
+      if (pinged) return true; // @mentions and replies get through mutes
+      return personal && !this.isMutedFor(id, msg.channel);
+    });
+    if (!targets.length) return;
+    const what = msg.text ? msg.text.slice(0, 140)
+      : msg.attachments?.some((a) => a.mime?.startsWith("audio/")) ? "🎙️ voice message" : "🖼️ image";
+    let title;
+    if (msg.channel.startsWith("dm:")) title = u.display_name;
+    else if (msg.channel.startsWith("g:")) title = this.one("SELECT name FROM group_chats WHERE id = ?", msg.channel.slice(2))?.name || "Group chat";
+    else if (msg.channel === GLOBAL_CHANNEL) title = "#globals";
+    else {
+      const c = this.one("SELECT c.name, s.name AS server FROM server_channels c JOIN servers s ON s.id = c.server_id WHERE c.id = ?", msg.channel.slice(3));
+      title = c ? `#${c.name} (${c.server})` : "New message";
+    }
+    const payload = {
+      kind: "message", title, tag: msg.channel, url: `/#${encodeURIComponent(msg.channel)}`,
+      body: msg.channel.startsWith("dm:") ? what : `${u.display_name}: ${msg.kind === "action" ? `${u.display_name} ${what}` : what}`,
+      icon: u.avatar ? `/api/media/${u.avatar}` : "/icons/icon-192.png",
+    };
+    this.ctx.waitUntil(this.pushTo(targets, payload));
   }
 
   tooFast(userId) {

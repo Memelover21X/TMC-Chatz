@@ -35,6 +35,9 @@ import android.window.OnBackInvokedDispatcher;
 
 import java.util.ArrayList;
 
+import com.google.firebase.messaging.FirebaseMessaging;
+import org.json.JSONObject;
+
 /**
  * TMC Chatz is a thin native shell around the live chat site.
  * Everything you see comes from the server, so every deploy shows up in the
@@ -78,10 +81,51 @@ public class MainActivity extends Activity {
         } else if (savedInstanceState != null) {
             web.restoreState(savedInstanceState);
         } else {
-            web.loadUrl(baseUrl);
+            web.loadUrl(startUrl(getIntent()));
         }
 
         Updater.checkForUpdate(this, true); // always check on a fresh start
+
+        // notifications: fetch (or refresh) this install's Firebase token
+        if (TMCApplication.firebaseReady) {
+            try {
+                FirebaseMessaging.getInstance().getToken().addOnCompleteListener(t -> {
+                    if (t.isSuccessful() && t.getResult() != null) prefs.edit().putString("fcmToken", t.getResult()).apply();
+                });
+            } catch (Exception ignored) {
+            }
+        }
+        openFromNotification(getIntent());
+    }
+
+    /** the address to open: the chat from a tapped notification, or the chat's front page */
+    private String startUrl(Intent intent) {
+        String open = intent == null ? null : intent.getStringExtra("open");
+        if (open == null || open.indexOf('#') < 0) return baseUrl;
+        intent.removeExtra("open");
+        return baseUrl + open.substring(open.indexOf('#'));
+    }
+
+    /** a notification was tapped while the app was already open: show that chat */
+    private void openFromNotification(Intent intent) {
+        String open = intent == null ? null : intent.getStringExtra("open");
+        if (open == null || baseUrl == null || baseUrl.isEmpty()) return;
+        intent.removeExtra("open");
+        int hash = open.indexOf('#');
+        if (hash < 0) return;
+        String fragment = open.substring(hash + 1);
+        if (web.getUrl() == null || !web.getUrl().startsWith(baseUrl)) {
+            web.loadUrl(baseUrl + "#" + fragment);
+        } else {
+            web.evaluateJavascript("location.hash = " + JSONObject.quote(fragment), null);
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        openFromNotification(intent);
     }
 
     /** Small bridge so the web page's Settings can show the app version and check for updates. */
@@ -89,6 +133,27 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String version() {
             return BuildConfig.VERSION_NAME;
+        }
+
+        /** notifications: is Firebase set up in this build? */
+        @JavascriptInterface
+        public boolean pushAvailable() {
+            return TMCApplication.firebaseReady;
+        }
+
+        /** this install's Firebase token ("" until it's ready) */
+        @JavascriptInterface
+        public String pushToken() {
+            return prefs.getString("fcmToken", "");
+        }
+
+        @JavascriptInterface
+        public void requestNotificationPermission() {
+            runOnUiThread(() -> {
+                if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, NOTIFY_REQUEST);
+                }
+            });
         }
 
         /** tells the page the picker can return several files (1.2.0+) */

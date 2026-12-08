@@ -48,6 +48,11 @@ jobs:
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           CHAT_URL: ${{ vars.CHAT_URL }}
+          # optional: notifications in the app (Firebase), see README
+          FCM_API_KEY: ${{ vars.FCM_API_KEY }}
+          FCM_APP_ID: ${{ vars.FCM_APP_ID }}
+          FCM_PROJECT_ID: ${{ vars.FCM_PROJECT_ID }}
+          FCM_SENDER_ID: ${{ vars.FCM_SENDER_ID }}
         run: |
           chmod +x gradlew
           # retry once if a download server is briefly unavailable (e.g. Maven "429 Too Many Requests")

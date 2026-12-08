@@ -469,6 +469,9 @@
         renderUserPanel();
         openChannel(S.channel, true);
         if (pendingInvite) { send({ type: "invite_info", code: pendingInvite }); pendingInvite = null; }
+        reportFocus();
+        if (pushPref() === "on") enablePush(true); // keep this device's subscription fresh
+        else setTimeout(maybeOfferPush, 4000);
         break;
       }
       case "server": {
@@ -2378,6 +2381,7 @@
       {
         text: "Log Out", cls: "danger",
         run: async () => {
+          if (pushPref() === "on") { await disablePush(); localStorage.removeItem("tmc-push"); }
           await api("/api/logout", { method: "POST", body: {} }).catch(() => {});
           if (S.ws) { S.ws.onclose = null; S.ws.close(); S.ws = null; }
           draft = null;
@@ -2420,6 +2424,7 @@
               h("div", { class: "section-label", text: "Two-Factor Authentication (optional)" }),
               h("p", { text: "Protect your account with an extra code from an authenticator app like Google Authenticator, Authy, 1Password or Microsoft Authenticator." })),
             h("button", { class: "btn brand", text: "Enable Authenticator App", onclick: setup2fa })),
+      ...notificationsSection(),
       h("div", { class: "pc-sep" }),
       me.hasRecoveryKey
         ? h("div", { class: "section-box" },
@@ -3064,6 +3069,105 @@
       },
     ]);
   }
+
+  // =====================================================================
+  // Notifications when you're away: Web Push in browsers, Firebase in the app
+  // =====================================================================
+  const pushInfo = { publicKey: null, fcm: false };
+  const appPush = () => (window.TMCApp && typeof TMCApp.pushToken === "function" ? TMCApp : null);
+  const webPushSupported = () => !inAndroidApp && "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+  const pushPref = () => localStorage.getItem("tmc-push"); // "on" | "off" | null (never asked)
+  const b64ToBytes = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4)), (c) => c.charCodeAt(0));
+  const pushPossible = () => webPushSupported() || !!appPush()?.pushAvailable?.();
+
+  async function enablePush(quiet = false) {
+    try {
+      const app = appPush();
+      if (app) {
+        if (!app.pushAvailable()) { if (!quiet) toast("notifications in the app aren't set up yet (ask your TMC Chatz admin)"); return false; }
+        app.requestNotificationPermission?.();
+        let token = app.pushToken();
+        for (let i = 0; !token && i < 10; i++) { await new Promise((r) => setTimeout(r, 500)); token = app.pushToken(); }
+        if (!token) { if (!quiet) toast("still getting ready… try again in a moment"); return false; }
+        await api("/api/push/subscribe", { method: "POST", body: { kind: "fcm", token } });
+      } else {
+        if (!webPushSupported()) { if (!quiet) toast("this browser can't show notifications"); return false; }
+        const perm = quiet ? Notification.permission : await Notification.requestPermission();
+        if (perm !== "granted") { if (!quiet) toast("notifications are blocked. Allow them in your browser's site settings 🔔"); return false; }
+        const reg = await navigator.serviceWorker.register("/sw.js");
+        await navigator.serviceWorker.ready;
+        if (!pushInfo.publicKey) Object.assign(pushInfo, await api("/api/push/key"));
+        let sub = await reg.pushManager.getSubscription();
+        if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(pushInfo.publicKey) });
+        await api("/api/push/subscribe", { method: "POST", body: { kind: "web", ...sub.toJSON() } });
+      }
+      localStorage.setItem("tmc-push", "on");
+      return true;
+    } catch (e) {
+      if (!quiet) toast(`couldn't turn on notifications: ${e.message}`);
+      return false;
+    }
+  }
+
+  async function disablePush() {
+    try {
+      const app = appPush();
+      if (app) {
+        const t = app.pushToken();
+        if (t) await api("/api/push/unsubscribe", { method: "POST", body: { id: `fcm:${t}` } });
+      } else if (webPushSupported()) {
+        const reg = await navigator.serviceWorker.getRegistration();
+        const sub = await reg?.pushManager.getSubscription();
+        if (sub) {
+          await api("/api/push/unsubscribe", { method: "POST", body: { id: sub.endpoint } }).catch(() => {});
+          await sub.unsubscribe();
+        }
+      }
+    } catch { /* already off */ }
+    localStorage.setItem("tmc-push", "off");
+  }
+
+  /** first time on a device: offer to turn notifications on */
+  function maybeOfferPush() {
+    if (pushPref() || !pushPossible() || $("#push-offer")) return;
+    const close = () => card.remove();
+    const card = h("div", { class: "push-offer", id: "push-offer" },
+      h("div", { class: "po-text" }, h("b", { text: "🔔 Don't miss messages" }), h("span", { text: "Get notified about DMs, mentions and calls when TMC Chatz is closed." })),
+      h("div", { class: "btn-row" },
+        h("button", { class: "btn link", text: "Not now", onclick: () => { localStorage.setItem("tmc-push", "off"); close(); } }),
+        h("button", { class: "btn brand", text: "Turn on", onclick: async () => { close(); if (await enablePush()) toast("notifications on 🔔"); } })));
+    document.body.append(card);
+  }
+
+  function notificationsSection() {
+    const on = pushPref() === "on";
+    return [
+      h("div", { class: "pc-sep" }),
+      h("div", { class: "section-box" },
+        h("div", {},
+          h("div", { class: "section-label" }, "Notifications on this device ", on ? h("span", { class: "ok-pill", text: "✓ ON" }) : null),
+          h("p", { text: !pushPossible()
+            ? (inAndroidApp ? "Notifications in the app need setting up by your TMC Chatz admin (see the README)." : "This browser can't show notifications.")
+            : "DMs, group chats, @mentions, replies, friend requests and calls, when TMC Chatz isn't open. Muted chats stay quiet." })),
+        pushPossible() ? h("div", { class: "btn-row" },
+          on ? h("button", { class: "btn", text: "Send a Test", onclick: async () => {
+            try { const r = await api("/api/push/test", { method: "POST", body: {} }); toast(`test sent to ${r.devices} device${r.devices === 1 ? "" : "s"} 🔔 (it shows when the app isn't open)`); } catch (e) { toast(e.message); }
+          } }) : null,
+          on ? h("button", { class: "btn outline-danger", text: "Turn Off", onclick: async () => { await disablePush(); showTab("account"); } })
+            : h("button", { class: "btn brand", text: "Turn On", onclick: async () => { if (await enablePush()) { toast("notifications on 🔔"); showTab("account"); } } })) : null),
+    ];
+  }
+
+  // tapping a notification while a tab is open: go to that chat
+  navigator.serviceWorker?.addEventListener("message", (e) => {
+    if (e.data?.type === "open") {
+      const hash = new URL(e.data.url).hash;
+      if (hash) location.hash = hash;
+    }
+  });
+  // tell the server whether you're looking (no notifications while you are)
+  const reportFocus = () => send({ type: "focus", visible: !document.hidden });
+  document.addEventListener("visibilitychange", reportFocus);
 
   // =====================================================================
   // Calls: voice channels in servers, and calls in DMs / group chats.

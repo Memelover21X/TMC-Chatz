@@ -7,6 +7,8 @@ def env = System.getenv()
 def chatUrl = env.CHAT_URL ?: (project.findProperty("chatUrl") ?: "https://chats.tmclauncher.co.uk/")
 def updateRepo = env.GITHUB_REPOSITORY ?: (project.findProperty("updateRepo") ?: "Memelover21X/TMC-Chatz")
 def buildNumber = (env.GITHUB_RUN_NUMBER ?: "1").toInteger()
+// Firebase (notifications in the app): from GitHub repository variables, optional
+def fcm = { name -> env["FCM_" + name] ?: "" }
 def versionProps = new Properties()
 rootProject.file("version.properties").withInputStream { versionProps.load(it) }
 def appVersionName = versionProps.getProperty("versionName", "1.0.0")
@@ -23,6 +25,10 @@ android {
         versionName appVersionName
         buildConfigField "String", "CHAT_URL", "\"${chatUrl}\""
         buildConfigField "String", "UPDATE_REPO", "\"${updateRepo}\""
+        buildConfigField "String", "FCM_API_KEY", "\"${fcm("API_KEY")}\""
+        buildConfigField "String", "FCM_APP_ID", "\"${fcm("APP_ID")}\""
+        buildConfigField "String", "FCM_PROJECT_ID", "\"${fcm("PROJECT_ID")}\""
+        buildConfigField "String", "FCM_SENDER_ID", "\"${fcm("SENDER_ID")}\""
     }
 
     buildFeatures {
@@ -52,4 +58,9 @@ android {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
+}
+
+dependencies {
+    // push notifications in the app (only switched on when the FCM_* settings are present)
+    implementation "com.google.firebase:firebase-messaging:24.1.0"
 }

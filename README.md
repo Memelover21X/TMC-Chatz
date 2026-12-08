@@ -119,6 +119,28 @@ npx wrangler secret put ADMIN_USERNAMES
 Server owners can also make **moderators** in their own servers (from someone's profile → ⋯ → Make moderator), who
 can kick, ban and delete messages there.
 
+## Notifications when TMC Chatz is closed
+
+**Browsers** (computers, and Chrome/Edge/Firefox on Android) work with no setup: Settings → My Account →
+Notifications → Turn On. The server makes its own Web Push keys and encrypts every notification.
+
+**The Android app** uses Firebase Cloud Messaging (free). One-time setup:
+
+1. Go to <https://console.firebase.google.com> → **Add project** (Analytics not needed).
+2. **Add app → Android**, package name `com.tmcchatz.app`. Skip downloading `google-services.json` and the SDK steps.
+3. **Project settings → General**: under *Your apps*, note the **App ID** (`1:…:android:…`), and at the top the
+   **Project ID**, **Project number** (that's the sender ID) and **Web API key**.
+4. On GitHub: **Settings → Secrets and variables → Actions → Variables**, add `FCM_APP_ID`, `FCM_PROJECT_ID`,
+   `FCM_SENDER_ID` and `FCM_API_KEY`, then re-run the **Android APK** workflow (or push a change to `android/`).
+5. Firebase **Project settings → Service accounts → Generate new private key**. That downloads a JSON file.
+   Give it to the chat server and then delete the file:
+   ```bash
+   npx wrangler secret put FCM_SERVICE_ACCOUNT < the-downloaded-file.json
+   ```
+
+Notifications go out for DMs, group chats, @mentions, replies, friend requests and calls, but not while you're
+looking at the app, and not for muted chats (except mentions).
+
 ## GIF search (optional)
 
 The GIF tab in the emoji picker uses Tenor. Get a free API key (Google Cloud console → enable the **Tenor API** →
