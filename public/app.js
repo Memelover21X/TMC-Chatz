@@ -1110,6 +1110,11 @@
     return [
       h("h3", { text: "About" }),
       h("div", { class: "about-box" },
+        h("div", { class: "about-row about-version" },
+          h("div", {},
+            h("div", { class: "section-label", text: "Version" }),
+            h("div", { class: "val", text: fullVersion() }),
+            h("p", { class: "hint", text: bridge ? "app version - feature version" : "website - feature version" }))),
         h("div", { class: "about-row" },
           h("div", {},
             h("div", { class: "section-label", text: "Feature Version" }),
@@ -1132,6 +1137,12 @@
                   h("p", { class: "hint", text: "You're using the website. Get the Android app to have TMC Chatz on your home screen." })),
                 h("a", { class: "btn", href: "/app", text: "📱 Get the App" }))),
     ];
+  }
+  /** e.g. "v1.0.4-2" in the app, "web-2" on the website */
+  function fullVersion() {
+    const feature = featureVersion ? featureVersion.number : "?";
+    const app = appBridge() ? safe(() => TMCApp.version(), null) : null;
+    return app ? `v${app}-${feature}` : `web-${feature}`;
   }
   const safe = (fn, fallback) => {
     try {

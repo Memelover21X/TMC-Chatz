@@ -373,6 +373,8 @@ input, textarea, select { font: inherit; color: var(--text); }
 .about-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
 .about-row .val { color: var(--text-strong); font-size: 18px; font-weight: 700; margin-top: 2px; }
 .about-row .hint { margin-top: 4px; }
+.about-version { padding-bottom: 16px; border-bottom: 1px solid var(--line); }
+.about-version .val { font-size: 24px; font-family: Consolas, Menlo, monospace; }
 .about-row a.btn { text-decoration: none; display: inline-flex; align-items: center; }
 .settings-nav .nav-link { padding: 6px 10px; border-radius: 4px; color: var(--muted); font-size: 16px; font-weight: 500; }
 .settings-nav .nav-link:hover { background: var(--hover); color: var(--text); text-decoration: none; }
