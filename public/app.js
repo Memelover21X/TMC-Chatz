@@ -1396,6 +1396,12 @@
   // Images & GIFs
   // =====================================================================
   const MAX_FILES = 4;
+  // The Android app's built-in picker (before 1.2.0) only uses the FIRST type in "accept", so a list
+  // like "image/png,image/jpeg" would only let you pick PNGs. Inside the app, ask for any image instead
+  // (unsupported formats get a clear message when picked).
+  const IMAGE_ACCEPT = () => (inAndroidApp ? "image/*" : "image/png,image/jpeg,image/webp,image/gif");
+  // picking several at once needs app 1.2.0+ (older versions only return the first)
+  const canPickMany = () => !inAndroidApp || typeof window.TMCApp?.supportsMultiplePick === "function";
   const maxBytes = () => (S.me?.turbo ? 25 : 8) * 1024 * 1024;
   const fmtSize = (n) => (n > 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB");
   S.pending = []; // [{ blob, url, w, h, name }]
@@ -1403,7 +1409,11 @@
 
   /** photos get shrunk to at most 1600px; GIFs are sent as-is so they keep animating */
   async function prepareImage(file) {
-    if (!/^image\/(png|jpe?g|webp|gif)$/i.test(file.type)) throw new Error(`${file.name || "that file"}: you can send JPG, PNG, WebP or GIF images`);
+    if (!/^image\/(png|jpe?g|webp|gif)$/i.test(file.type)) {
+      const heic = /heic|heif/i.test(file.type) || /\.(heic|heif)$/i.test(file.name || "");
+      throw new Error(heic ? "that photo is HEIC, which browsers can't open. Set your camera to save as JPEG (\"Most compatible\") or send a screenshot of it"
+        : `${file.name || "that file"}: you can send JPG, PNG, WebP or GIF images`);
+    }
     let bmp;
     try {
       bmp = await createImageBitmap(file);
@@ -1545,7 +1555,7 @@
   // pick, paste, or drag & drop
   $("#attach-btn").addEventListener("click", () => {
     $("#chat-file")?.remove();
-    const f = h("input", { type: "file", id: "chat-file", class: "hidden", accept: "image/png,image/jpeg,image/webp,image/gif", multiple: true });
+    const f = h("input", { type: "file", id: "chat-file", class: "hidden", accept: IMAGE_ACCEPT(), multiple: canPickMany() });
     document.body.append(f);
     f.addEventListener("change", () => { addFiles(f.files); f.remove(); });
     f.click();
@@ -2160,7 +2170,7 @@
 
   function pickImage(kind) {
     $("#file-pick")?.remove();
-    const inp = h("input", { type: "file", id: "file-pick", class: "hidden", accept: "image/png,image/jpeg,image/webp,image/gif" });
+    const inp = h("input", { type: "file", id: "file-pick", class: "hidden", accept: IMAGE_ACCEPT() });
     document.body.append(inp);
     inp.addEventListener("change", async () => {
       const file = inp.files[0];

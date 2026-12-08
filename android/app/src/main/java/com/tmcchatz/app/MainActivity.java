@@ -91,6 +91,12 @@ public class MainActivity extends Activity {
             return BuildConfig.VERSION_NAME;
         }
 
+        /** tells the page the picker can return several files (1.2.0+) */
+        @JavascriptInterface
+        public boolean supportsMultiplePick() {
+            return true;
+        }
+
         @JavascriptInterface
         public void checkForUpdates() {
             runOnUiThread(() -> Updater.checkForUpdate(MainActivity.this, true, true));
@@ -243,7 +249,7 @@ public class MainActivity extends Activity {
                 if (fileCallback != null) fileCallback.onReceiveValue(null);
                 fileCallback = callback;
                 try {
-                    startActivityForResult(params.createIntent(), FILE_REQUEST);
+                    startActivityForResult(pickerIntent(params), FILE_REQUEST);
                 } catch (ActivityNotFoundException e) {
                     fileCallback = null;
                     Toast.makeText(MainActivity.this, "No file picker found", Toast.LENGTH_SHORT).show();
@@ -254,10 +260,43 @@ public class MainActivity extends Activity {
         });
     }
 
+    /**
+     * WebView's own picker (params.createIntent()) only uses the FIRST accepted type and ignores
+     * "multiple", so a page asking for "image/png,image/jpeg" could only pick PNGs. Build it ourselves.
+     */
+    private Intent pickerIntent(WebChromeClient.FileChooserParams params) {
+        ArrayList<String> types = new ArrayList<>();
+        for (String group : params.getAcceptTypes()) {
+            if (group == null) continue;
+            for (String t : group.split(",")) {
+                t = t.trim();
+                if (t.contains("/")) types.add(t); // skip file extensions like ".png"
+            }
+        }
+        boolean allImages = !types.isEmpty();
+        for (String t : types) if (!t.startsWith("image/")) allImages = false;
+        Intent i = new Intent(Intent.ACTION_GET_CONTENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType(allImages ? "image/*" : types.size() == 1 ? types.get(0) : "*/*");
+        if (types.size() > 1) i.putExtra(Intent.EXTRA_MIME_TYPES, types.toArray(new String[0]));
+        if (params.getMode() == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE) i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        return i;
+    }
+
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         if (requestCode == FILE_REQUEST && fileCallback != null) {
-            fileCallback.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(resultCode, data));
+            Uri[] picked = null;
+            if (resultCode == RESULT_OK && data != null) {
+                if (data.getClipData() != null && data.getClipData().getItemCount() > 0) {
+                    // several files picked
+                    picked = new Uri[data.getClipData().getItemCount()];
+                    for (int n = 0; n < picked.length; n++) picked[n] = data.getClipData().getItemAt(n).getUri();
+                } else if (data.getData() != null) {
+                    picked = new Uri[] {data.getData()};
+                }
+            }
+            fileCallback.onReceiveValue(picked);
             fileCallback = null;
             return;
         }
