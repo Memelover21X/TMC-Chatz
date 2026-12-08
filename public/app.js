@@ -1,10 +1,11 @@
 (() => {
   "use strict";
 
-  const AVATARS = ["🐸", "🦊", "🐱", "🐶", "🐼", "🦄", "🐙", "👽", "🤖", "💀", "🍕", "🌮", "🦖", "🐧", "🐝", "🍄", "👻", "🤠", "🥑", "🦆"];
-  const COLORS = ["#ff6b9d", "#ffd166", "#4ee6c1", "#7aa2ff", "#c792ea", "#ff9f43", "#9cff57", "#ff5e5e"];
-  const EMOJIS = "😂 🤣 😭 💀 🔥 😎 🥲 🫠 🤔 🙄 😤 🥺 😳 🤯 🫡 🤝 👍 👎 👀 🙏 💯 ✨ 🎉 ❤️ 💔 🧠 🗿 🐐 🍿 ☕ 🍕 🎮 🎵 📈 📉 🚀 🤡 👑 🫶 😴".split(" ");
-  const CHANNEL_EMOJI = { general: "💬", memes: "🐸", random: "🎲", gaming: "🎮", music: "🎵" };
+  // =====================================================================
+  // Constants
+  // =====================================================================
+  const EMOJIS = ("😂 🤣 😭 💀 🔥 😎 🥲 🫠 🤔 🙄 😤 🥺 😳 🤯 🫡 🤝 👍 👎 👀 🙏 💯 ✨ 🎉 ❤️ 💔 🧠 🗿 🐐 " +
+    "🍿 ☕ 🍕 🎮 🎵 📈 📉 🚀 🤡 👑 🫶 😴 😇 🥳 😈 🤓 🤠 😬 🙃 😏 😡 🤮 🥶 🥵 👻 👽 🤖 💩 🐸 🦆 🐱 🐶 🍄 🌈 ⚡ 💥 💤 ✅ ❌ ❓ ‼️").split(" ");
   const SLASH = {
     "/shrug": "¯\\_(ツ)_/¯",
     "/tableflip": "(╯°□°)╯︵ ┻━┻",
@@ -12,441 +13,82 @@
     "/lenny": "( ͡° ͜ʖ ͡°)",
     "/party": "🎉🎉 PARTY TIME 🎉🎉",
   };
+  const STATUS_INFO = {
+    online: { label: "Online" },
+    idle: { label: "Idle" },
+    dnd: { label: "Do Not Disturb", sub: "You won't get mention pings" },
+    invisible: { label: "Invisible", sub: "You'll look offline, but can still chat" },
+  };
+  const AVATAR_COLORS = ["#5865f2", "#3ba55c", "#faa61a", "#ed4245", "#eb459e", "#9b59b6", "#1abc9c", "#e67e22"];
+  const BANNER_COLORS = ["#5865f2", "#3ba55c", "#c27c0e", "#ad1457", "#7b4ac2", "#11806a", "#a84300", "#206694"];
+  const GROUP_WINDOW = 7 * 60 * 1000;
 
-  const $ = (id) => document.getElementById(id);
-  const el = (tag, cls, text) => {
+  // =====================================================================
+  // Tiny DOM helpers
+  // =====================================================================
+  const $ = (sel, root = document) => root.querySelector(sel);
+  const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+
+  /** h("div", {class: "x", text: "hi", onclick}, child, child...) — never uses innerHTML */
+  function h(tag, props = {}, ...kids) {
     const e = document.createElement(tag);
-    if (cls) e.className = cls;
-    if (text != null) e.textContent = text;
+    for (const [k, v] of Object.entries(props || {})) {
+      if (v == null || v === false) continue;
+      if (k === "class") e.className = v;
+      else if (k === "text") e.textContent = v;
+      else if (k === "style") Object.assign(e.style, v);
+      else if (k === "dataset") Object.assign(e.dataset, v);
+      else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+      else if (k in e && typeof v !== "string") e[k] = v;
+      else e.setAttribute(k, v === true ? "" : v);
+    }
+    for (const kid of kids.flat()) {
+      if (kid == null || kid === false) continue;
+      e.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+    }
     return e;
-  };
-
-  // ---------------- state ----------------
-  let profile = JSON.parse(localStorage.getItem("tmc-profile") || "null");
-  let channel = (location.hash.slice(1) || "general").toLowerCase();
-  let channels = [];
-  let ws = null;
-  let me = null;
-  let quickReactions = ["😂", "🔥", "💀", "👍", "❤️", "🫡"];
-  let retry = 0;
-  let lastTyping = 0;
-  const typers = new Map();
-  const messagesEl = $("messages");
-
-  // ---------------- login ----------------
-  function buildPicker(container, items, current, render, onPick) {
-    container.replaceChildren();
-    items.forEach((item) => {
-      const b = el("button");
-      b.type = "button";
-      render(b, item);
-      if (item === current) b.classList.add("selected");
-      b.onclick = () => {
-        container.querySelectorAll("button").forEach((x) => x.classList.remove("selected"));
-        b.classList.add("selected");
-        onPick(item);
-      };
-      container.append(b);
-    });
   }
 
-  function showLogin() {
-    const draft = profile ? { ...profile } : { name: "", avatar: AVATARS[Math.floor(Math.random() * AVATARS.length)], color: COLORS[Math.floor(Math.random() * COLORS.length)] };
-    $("nick").value = draft.name;
-    buildPicker($("avatar-picker"), AVATARS, draft.avatar, (b, a) => (b.textContent = a), (a) => (draft.avatar = a));
-    buildPicker($("color-picker"), COLORS, draft.color, (b, c) => (b.style.background = c), (c) => (draft.color = c));
-    $("login").classList.remove("hidden");
-    $("app").classList.add("hidden");
-    $("nick").focus();
-    $("login-form").onsubmit = (e) => {
-      e.preventDefault();
-      const name = $("nick").value.trim();
-      if (!name) return;
-      profile = { ...draft, name };
-      localStorage.setItem("tmc-profile", JSON.stringify(profile));
-      start();
-    };
+  /** replaceChildren, but skips null/false (for "cond ? node : null" children) */
+  const fill = (el, ...kids) => el.replaceChildren(...kids.flat().filter((k) => k != null && k !== false));
+
+  function hashColor(id, palette) {
+    let n = 0;
+    for (const c of String(id)) n = (n * 31 + c.charCodeAt(0)) >>> 0;
+    return palette[n % palette.length];
   }
 
-  function start() {
-    $("login").classList.add("hidden");
-    $("app").classList.remove("hidden");
-    $("me-avatar").textContent = profile.avatar;
-    $("me-avatar").style.background = profile.color + "33";
-    $("me-name").textContent = profile.name;
-    $("me-name").style.color = profile.color;
-    loadChannels().then(() => connect());
-  }
-
-  // ---------------- channels ----------------
-  async function loadChannels() {
-    try {
-      const res = await fetch("/api/channels");
-      channels = await res.json();
-    } catch {
-      channels = ["general"];
+  async function api(path, { method = "GET", body, raw } = {}) {
+    const opts = { method, headers: {} };
+    if (raw) {
+      opts.body = raw;
+      opts.headers["content-type"] = raw.type || "application/octet-stream";
+    } else if (body !== undefined) {
+      opts.body = JSON.stringify(body);
+      opts.headers["content-type"] = "application/json";
     }
-    if (!channels.includes(channel)) channel = "general";
-    renderChannels();
-  }
-
-  function renderChannels() {
-    const ul = $("channels");
-    ul.replaceChildren();
-    channels.forEach((c) => {
-      const li = el("li", c === channel ? "active" : "", `${CHANNEL_EMOJI[c] || "#"} ${c}`);
-      li.onclick = () => switchChannel(c);
-      ul.append(li);
-    });
-    $("channel-title").textContent = `${CHANNEL_EMOJI[channel] || "#"} ${channel}`;
-    document.title = `#${channel} · TMC Chatz`;
-  }
-
-  function switchChannel(c) {
-    $("sidebar").classList.remove("open");
-    if (c === channel && ws) return;
-    channel = c;
-    location.hash = c;
-    renderChannels();
-    connect();
-  }
-
-  $("add-channel").onclick = async () => {
-    const name = prompt("new channel name (a-z, 0-9, dashes):");
-    if (!name) return;
-    const res = await fetch("/api/channels", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ name }),
-    });
-    const data = await res.json();
-    if (!res.ok) return toast(data.error || "couldn't make that channel");
-    channels = data;
-    switchChannel(name.toLowerCase().trim().replace(/\s+/g, "-"));
-  };
-
-  window.addEventListener("hashchange", () => {
-    const c = location.hash.slice(1).toLowerCase();
-    if (c && c !== channel && channels.includes(c)) switchChannel(c);
-  });
-
-  // ---------------- websocket ----------------
-  function connect() {
-    if (ws) {
-      ws.onclose = null;
-      ws.close();
+    const res = await fetch(path, opts);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const err = new Error(data.error || `something went wrong (${res.status})`);
+      err.status = res.status;
+      throw err;
     }
-    messagesEl.replaceChildren();
-    typers.clear();
-    renderTyping();
-    setStatus("connecting…", false);
-
-    const proto = location.protocol === "https:" ? "wss" : "ws";
-    const sock = new WebSocket(`${proto}://${location.host}/api/ws/${encodeURIComponent(channel)}`);
-    ws = sock;
-
-    sock.onopen = () => {
-      retry = 0;
-      sock.send(JSON.stringify({ type: "join", ...profile }));
-    };
-    sock.onmessage = (e) => handle(JSON.parse(e.data));
-    sock.onclose = () => {
-      if (ws !== sock) return;
-      setStatus("reconnecting…", false);
-      const wait = Math.min(1000 * 2 ** retry++, 15000);
-      setTimeout(() => ws === sock && connect(), wait);
-    };
+    return data;
   }
-
-  function send(obj) {
-    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj));
-  }
-
-  function handle(msg) {
-    switch (msg.type) {
-      case "welcome":
-        me = msg.you;
-        if (msg.quickReactions) quickReactions = msg.quickReactions;
-        messagesEl.replaceChildren();
-        if (!msg.history.length) addSystem(`this is the very start of #${channel}. say hi 👋`);
-        msg.history.forEach((m) => addMessage(m, false));
-        renderUsers(msg.users);
-        setStatus("● live", true);
-        scrollDown(true);
-        break;
-      case "message":
-        typers.delete(msg.message.user.id);
-        renderTyping();
-        addMessage(msg.message, true);
-        break;
-      case "reactions":
-        updateReactions(msg.id, msg.reactions);
-        break;
-      case "users":
-        renderUsers(msg.users);
-        break;
-      case "system":
-        addSystem(msg.text);
-        break;
-      case "typing":
-        typers.set(msg.id, { name: msg.name, until: Date.now() + 3500 });
-        renderTyping();
-        break;
-      case "error":
-        toast(msg.text);
-        break;
-    }
-  }
-
-  function setStatus(text, ok) {
-    const s = $("status");
-    s.textContent = text;
-    s.classList.toggle("ok", ok);
-  }
-
-  // ---------------- rendering ----------------
-  function renderUsers(users) {
-    const ul = $("users");
-    ul.replaceChildren();
-    users.forEach((u) => {
-      const li = el("li");
-      const av = el("span", "avatar", u.avatar);
-      av.style.background = u.color + "33";
-      const name = el("span", "", u.name);
-      name.style.color = u.color;
-      li.append(av, name);
-      ul.append(li);
-    });
-    $("online-count").textContent = users.length;
-  }
-
-  function renderTyping() {
-    const now = Date.now();
-    for (const [id, t] of typers) if (t.until < now) typers.delete(id);
-    const names = [...typers.values()].map((t) => t.name);
-    $("typing").textContent =
-      names.length === 0 ? "" :
-      names.length === 1 ? `${names[0]} is typing…` :
-      names.length < 4 ? `${names.join(" & ")} are typing…` :
-      "a whole bunch of people are typing 😳";
-  }
-  setInterval(renderTyping, 1000);
-
-  const timeFmt = new Intl.DateTimeFormat([], { hour: "numeric", minute: "2-digit" });
-  const dayFmt = new Intl.DateTimeFormat([], { weekday: "short", month: "short", day: "numeric" });
-  function when(ts) {
-    const d = new Date(ts);
-    const today = new Date().toDateString() === d.toDateString();
-    return today ? timeFmt.format(d) : `${dayFmt.format(d)}, ${timeFmt.format(d)}`;
-  }
-
-  function addSystem(text) {
-    const atBottom = nearBottom();
-    messagesEl.append(el("div", "system", text));
-    scrollDown(atBottom);
-  }
-
-  function addMessage(m, live) {
-    const atBottom = nearBottom();
-    const prev = messagesEl.lastElementChild;
-    const cont =
-      prev && prev.dataset.user === m.user.id && m.ts - Number(prev.dataset.ts) < 5 * 60 * 1000 && m.kind === "text" && prev.dataset.kind === "text";
-
-    const row = el("div", "msg");
-    row.dataset.id = m.id;
-    row.dataset.user = m.user.id;
-    row.dataset.ts = m.ts;
-    row.dataset.kind = m.kind;
-    if (cont) row.classList.add("cont");
-    if (m.kind === "me") row.classList.add("me-action");
-    if (m.kind === "roll") row.classList.add("roll");
-
-    const av = el("span", "avatar", m.user.avatar);
-    av.style.background = m.user.color + "33";
-
-    const body = el("div", "msg-body");
-    const meta = el("div", "meta");
-    const name = el("span", "name", m.user.name);
-    name.style.color = m.user.color;
-    meta.append(name, el("span", "time", when(m.ts)));
-
-    const text = el("div", "text");
-    if (m.kind === "me" || m.kind === "roll") {
-      const who = el("b", "", m.user.name + " ");
-      who.style.color = m.user.color;
-      text.append(who);
-    }
-    formatInto(text, m.text);
-    if (isOnlyEmoji(m.text)) text.classList.add("big-emoji");
-    if (me && new RegExp(`@${escapeRe(me.name)}\\b`, "i").test(m.text)) row.classList.add("mention");
-
-    const reactions = el("div", "reactions");
-    body.append(meta, text, reactions);
-
-    const bar = el("div", "react-bar");
-    quickReactions.forEach((emoji) => {
-      const b = el("button", "", emoji);
-      b.title = "react " + emoji;
-      b.onclick = () => send({ type: "react", id: m.id, emoji });
-      bar.append(b);
-    });
-
-    row.append(av, body, bar);
-    messagesEl.append(row);
-    renderReactions(reactions, m.id, m.reactions);
-
-    if (live) {
-      if (m.text.includes("PARTY TIME")) confetti();
-      if (row.classList.contains("mention")) row.classList.add("wiggle");
-    }
-    scrollDown(atBottom || (live && me && m.user.id === me.id));
-  }
-
-  function renderReactions(container, id, reactions) {
-    container.replaceChildren();
-    Object.entries(reactions || {}).forEach(([emoji, who]) => {
-      const b = el("button", "reaction", `${emoji} ${who.length}`);
-      if (profile && who.includes(profile.name)) b.classList.add("mine");
-      b.title = who.join(", ");
-      b.onclick = () => send({ type: "react", id, emoji });
-      container.append(b);
-    });
-  }
-
-  function updateReactions(id, reactions) {
-    const row = messagesEl.querySelector(`.msg[data-id="${CSS.escape(id)}"]`);
-    if (row) renderReactions(row.querySelector(".reactions"), id, reactions);
-  }
-
-  // Safe formatting: builds DOM nodes, never innerHTML
-  const URL_RE = /https?:\/\/[^\s<>"]+/g;
-  const STYLE_RE = /(\*\*[^*\n]+\*\*|(?<![\w\\])_[^_\n]+_(?!\w)|`[^`\n]+`)/g;
-
-  function formatInto(container, text) {
-    let last = 0;
-    for (const match of text.matchAll(URL_RE)) {
-      styled(container, text.slice(last, match.index));
-      const url = match[0].replace(/[).,!?]+$/, "");
-      const a = el("a", "", url);
-      a.href = url;
-      a.target = "_blank";
-      a.rel = "noopener noreferrer nofollow";
-      container.append(a);
-      if (/^https:\/\/.+\.(gif|png|jpe?g|webp)(\?.*)?$/i.test(url)) {
-        const img = el("img", "embed");
-        img.src = url;
-        img.loading = "lazy";
-        img.alt = "";
-        img.referrerPolicy = "no-referrer";
-        img.onload = () => scrollDown(nearBottom(400));
-        container.append(img);
-      }
-      last = match.index + url.length;
-    }
-    styled(container, text.slice(last));
-  }
-
-  function styled(container, text) {
-    text.split(STYLE_RE).forEach((part) => {
-      if (!part) return;
-      if (/^\*\*.+\*\*$/.test(part)) container.append(el("b", "", part.slice(2, -2)));
-      else if (/^_.+_$/.test(part)) container.append(el("i", "", part.slice(1, -1)));
-      else if (/^`.+`$/.test(part)) container.append(el("code", "", part.slice(1, -1)));
-      else container.append(document.createTextNode(part));
-    });
-  }
-
-  function isOnlyEmoji(t) {
-    return t.length <= 16 && /^(\p{Extended_Pictographic}|\p{Emoji_Modifier}|‍|️|\s)+$/u.test(t);
-  }
-  const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
-  function nearBottom(px = 120) {
-    return messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < px;
-  }
-  function scrollDown(should) {
-    if (should) messagesEl.scrollTop = messagesEl.scrollHeight;
-  }
-
-  // ---------------- composer ----------------
-  const input = $("input");
-
-  $("composer").onsubmit = (e) => {
-    e.preventDefault();
-    let text = input.value.trim();
-    if (!text) return;
-    const cmd = text.split(/\s/)[0].toLowerCase();
-    if (SLASH[cmd]) text = (text.slice(cmd.length).trim() + " " + SLASH[cmd]).trim();
-    send({ type: "message", text });
-    input.value = "";
-    autosize();
-  };
-
-  input.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault();
-      $("composer").requestSubmit();
-    }
-  });
-
-  input.addEventListener("input", () => {
-    autosize();
-    if (Date.now() - lastTyping > 2500 && input.value.trim()) {
-      lastTyping = Date.now();
-      send({ type: "typing" });
-    }
-  });
-
-  function autosize() {
-    input.style.height = "auto";
-    input.style.height = input.scrollHeight + "px";
-  }
-
-  // emoji panel
-  const panel = $("emoji-panel");
-  EMOJIS.forEach((emoji) => {
-    const b = el("button", "", emoji);
-    b.type = "button";
-    b.onclick = () => {
-      const pos = input.selectionStart ?? input.value.length;
-      input.value = input.value.slice(0, pos) + emoji + input.value.slice(pos);
-      input.focus();
-      input.selectionStart = input.selectionEnd = pos + emoji.length;
-    };
-    panel.append(b);
-  });
-  $("emoji-btn").onclick = (e) => {
-    e.stopPropagation();
-    panel.classList.toggle("hidden");
-  };
-  document.addEventListener("click", (e) => {
-    if (!panel.contains(e.target)) panel.classList.add("hidden");
-  });
-
-  // misc
-  $("menu").onclick = () => $("sidebar").classList.toggle("open");
-  $("logout").onclick = () => {
-    if (ws) {
-      ws.onclose = null;
-      ws.close();
-      ws = null;
-    }
-    showLogin();
-  };
 
   let toastTimer;
   function toast(text) {
-    const t = $("toast");
+    const t = $("#toast");
     t.textContent = text;
     t.classList.remove("hidden");
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => t.classList.add("hidden"), 3000);
+    toastTimer = setTimeout(() => t.classList.add("hidden"), 3200);
   }
 
-  function confetti() {
-    const bits = ["🎉", "🎊", "✨", "🥳", "💖", "⭐"];
-    for (let i = 0; i < 40; i++) {
-      const c = el("div", "confetti", bits[i % bits.length]);
+  function confetti(bits = ["🎉", "🎊", "✨", "🥳", "💖", "⭐"]) {
+    for (let i = 0; i < 45; i++) {
+      const c = h("div", { class: "confetti", text: bits[i % bits.length] });
       c.style.left = Math.random() * 100 + "vw";
       c.style.animationDuration = 2 + Math.random() * 2 + "s";
       c.style.animationDelay = Math.random() * 0.6 + "s";
@@ -455,7 +97,1286 @@
     }
   }
 
-  // go!
-  if (profile) start();
-  else showLogin();
+  const timeFmt = new Intl.DateTimeFormat([], { hour: "numeric", minute: "2-digit" });
+  const dateFmt = new Intl.DateTimeFormat([], { day: "numeric", month: "long", year: "numeric" });
+  const shortDate = new Intl.DateTimeFormat([], { day: "numeric", month: "short", year: "numeric" });
+  function stamp(ts) {
+    const d = new Date(ts);
+    const now = new Date();
+    const yesterday = new Date(now - 86_400_000);
+    if (d.toDateString() === now.toDateString()) return `Today at ${timeFmt.format(d)}`;
+    if (d.toDateString() === yesterday.toDateString()) return `Yesterday at ${timeFmt.format(d)}`;
+    return `${shortDate.format(d)} ${timeFmt.format(d)}`;
+  }
+
+  // =====================================================================
+  // State
+  // =====================================================================
+  const S = {
+    me: null,
+    users: new Map(),
+    channels: [],
+    channel: decodeURIComponent(location.hash.slice(1)) || "general",
+    msgs: new Map(), // channel -> [messages]
+    hasMore: new Map(),
+    loadingOlder: false,
+    unread: new Set(),
+    mentions: new Map(),
+    typing: new Map(), // channel -> Map(userId -> until)
+    quick: ["😂", "🔥", "💀", "👍", "❤️"],
+    ws: null,
+    retry: 0,
+    lastTypingSent: 0,
+    editing: null,
+  };
+  const userOf = (id) =>
+    S.users.get(id) || { id, username: "deleted-user", displayName: "Deleted User", presence: "offline" };
+  const nameOf = (u) => u.displayName || u.username;
+  const myStatus = () => (S.me.status === "invisible" ? "offline" : S.me.status);
+
+  // =====================================================================
+  // Avatars & profile cards (shared by everything)
+  // =====================================================================
+  function avatarEl(u, size, presence) {
+    const wrap = h("div", { class: "av", style: { width: size + "px", height: size + "px" } });
+    if (u.avatar) wrap.append(h("img", { src: u.avatar, alt: "", loading: "lazy", draggable: false }));
+    else {
+      wrap.append(
+        h("div", {
+          class: "av-fallback",
+          text: (nameOf(u) || "?").trim().charAt(0).toUpperCase() || "?",
+          style: { background: hashColor(u.id, AVATAR_COLORS), fontSize: Math.round(size * 0.42) + "px" },
+        }),
+      );
+    }
+    if (presence) wrap.append(h("span", { class: `status-dot ${presence}`, title: STATUS_INFO[presence]?.label || "Offline" }));
+    return wrap;
+  }
+
+  function bannerStyle(u) {
+    const color = u.bannerColor || hashColor(u.id, BANNER_COLORS);
+    return u.banner
+      ? { backgroundColor: color, backgroundImage: `url("${u.banner}")` }
+      : { backgroundColor: color };
+  }
+
+  function profileCard(u, { preview = false } = {}) {
+    const isMe = S.me && u.id === S.me.id;
+    const presence = isMe && !preview ? myStatus() : preview ? myStatus() : u.presence;
+    const card = h("div", { class: "profile-card" + (u.turbo ? " turbo-card" : "") });
+    card.append(h("div", { class: "pc-banner" + (u.banner ? " has-image" : ""), style: bannerStyle(u) }));
+    const badges = h("div", { class: "pc-badges" });
+    if (u.turbo) badges.append(h("span", { class: "pc-badge", title: "TMC Turbo subscriber", text: "⚡" }));
+    card.append(h("div", { class: "pc-top" }, avatarEl(u, 88, presence), badges));
+
+    const body = h("div", { class: "pc-body" },
+      h("div", { class: "pc-name", text: nameOf(u) }),
+      h("div", { class: "pc-user" }, u.username, u.pronouns ? ` • ${u.pronouns}` : ""),
+      u.customStatus ? h("div", { class: "pc-custom", text: u.customStatus }) : null,
+      h("div", { class: "pc-sep" }),
+      u.bio ? h("div", { class: "pc-section" }, h("h4", { text: "About Me" }), h("p", {}, ...formatText(u.bio, { noEmbeds: true }))) : null,
+      h("div", { class: "pc-section" }, h("h4", { text: "Member Since" }), h("p", { text: dateFmt.format(new Date(u.createdAt || Date.now())) })),
+    );
+    if (isMe && !preview) {
+      body.append(h("button", { class: "btn", text: "✏️ Edit Profile", onclick: () => { closePopout(); openSettings("profile"); } }));
+    }
+    card.append(body);
+    return card;
+  }
+
+  let popoutFor = null;
+  function showProfile(userId, anchor) {
+    const pop = $("#popout");
+    if (popoutFor === userId && !pop.classList.contains("hidden")) return closePopout();
+    popoutFor = userId;
+    pop.replaceChildren(profileCard(userOf(userId)));
+    pop.classList.remove("hidden");
+    const r = anchor.getBoundingClientRect();
+    const w = pop.offsetWidth, ht = pop.offsetHeight;
+    let left = r.right + 12;
+    if (left + w > innerWidth - 10) left = r.left - w - 12;
+    if (left < 10) left = Math.max(10, (innerWidth - w) / 2);
+    const top = Math.max(10, Math.min(r.top, innerHeight - ht - 10));
+    Object.assign(pop.style, { left: left + "px", top: top + "px" });
+  }
+  function closePopout() {
+    popoutFor = null;
+    $("#popout").classList.add("hidden");
+  }
+  function refreshPopout() {
+    if (popoutFor && !$("#popout").classList.contains("hidden")) {
+      $("#popout").replaceChildren(profileCard(userOf(popoutFor)));
+    }
+  }
+
+  // =====================================================================
+  // Message formatting (DOM nodes only)
+  // =====================================================================
+  const URL_RE = /https?:\/\/[^\s<>"]+/g;
+  const STYLE_RE = /(\*\*[^*\n]+\*\*|(?<![\w\\])_[^_\n]+_(?!\w)|`[^`\n]+`|@[a-z0-9_.]{2,32})/g;
+
+  function formatText(text, { noEmbeds = false } = {}) {
+    const out = [];
+    let last = 0;
+    for (const m of text.matchAll(URL_RE)) {
+      out.push(...styled(text.slice(last, m.index)));
+      const url = m[0].replace(/[).,!?'"]+$/, "");
+      out.push(h("a", { href: url, target: "_blank", rel: "noopener noreferrer nofollow", text: url }));
+      if (!noEmbeds && /^https:\/\/\S+\.(gif|png|jpe?g|webp)(\?\S*)?$/i.test(url)) {
+        out.push(h("img", { class: "embed", src: url, alt: "", loading: "lazy", referrerpolicy: "no-referrer", onload: () => stickToBottom() }));
+      }
+      last = m.index + url.length;
+    }
+    out.push(...styled(text.slice(last)));
+    return out;
+  }
+
+  function styled(text) {
+    return text.split(STYLE_RE).filter(Boolean).map((part) => {
+      if (/^\*\*.+\*\*$/.test(part)) return h("b", { text: part.slice(2, -2) });
+      if (/^_.+_$/.test(part) && part.length > 2) return h("i", { text: part.slice(1, -1) });
+      if (/^`.+`$/.test(part)) return h("code", { text: part.slice(1, -1) });
+      if (part.startsWith("@")) {
+        const u = [...S.users.values()].find((x) => x.username === part.slice(1).toLowerCase());
+        if (u) return h("span", { class: "mention-chip", text: "@" + nameOf(u), onclick: (e) => showProfile(u.id, e.target) });
+      }
+      return document.createTextNode(part);
+    });
+  }
+
+  const isJumbo = (t) => t.length <= 24 && /^(\p{Extended_Pictographic}|\p{Emoji_Modifier}|‍|️|\s)+$/u.test(t);
+  const mentionsMe = (t) => S.me && new RegExp(`(^|[^\\w])@${S.me.username.replace(/\./g, "\\.")}(?![\\w.])`, "i").test(t);
+
+  // =====================================================================
+  // Auth screens
+  // =====================================================================
+  let ticket = null;
+  function showAuth(which = "login") {
+    $("#app").classList.add("hidden");
+    $("#settings").classList.add("hidden");
+    $("#auth").classList.remove("hidden");
+    for (const f of ["login", "register", "totp"]) $(`#${f}-form`).classList.toggle("hidden", f !== which);
+    $$(".form-error").forEach((e) => (e.textContent = ""));
+    const first = $(`#${which}-form input:not([type=hidden])`);
+    first && first.focus();
+  }
+  $$("[data-go]").forEach((a) => a.addEventListener("click", (e) => { e.preventDefault(); showAuth(a.dataset.go); }));
+
+  function wireForm(id, handler) {
+    const form = $(id);
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const btn = $("button[type=submit]", form);
+      const err = $(".form-error", form);
+      err.textContent = "";
+      btn.disabled = true;
+      try {
+        await handler(Object.fromEntries(new FormData(form)), form);
+      } catch (ex) {
+        err.textContent = ex.message;
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  }
+
+  wireForm("#login-form", async (data, form) => {
+    const r = await api("/api/login", { method: "POST", body: data });
+    if (r.twoFactor) {
+      ticket = r.ticket;
+      form.reset();
+      showAuth("totp");
+    } else {
+      form.reset();
+      enterApp(r.me);
+    }
+  });
+  wireForm("#register-form", async (data, form) => {
+    const r = await api("/api/register", { method: "POST", body: data });
+    form.reset();
+    enterApp(r.me);
+    setTimeout(() => toast("welcome to TMC Chatz! 🎉 click your name bottom-left to set your status"), 600);
+  });
+  wireForm("#totp-form", async (data, form) => {
+    const r = await api("/api/login/2fa", { method: "POST", body: { ticket, code: data.code } });
+    form.reset();
+    enterApp(r.me);
+  });
+
+  // =====================================================================
+  // Connection
+  // =====================================================================
+  function enterApp(me) {
+    S.me = me;
+    S.users.set(me.id, me);
+    $("#auth").classList.add("hidden");
+    $("#app").classList.remove("hidden");
+    renderUserPanel();
+    connect();
+  }
+
+  function connect() {
+    if (S.ws) {
+      S.ws.onclose = null;
+      S.ws.close();
+    }
+    setConn("connecting…");
+    const sock = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/ws`);
+    S.ws = sock;
+    sock.onopen = () => sock.send(JSON.stringify({ type: "hello" }));
+    sock.onmessage = (e) => handle(JSON.parse(e.data));
+    sock.onclose = async (e) => {
+      if (S.ws !== sock) return;
+      S.ws = null;
+      if (e.code === 4001) return showAuth("login");
+      setConn("reconnecting…");
+      // the socket might have failed because we're logged out
+      try {
+        await api("/api/me");
+      } catch (err) {
+        if (err.status === 401) return showAuth("login");
+      }
+      setTimeout(connect, Math.min(1000 * 2 ** S.retry++, 15_000));
+    };
+  }
+  const send = (obj) => S.ws && S.ws.readyState === 1 && S.ws.send(JSON.stringify(obj));
+  const setConn = (t) => ($("#conn").textContent = t);
+
+  function handle(m) {
+    switch (m.type) {
+      case "ready": {
+        S.retry = 0;
+        setConn("");
+        S.me = m.me;
+        S.users = new Map(m.users.map((u) => [u.id, u]));
+        S.channels = m.channels;
+        S.quick = m.quickReactions || S.quick;
+        S.msgs.clear();
+        S.hasMore.clear();
+        if (!S.channels.some((c) => c.name === S.channel)) S.channel = S.channels[0]?.name || "general";
+        renderChannels();
+        renderMembers();
+        renderUserPanel();
+        openChannel(S.channel, true);
+        break;
+      }
+      case "history": {
+        const cur = S.msgs.get(m.channel) || [];
+        S.msgs.set(m.channel, m.older ? [...m.messages, ...cur] : m.messages);
+        S.hasMore.set(m.channel, m.hasMore);
+        if (m.channel === S.channel) {
+          if (m.older) {
+            const box = $("#messages");
+            const fromBottom = box.scrollHeight - box.scrollTop;
+            renderMessages();
+            box.scrollTop = box.scrollHeight - fromBottom;
+            S.loadingOlder = false;
+          } else {
+            renderMessages();
+            scrollToBottom();
+          }
+        }
+        break;
+      }
+      case "message": {
+        const msg = m.message;
+        clearTyping(msg.channel, msg.userId);
+        if (S.msgs.has(msg.channel)) S.msgs.get(msg.channel).push(msg);
+        if (msg.channel === S.channel) {
+          const atBottom = isNearBottom() || msg.userId === S.me.id;
+          appendMessage(msg);
+          if (atBottom) scrollToBottom();
+        } else {
+          S.unread.add(msg.channel);
+          if (mentionsMe(msg.text) && msg.userId !== S.me.id) S.mentions.set(msg.channel, (S.mentions.get(msg.channel) || 0) + 1);
+          renderChannels();
+        }
+        if (msg.text.includes("PARTY TIME")) confetti();
+        if (document.hidden && msg.userId !== S.me.id) bumpTitle();
+        break;
+      }
+      case "message_update":
+      case "reactions": {
+        const list = S.msgs.get(m.message?.channel || m.channel);
+        const id = m.message?.id || m.id;
+        const i = list ? list.findIndex((x) => x.id === id) : -1;
+        if (i < 0) break;
+        list[i] = m.message || { ...list[i], reactions: m.reactions };
+        if ((m.message?.channel || m.channel) === S.channel) {
+          const atBottom = isNearBottom();
+          rerenderMessage(id);
+          if (atBottom) scrollToBottom();
+        }
+        break;
+      }
+      case "message_delete": {
+        const list = S.msgs.get(m.channel);
+        if (list) S.msgs.set(m.channel, list.filter((x) => x.id !== m.id));
+        if (m.channel === S.channel) renderMessages(true);
+        break;
+      }
+      case "user": {
+        const before = S.users.get(m.user.id);
+        S.users.set(m.user.id, m.user);
+        renderMembers();
+        refreshPopout();
+        const looksDifferent = !before || ["displayName", "avatar", "turbo", "username"].some((k) => before[k] !== m.user[k]);
+        if (looksDifferent && $$(`.msg[data-user="${CSS.escape(m.user.id)}"]`).length) renderMessages(true);
+        break;
+      }
+      case "me": {
+        S.me = m.me;
+        S.users.set(m.me.id, { ...S.users.get(m.me.id), ...m.me });
+        renderUserPanel();
+        refreshSettingsLive();
+        break;
+      }
+      case "typing": {
+        if (!S.typing.has(m.channel)) S.typing.set(m.channel, new Map());
+        S.typing.get(m.channel).set(m.userId, Date.now() + 6000);
+        renderTyping();
+        break;
+      }
+      case "channels": {
+        S.channels = m.channels;
+        renderChannels();
+        if (m.by === S.me.id && m.created) openChannel(m.created);
+        break;
+      }
+      case "error":
+        toast(m.text);
+        break;
+    }
+  }
+
+  // tab title "(3) TMC Chatz" while you're away
+  let away = 0;
+  function bumpTitle() {
+    away++;
+    document.title = `(${away}) #${S.channel} · TMC Chatz`;
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) {
+      away = 0;
+      document.title = `#${S.channel} · TMC Chatz`;
+    }
+  });
+
+  // =====================================================================
+  // Channels
+  // =====================================================================
+  function renderChannels() {
+    const ul = $("#channels");
+    ul.replaceChildren(
+      ...S.channels.map((c) => {
+        const mentions = S.mentions.get(c.name);
+        return h("li",
+          {
+            class: [c.name === S.channel && "active", S.unread.has(c.name) && c.name !== S.channel && "unread"].filter(Boolean).join(" "),
+            onclick: () => openChannel(c.name),
+            title: c.topic || c.name,
+          },
+          h("span", { class: "ch-hash", text: "#" }),
+          c.name,
+          mentions ? h("span", { class: "badge", text: mentions }) : null,
+        );
+      }),
+    );
+    const cur = S.channels.find((c) => c.name === S.channel);
+    $("#channel-name").textContent = S.channel;
+    $("#channel-topic").textContent = cur?.topic || "";
+    $("#input").placeholder = `Message #${S.channel}`;
+    if (!document.hidden) document.title = `#${S.channel} · TMC Chatz`;
+  }
+
+  function openChannel(name, force = false) {
+    $("#sidebar").classList.remove("open");
+    if (name === S.channel && !force && S.msgs.has(name)) return;
+    S.channel = name;
+    S.unread.delete(name);
+    S.mentions.delete(name);
+    S.editing = null;
+    history.replaceState(null, "", "#" + encodeURIComponent(name));
+    renderChannels();
+    renderTyping();
+    if (S.msgs.has(name)) {
+      renderMessages();
+      scrollToBottom();
+    } else {
+      $("#messages").replaceChildren(h("div", { class: "load-more", text: "loading…" }));
+      send({ type: "history", channel: name });
+    }
+    if (innerWidth > 760) $("#input").focus();
+  }
+
+  function createChannelDialog() {
+    const name = h("input", { class: "input", maxlength: 24, placeholder: "new-channel" });
+    const topic = h("input", { class: "input", maxlength: 120, placeholder: "what's it about? (optional)" });
+    const close = modal("Create Channel",
+      [
+        h("div", { class: "field" }, h("span", { class: "field-label", text: "Channel Name" }), name),
+        h("div", { class: "field" }, h("span", { class: "field-label", text: "Topic" }), topic),
+      ],
+      [
+        { text: "Cancel" },
+        { text: "Create Channel", cls: "brand", run: () => { send({ type: "create_channel", name: name.value, topic: topic.value }); } },
+      ],
+    );
+    name.focus();
+    name.addEventListener("keydown", (e) => e.key === "Enter" && (send({ type: "create_channel", name: name.value, topic: topic.value }), close()));
+  }
+
+  // =====================================================================
+  // Messages
+  // =====================================================================
+  const box = () => $("#messages");
+  const isNearBottom = (px = 150) => box().scrollHeight - box().scrollTop - box().clientHeight < px;
+  const scrollToBottom = () => (box().scrollTop = box().scrollHeight);
+  function stickToBottom() {
+    if (isNearBottom(500)) scrollToBottom();
+  }
+
+  function renderMessages(keepScroll = false) {
+    const el = box();
+    const top = el.scrollTop;
+    const atBottom = isNearBottom();
+    const list = S.msgs.get(S.channel) || [];
+    const nodes = [];
+    if (S.hasMore.get(S.channel)) nodes.push(h("div", { class: "load-more", id: "load-more", text: "scroll up for older messages" }));
+    else {
+      nodes.push(h("div", { class: "chan-welcome" },
+        h("div", { class: "big-hash", text: "#" }),
+        h("h1", { text: `Welcome to #${S.channel}!` }),
+        h("p", { text: `This is the start of the #${S.channel} channel.` })));
+    }
+    let prev = null;
+    for (const m of list) {
+      if (!prev || new Date(prev.ts).toDateString() !== new Date(m.ts).toDateString()) {
+        nodes.push(h("div", { class: "day-divider" }, h("span", { text: dateFmt.format(new Date(m.ts)) })));
+        prev = null;
+      }
+      nodes.push(messageEl(m, isGrouped(prev, m)));
+      prev = m;
+    }
+    el.replaceChildren(...nodes);
+    if (keepScroll) el.scrollTop = atBottom ? el.scrollHeight : top;
+  }
+
+  const isGrouped = (prev, m) =>
+    prev && prev.userId === m.userId && m.kind === "text" && prev.kind === "text" && m.ts - prev.ts < GROUP_WINDOW;
+
+  function appendMessage(m) {
+    const list = S.msgs.get(S.channel) || [];
+    const prev = list[list.length - 2];
+    const el = box();
+    if (!prev || new Date(prev.ts).toDateString() !== new Date(m.ts).toDateString()) {
+      el.append(h("div", { class: "day-divider" }, h("span", { text: dateFmt.format(new Date(m.ts)) })));
+      el.append(messageEl(m, false));
+    } else {
+      el.append(messageEl(m, isGrouped(prev, m)));
+    }
+  }
+
+  function rerenderMessage(id) {
+    const old = $(`.msg[data-id="${CSS.escape(id)}"]`);
+    if (!old) return;
+    const list = S.msgs.get(S.channel);
+    const i = list.findIndex((x) => x.id === id);
+    old.replaceWith(messageEl(list[i], isGrouped(list[i - 1], list[i]) && !old.previousElementSibling?.classList.contains("day-divider")));
+  }
+
+  function messageEl(m, grouped) {
+    const u = userOf(m.userId);
+    const mine = m.userId === S.me.id;
+    const row = h("div", {
+      class: ["msg", grouped && "grouped", m.kind === "action" && "action", !mine && mentionsMe(m.text) && "mentioned"].filter(Boolean).join(" "),
+      dataset: { id: m.id, user: m.userId },
+    });
+
+    if (grouped) row.append(h("div", { class: "gutter", text: timeFmt.format(new Date(m.ts)), title: stamp(m.ts) }));
+    else {
+      const av = avatarEl(u, 40);
+      av.addEventListener("click", () => showProfile(u.id, av));
+      row.append(av);
+    }
+
+    const content = h("div", { class: "msg-content" });
+    if (!grouped) {
+      content.append(h("div", { class: "msg-head" },
+        h("span", { class: "msg-author", text: nameOf(u), onclick: (e) => showProfile(u.id, e.target) }),
+        u.turbo ? h("span", { class: "turbo-mini", title: "TMC Turbo", text: "⚡" }) : null,
+        h("span", { class: "msg-time", text: stamp(m.ts) })));
+    }
+
+    if (S.editing === m.id) {
+      content.append(editBox(m));
+    } else {
+      const text = h("div", { class: "msg-text" + (m.kind === "text" && isJumbo(m.text) ? " jumbo" : "") });
+      if (m.kind === "action") text.append(h("b", { text: nameOf(u) + " " }));
+      text.append(...formatText(m.text));
+      if (m.edited) text.append(h("span", { class: "edited", title: stamp(m.edited), text: "(edited)" }));
+      content.append(text);
+    }
+
+    const reactions = h("div", { class: "reactions" });
+    for (const [emoji, who] of Object.entries(m.reactions || {})) {
+      reactions.append(h("button", {
+        class: "reaction" + (who.includes(S.me.id) ? " mine" : ""),
+        title: who.map((id) => nameOf(userOf(id))).join(", ") + ` reacted with ${emoji}`,
+        onclick: () => send({ type: "react", id: m.id, emoji }),
+      }, h("span", { text: emoji }), h("span", { text: who.length })));
+    }
+    if (reactions.childElementCount) content.append(reactions);
+    row.append(content);
+
+    const actions = h("div", { class: "msg-actions" });
+    for (const emoji of S.quick.slice(0, 4)) {
+      actions.append(h("button", { title: `React ${emoji}`, text: emoji, onclick: () => send({ type: "react", id: m.id, emoji }) }));
+    }
+    actions.append(h("button", {
+      title: "Add Reaction", text: "😀",
+      onclick: (e) => {
+        actions.classList.add("pinned");
+        openEmojiPicker(e.currentTarget, (emoji) => send({ type: "react", id: m.id, emoji }), () => actions.classList.remove("pinned"));
+      },
+    }));
+    if (mine && m.kind === "text") actions.append(h("button", { title: "Edit", text: "✏️", onclick: () => startEdit(m.id) }));
+    if (mine) actions.append(h("button", { title: "Delete", text: "🗑️", onclick: (e) => confirmDelete(m, e.shiftKey) }));
+    row.append(actions);
+    return row;
+  }
+
+  function startEdit(id) {
+    S.editing = id;
+    rerenderMessage(id);
+    const ta = $(`.msg[data-id="${CSS.escape(id)}"] .edit-box`);
+    if (ta) {
+      ta.focus();
+      ta.selectionStart = ta.value.length;
+    }
+  }
+
+  function editBox(m) {
+    const finish = (save) => {
+      if (save && ta.value.trim() && ta.value.trim() !== m.text) send({ type: "edit", id: m.id, text: ta.value });
+      S.editing = null;
+      rerenderMessage(m.id);
+    };
+    const ta = h("textarea", { class: "edit-box", rows: Math.min(8, m.text.split("\n").length + 1), maxlength: S.me.turbo ? 4000 : 2000 });
+    ta.value = m.text;
+    ta.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); finish(true); }
+      if (e.key === "Escape") { e.preventDefault(); finish(false); }
+    });
+    return h("div", {}, ta, h("div", { class: "edit-hint" },
+      "escape to ", h("a", { text: "cancel", onclick: () => finish(false) }), " • enter to ", h("a", { text: "save", onclick: () => finish(true) })));
+  }
+
+  function confirmDelete(m, skip) {
+    if (skip) return send({ type: "delete", id: m.id });
+    modal("Delete Message", [
+      h("p", { text: "Are you sure you want to delete this message?" }),
+      h("p", { class: "hint", text: "Tip: hold Shift while clicking 🗑️ to skip this." }),
+    ], [{ text: "Cancel" }, { text: "Delete", cls: "danger", run: () => send({ type: "delete", id: m.id }) }]);
+  }
+
+  // load older messages when scrolling to the top
+  $("#messages").addEventListener("scroll", () => {
+    if (box().scrollTop < 120 && S.hasMore.get(S.channel) && !S.loadingOlder) {
+      const first = (S.msgs.get(S.channel) || [])[0];
+      if (!first) return;
+      S.loadingOlder = true;
+      send({ type: "history", channel: S.channel, before: first.ts });
+    }
+  });
+
+  // =====================================================================
+  // Typing indicator
+  // =====================================================================
+  function clearTyping(channel, userId) {
+    S.typing.get(channel)?.delete(userId);
+    renderTyping();
+  }
+  function renderTyping() {
+    const map = S.typing.get(S.channel) || new Map();
+    const now = Date.now();
+    for (const [id, until] of map) if (until < now) map.delete(id);
+    const names = [...map.keys()].map((id) => nameOf(userOf(id)));
+    const el = $("#typing");
+    if (!names.length) return el.replaceChildren();
+    const dots = h("span", { class: "dots" }, h("i"), h("i"), h("i"));
+    if (names.length > 3) return el.replaceChildren(dots, "Several people are typing…");
+    const parts = [];
+    names.forEach((n, i) => {
+      if (i) parts.push(i === names.length - 1 ? " and " : ", ");
+      parts.push(h("b", { text: n }));
+    });
+    el.replaceChildren(dots, ...parts, names.length > 1 ? " are typing…" : " is typing…");
+  }
+  setInterval(renderTyping, 1500);
+
+  // =====================================================================
+  // Composer
+  // =====================================================================
+  const input = $("#input");
+  function autosize() {
+    input.style.height = "auto";
+    input.style.height = input.scrollHeight + "px";
+    const max = S.me?.turbo ? 4000 : 2000;
+    const left = max - input.value.length;
+    const cc = $("#char-count");
+    cc.textContent = left < 200 ? left : "";
+    cc.classList.toggle("over", left < 0);
+  }
+
+  function submit() {
+    let text = input.value.trim();
+    if (!text) return;
+    const max = S.me.turbo ? 4000 : 2000;
+    if (text.length > max) {
+      return toast(S.me.turbo ? "that's over 4000 characters 😅" : "over 2000 characters, TMC Turbo lets you send up to 4000 ⚡");
+    }
+    const cmd = text.split(/\s/)[0].toLowerCase();
+    if (SLASH[cmd]) text = (text.slice(cmd.length).trim() + " " + SLASH[cmd]).trim();
+    send({ type: "send", channel: S.channel, text });
+    input.value = "";
+    autosize();
+  }
+
+  $("#composer").addEventListener("submit", (e) => { e.preventDefault(); submit(); });
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      submit();
+    } else if (e.key === "ArrowUp" && !input.value) {
+      const mine = (S.msgs.get(S.channel) || []).filter((m) => m.userId === S.me.id && m.kind === "text").pop();
+      if (mine) { e.preventDefault(); startEdit(mine.id); }
+    }
+  });
+  input.addEventListener("input", () => {
+    autosize();
+    if (input.value.trim() && Date.now() - S.lastTypingSent > 4000) {
+      S.lastTypingSent = Date.now();
+      send({ type: "typing", channel: S.channel });
+    }
+  });
+
+  // emoji picker (used by composer and reactions)
+  let pickerDone = null;
+  function openEmojiPicker(anchor, onPick, onClose) {
+    const p = $("#emoji-picker");
+    pickerDone?.();
+    pickerDone = onClose || null;
+    p.replaceChildren(...EMOJIS.map((em) => h("button", { type: "button", text: em, onclick: () => { onPick(em); closeEmojiPicker(); } })));
+    p.classList.remove("hidden");
+    const r = anchor.getBoundingClientRect();
+    const left = Math.min(Math.max(10, r.right - p.offsetWidth), innerWidth - p.offsetWidth - 10);
+    const top = r.top - p.offsetHeight - 8 > 10 ? r.top - p.offsetHeight - 8 : r.bottom + 8;
+    Object.assign(p.style, { left: left + "px", top: top + "px" });
+  }
+  function closeEmojiPicker() {
+    $("#emoji-picker").classList.add("hidden");
+    pickerDone?.();
+    pickerDone = null;
+  }
+  $("#emoji-btn").addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (!$("#emoji-picker").classList.contains("hidden")) return closeEmojiPicker();
+    openEmojiPicker(e.currentTarget, (em) => {
+      const pos = input.selectionStart ?? input.value.length;
+      input.value = input.value.slice(0, pos) + em + input.value.slice(pos);
+      input.focus();
+      input.selectionStart = input.selectionEnd = pos + em.length;
+      autosize();
+    });
+  });
+
+  // =====================================================================
+  // Members list & user panel
+  // =====================================================================
+  function renderMembers() {
+    const all = [...S.users.values()].map((u) => (u.id === S.me.id ? { ...u, presence: myStatus() } : u));
+    all.sort((a, b) => nameOf(a).localeCompare(nameOf(b)));
+    const online = all.filter((u) => u.presence !== "offline");
+    const offline = all.filter((u) => u.presence === "offline");
+    const row = (u) => {
+      const el = h("div", { class: "member" + (u.presence === "offline" ? " offline" : "") },
+        avatarEl(u, 32, u.presence),
+        h("div", { class: "member-names" },
+          h("div", { class: "member-name" }, h("span", { text: nameOf(u) }), u.turbo ? h("span", { class: "turbo-mini", title: "TMC Turbo", text: "⚡" }) : null),
+          u.customStatus ? h("div", { class: "member-status", text: u.customStatus }) : null));
+      el.addEventListener("click", () => showProfile(u.id, el));
+      return el;
+    };
+    fill($("#members"), 
+      h("div", { class: "group-title", text: `Online — ${online.length}` }), ...online.map(row),
+      offline.length ? h("div", { class: "group-title", text: `Offline — ${offline.length}` }) : null, ...offline.map(row),
+    );
+  }
+
+  function renderUserPanel() {
+    const me = S.me;
+    S.users.set(me.id, { ...S.users.get(me.id), ...me });
+    $("#me-button").replaceChildren(
+      avatarEl(me, 32, myStatus()),
+      h("div", { class: "up-names" },
+        h("div", { class: "up-name", text: nameOf(me) }),
+        h("div", { class: "up-sub", text: me.customStatus || STATUS_INFO[me.status]?.label || me.username })));
+    $(".user-panel").style.setProperty("--ring", "#232428");
+    renderMembers();
+  }
+
+  function openStatusMenu() {
+    const menu = $("#status-menu");
+    if (!menu.classList.contains("hidden")) return menu.classList.add("hidden");
+    const item = (status) =>
+      h("button", { class: "menu-item", onclick: () => { menu.classList.add("hidden"); patchMe({ status }); } },
+        h("span", { class: `status-dot ${status === "invisible" ? "offline" : status}` }),
+        h("div", {}, STATUS_INFO[status].label, STATUS_INFO[status].sub ? h("small", { text: STATUS_INFO[status].sub }) : null));
+    fill(menu, 
+      h("button", { class: "menu-item", onclick: () => { menu.classList.add("hidden"); showProfile(S.me.id, $("#me-button")); } }, "👤", h("div", { text: "View Profile" })),
+      h("div", { class: "menu-sep" }),
+      ...["online", "idle", "dnd", "invisible"].map(item),
+      h("div", { class: "menu-sep" }),
+      h("button", { class: "menu-item", onclick: () => { menu.classList.add("hidden"); customStatusDialog(); } }, "💬",
+        h("div", { text: S.me.customStatus ? "Edit Custom Status" : "Set a Custom Status" })),
+      S.me.customStatus
+        ? h("button", { class: "menu-item", onclick: () => { menu.classList.add("hidden"); patchMe({ customStatus: "" }); } }, "🧹", h("div", { text: "Clear Custom Status" }))
+        : null,
+    );
+    menu.classList.remove("hidden");
+    const r = $("#me-button").getBoundingClientRect();
+    Object.assign(menu.style, { left: r.left + "px", top: r.top - menu.offsetHeight - 8 + "px" });
+  }
+
+  function customStatusDialog() {
+    const inp = h("input", { class: "input", maxlength: 128, placeholder: "what's happening? 🍕", value: S.me.customStatus || "" });
+    const close = modal("Set a custom status", [h("div", { class: "field" }, h("span", { class: "field-label", text: "What's cookin'?" }), inp)], [
+      { text: "Cancel" },
+      { text: "Save", cls: "brand", run: () => patchMe({ customStatus: inp.value }) },
+    ]);
+    inp.focus();
+    inp.addEventListener("keydown", (e) => e.key === "Enter" && (patchMe({ customStatus: inp.value }), close()));
+  }
+
+  async function patchMe(changes) {
+    try {
+      S.me = await api("/api/me", { method: "PATCH", body: changes });
+      renderUserPanel();
+      return true;
+    } catch (e) {
+      toast(e.message);
+      return false;
+    }
+  }
+
+  // =====================================================================
+  // Modal helper
+  // =====================================================================
+  function modal(title, bodyNodes, buttons = [{ text: "Close", cls: "brand" }]) {
+    const back = $("#modal-backdrop");
+    const close = () => {
+      back.classList.add("hidden");
+      document.removeEventListener("keydown", onKey, true);
+    };
+    const onKey = (e) => {
+      if (e.key === "Escape") { e.stopPropagation(); close(); }
+    };
+    const foot = h("div", { class: "modal-foot" },
+      ...buttons.map((b) => h("button", {
+        class: "btn " + (b.cls || "link"), text: b.text,
+        onclick: async (e) => {
+          if (b.run) {
+            const btn = e.currentTarget;
+            btn.disabled = true;
+            const keep = await b.run();
+            btn.disabled = false;
+            if (keep === false) return;
+          }
+          close();
+        },
+      })));
+    $("#modal").replaceChildren(h("div", { class: "modal-head" }, h("h3", { text: title })), h("div", { class: "modal-body" }, ...bodyNodes), foot);
+    back.classList.remove("hidden");
+    back.onclick = (e) => e.target === back && close();
+    document.addEventListener("keydown", onKey, true);
+    return close;
+  }
+
+  // =====================================================================
+  // Settings
+  // =====================================================================
+  let settingsTab = "account";
+  let draft = null; // unsaved profile edits
+
+  function openSettings(tab = "account") {
+    closePopout();
+    $("#settings").classList.remove("hidden");
+    showTab(tab);
+  }
+  function closeSettings() {
+    if (draft && isDirty()) {
+      flashSaveBar();
+      return;
+    }
+    draft = null;
+    $(".save-bar")?.remove();
+    $("#settings").classList.add("hidden");
+  }
+  function showTab(tab) {
+    if (tab === "logout") return logoutDialog();
+    if (draft && isDirty() && tab !== settingsTab) return flashSaveBar();
+    settingsTab = tab;
+    draft = null;
+    $(".save-bar")?.remove();
+    $$(".settings-nav button").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
+    const body = $("#settings-body");
+    fill(body, ...{ account: accountTab, profile: profileTab, turbo: turboTab }[tab]());
+    if (tab === "profile") updatePreview();
+    $(".settings-content").scrollTop = 0;
+  }
+  $$(".settings-nav button").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
+  $("#settings-close").addEventListener("click", closeSettings);
+
+  /** called when the server pushes a new "me" — refresh what's safe to refresh */
+  function refreshSettingsLive() {
+    if ($("#settings").classList.contains("hidden")) return;
+    if (settingsTab === "profile") {
+      updatePreview();
+      renderProfileImages();
+      renderBannerColor();
+    } else showTab(settingsTab);
+  }
+
+  function logoutDialog() {
+    modal("Log Out", [h("p", { text: "Are you sure you want to log out?" })], [
+      { text: "Cancel" },
+      {
+        text: "Log Out", cls: "danger",
+        run: async () => {
+          await api("/api/logout", { method: "POST", body: {} }).catch(() => {});
+          if (S.ws) { S.ws.onclose = null; S.ws.close(); S.ws = null; }
+          draft = null;
+          $(".save-bar")?.remove();
+          showAuth("login");
+        },
+      },
+    ]);
+  }
+
+  // ----- My Account -----
+  function accountTab() {
+    const me = S.me;
+    return [
+      h("h2", { text: "My Account" }),
+      h("div", { class: "account-card" },
+        h("div", { class: "pc-banner", style: bannerStyle(me) }),
+        h("div", { class: "account-head" },
+          avatarEl(me, 80, myStatus()),
+          h("div", { class: "name" }, nameOf(me), me.turbo ? h("span", { title: "TMC Turbo", text: "⚡" }) : null),
+          h("button", { class: "btn brand", text: "Edit User Profile", onclick: () => showTab("profile") })),
+        h("div", { class: "account-rows" },
+          accountRow("Display Name", nameOf(me)),
+          accountRow("Username", me.username),
+          accountRow("Member Since", dateFmt.format(new Date(me.createdAt))))),
+
+      h("h3", { text: "Password and Authentication" }),
+      h("div", { class: "section-box" },
+        h("div", {}, h("div", { class: "section-label", text: "Password" }), h("p", { text: "Changing it logs you out everywhere else." })),
+        h("button", { class: "btn brand", text: "Change Password", onclick: changePasswordDialog })),
+      h("div", { class: "pc-sep" }),
+      me.twoFactor
+        ? h("div", { class: "section-box" },
+            h("div", {},
+              h("div", { class: "section-label" }, "Authenticator App ", h("span", { class: "ok-pill", text: "✓ ENABLED" })),
+              h("p", { text: `Your account asks for a code from your authenticator app when you log in. Recovery codes left: ${me.recoveryCodesLeft}.` })),
+            h("button", { class: "btn outline-danger", text: "Remove 2FA", onclick: disable2faDialog }))
+        : h("div", { class: "section-box" },
+            h("div", {},
+              h("div", { class: "section-label", text: "Two-Factor Authentication (optional)" }),
+              h("p", { text: "Protect your account with an extra code from an authenticator app like Google Authenticator, Authy, 1Password or Microsoft Authenticator." })),
+            h("button", { class: "btn brand", text: "Enable Authenticator App", onclick: setup2fa })),
+    ];
+  }
+  const accountRow = (label, val) =>
+    h("div", { class: "account-row" }, h("div", {}, h("div", { class: "section-label", text: label }), h("div", { class: "val", text: val })));
+
+  function changePasswordDialog() {
+    const cur = h("input", { class: "input", type: "password", autocomplete: "current-password" });
+    const next = h("input", { class: "input", type: "password", autocomplete: "new-password", minlength: 8 });
+    const again = h("input", { class: "input", type: "password", autocomplete: "new-password" });
+    const err = h("p", { class: "form-error" });
+    modal("Update your password", [
+      h("div", { class: "field" }, h("span", { class: "field-label", text: "Current Password" }), cur),
+      h("div", { class: "field" }, h("span", { class: "field-label", text: "New Password" }), next),
+      h("div", { class: "field" }, h("span", { class: "field-label", text: "Confirm New Password" }), again),
+      err,
+    ], [
+      { text: "Cancel" },
+      {
+        text: "Done", cls: "brand",
+        run: async () => {
+          if (next.value !== again.value) { err.textContent = "the new passwords don't match"; return false; }
+          try {
+            await api("/api/me/password", { method: "POST", body: { current: cur.value, next: next.value } });
+            toast("password changed 🔒");
+          } catch (e) { err.textContent = e.message; return false; }
+        },
+      },
+    ]);
+    cur.focus();
+  }
+
+  async function setup2fa() {
+    let r;
+    try { r = await api("/api/me/2fa/setup", { method: "POST", body: {} }); } catch (e) { return toast(e.message); }
+    const qr = qrcode(0, "M");
+    qr.addData(r.uri);
+    qr.make();
+    const code = h("input", { class: "input", inputmode: "numeric", autocomplete: "one-time-code", placeholder: "123456", maxlength: 7 });
+    const err = h("p", { class: "form-error" });
+    modal("Enable Authenticator App", [
+      h("div", { class: "qr-box" },
+        h("img", { src: qr.createDataURL(4, 2), alt: "QR code for your authenticator app" }),
+        h("div", {},
+          h("p", { class: "hint", text: "1. Open your authenticator app and scan this QR code." }),
+          h("p", { class: "hint", style: { marginTop: "8px" }, text: "Can't scan it? Type this key in instead:" }),
+          h("div", { class: "secret", text: r.secret.match(/.{1,4}/g).join(" ") }))),
+      h("div", { class: "field" }, h("span", { class: "field-label", text: "2. Enter the 6-digit code it shows" }), code),
+      err,
+    ], [
+      { text: "Cancel" },
+      {
+        text: "Activate", cls: "brand",
+        run: async () => {
+          try {
+            const res = await api("/api/me/2fa/enable", { method: "POST", body: { code: code.value } });
+            S.me = res.me;
+            setTimeout(() => showRecoveryCodes(res.recoveryCodes), 50);
+            if (settingsTab === "account") showTab("account");
+          } catch (e) { err.textContent = e.message; return false; }
+        },
+      },
+    ]);
+    code.focus();
+  }
+
+  function showRecoveryCodes(codes) {
+    const text = `TMC Chatz recovery codes for ${S.me.username}\nEach code works once.\n\n${codes.join("\n")}\n`;
+    modal("Save your recovery codes! 🔑", [
+      h("p", { text: "2FA is on ✅. If you ever lose your phone, these codes are the only way back into your account. Each one works once. Save them somewhere safe." }),
+      h("div", { class: "codes" }, ...codes.map((c) => h("span", { text: c }))),
+      h("div", { class: "btn-row" },
+        h("button", { class: "btn", text: "📋 Copy", onclick: () => navigator.clipboard.writeText(text).then(() => toast("copied!")) }),
+        h("button", {
+          class: "btn", text: "⬇️ Download",
+          onclick: () => {
+            const a = h("a", { href: URL.createObjectURL(new Blob([text], { type: "text/plain" })), download: "tmc-chatz-recovery-codes.txt" });
+            a.click();
+            setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+          },
+        })),
+    ], [{ text: "I saved them", cls: "brand" }]);
+  }
+
+  function disable2faDialog() {
+    const code = h("input", { class: "input", autocomplete: "one-time-code", placeholder: "123456 or a recovery code" });
+    const err = h("p", { class: "form-error" });
+    modal("Remove 2FA", [
+      h("p", { text: "Enter a code from your authenticator app (or a recovery code) to turn two-factor authentication off." }),
+      h("div", { class: "field" }, code), err,
+    ], [
+      { text: "Cancel" },
+      {
+        text: "Remove 2FA", cls: "danger",
+        run: async () => {
+          try {
+            S.me = await api("/api/me/2fa/disable", { method: "POST", body: { code: code.value } });
+            toast("2FA removed");
+            showTab("account");
+          } catch (e) { err.textContent = e.message; return false; }
+        },
+      },
+    ]);
+    code.focus();
+  }
+
+  // ----- Profiles -----
+  const PROFILE_FIELDS = ["displayName", "pronouns", "bio", "customStatus", "bannerColor"];
+  const currentProfile = () => ({
+    displayName: S.me.displayName || "",
+    pronouns: S.me.pronouns || "",
+    bio: S.me.bio || "",
+    customStatus: S.me.customStatus || "",
+    bannerColor: S.me.turbo ? S.me.savedBannerColor || null : null,
+  });
+  const isDirty = () => draft && PROFILE_FIELDS.some((k) => (draft[k] ?? "") !== (currentProfile()[k] ?? ""));
+
+  function profileTab() {
+    draft = currentProfile();
+    const text = (key, label, max, opts = {}) => {
+      const inp = h(opts.area ? "textarea" : "input", { maxlength: max, placeholder: opts.placeholder || "" });
+      inp.value = draft[key];
+      const counter = opts.area ? h("div", { class: "counter", text: `${max - inp.value.length}` }) : null;
+      inp.addEventListener("input", () => {
+        draft[key] = inp.value;
+        if (counter) counter.textContent = max - inp.value.length;
+        onDraftChange();
+      });
+      inp.dataset.key = key;
+      return h("div", { class: "field" }, h("span", { class: "field-label", text: label }), inp, counter, opts.hint ? h("p", { class: "hint", text: opts.hint }) : null);
+    };
+
+    return [
+      h("h2", { text: "Profiles" }),
+      h("div", { class: "profile-editor" },
+        h("div", {},
+          text("displayName", "Display Name", 32, { placeholder: S.me.username }),
+          text("pronouns", "Pronouns", 40, { placeholder: "Add your pronouns" }),
+          h("div", { class: "field" }, h("span", { class: "field-label", text: "Avatar" }), h("div", { id: "avatar-controls", class: "btn-row" })),
+          h("div", { class: "field" }, h("span", { class: "field-label", text: "Profile Banner" }), h("div", { id: "banner-controls", class: "btn-row" }),
+            h("p", { class: "hint", text: "JPG, PNG or WebP. Animated GIFs need TMC Turbo ⚡" })),
+          h("div", { class: "field", id: "banner-color-field" }),
+          text("bio", "About Me", 190, { area: true, placeholder: "tell everyone how cool you are", hint: "You can use **bold**, _italics_ and links." }),
+          text("customStatus", "Custom Status", 128, { placeholder: "what's happening? 🍕" })),
+        h("div", { class: "preview" }, h("div", { class: "field-label", style: { marginBottom: "8px" }, text: "Preview" }), h("div", { id: "profile-preview" }))),
+    ];
+  }
+
+  function onDraftChange() {
+    updatePreview();
+    const dirty = isDirty();
+    const bar = $(".save-bar");
+    if (dirty && !bar) {
+      document.body.append(h("div", { class: "save-bar" },
+        h("span", { text: "Careful — you have unsaved changes!" }),
+        h("button", { class: "btn link", text: "Reset", onclick: () => showTab("profile") }),
+        h("button", { class: "btn", style: { background: "var(--green)", color: "#fff" }, text: "Save Changes", onclick: saveProfile })));
+    } else if (!dirty && bar) bar.remove();
+  }
+
+  function flashSaveBar() {
+    const bar = $(".save-bar");
+    if (!bar) return;
+    bar.animate([{ transform: "translate(-50%, 0)" }, { transform: "translate(-52%, 0)" }, { transform: "translate(-48%, 0)" }, { transform: "translate(-50%, 0)" }], { duration: 300 });
+    bar.style.background = "#da373c";
+    setTimeout(() => (bar.style.background = ""), 800);
+  }
+
+  async function saveProfile() {
+    const changes = {};
+    const cur = currentProfile();
+    for (const k of PROFILE_FIELDS) if ((draft[k] ?? "") !== (cur[k] ?? "")) changes[k] = draft[k];
+    if (await patchMe(changes)) {
+      $(".save-bar")?.remove();
+      draft = currentProfile();
+      toast("profile saved ✨");
+      showTab("profile");
+    }
+  }
+
+  function updatePreview() {
+    const box = $("#profile-preview");
+    if (!box || !draft) return;
+    const u = {
+      ...S.me,
+      displayName: draft.displayName.trim() || S.me.username,
+      pronouns: draft.pronouns.trim(),
+      bio: draft.bio.trim(),
+      customStatus: draft.customStatus.trim(),
+      bannerColor: S.me.turbo ? draft.bannerColor : null,
+    };
+    box.replaceChildren(profileCard(u, { preview: true }));
+    renderProfileImages();
+    renderBannerColor();
+  }
+
+  function renderProfileImages() {
+    const ac = $("#avatar-controls"), bc = $("#banner-controls");
+    if (!ac) return;
+    fill(ac, 
+      h("button", { class: "btn brand", text: "Change Avatar", onclick: () => pickImage("avatar") }),
+      S.me.avatar ? h("button", { class: "btn link", text: "Remove Avatar", onclick: () => removeImage("avatar") }) : null);
+    fill(bc, 
+      h("button", { class: "btn brand", text: "Change Banner", onclick: () => pickImage("banner") }),
+      S.me.banner ? h("button", { class: "btn link", text: "Remove Banner", onclick: () => removeImage("banner") }) : null);
+  }
+
+  function renderBannerColor() {
+    const f = $("#banner-color-field");
+    if (!f) return;
+    const label = h("span", { class: "field-label", text: "Banner Color" });
+    if (!S.me.turbo) {
+      f.replaceChildren(label, h("div", { class: "locked-box" },
+        h("p", {}, "🔒 Pick any banner colour you like with ", h("b", { text: "TMC Turbo" }), "."),
+        h("button", { class: "btn turbo", text: "⚡ Get Turbo", onclick: () => showTab("turbo") })));
+      return;
+    }
+    const picker = h("input", { type: "color", value: draft?.bannerColor || hashColor(S.me.id, BANNER_COLORS) });
+    picker.addEventListener("input", () => {
+      draft.bannerColor = picker.value;
+      onDraftChange();
+    });
+    f.replaceChildren(label, h("div", { class: "color-row" }, picker,
+      h("span", { class: "hint", text: draft?.bannerColor ? draft.bannerColor.toUpperCase() : "Default" }),
+      draft?.bannerColor ? h("button", { class: "btn link", text: "Reset to default", onclick: () => { draft.bannerColor = null; onDraftChange(); } }) : null,
+      h("span", { class: "turbo-mini", title: "TMC Turbo perk", text: "⚡" })));
+  }
+
+  function pickImage(kind) {
+    $("#file-pick")?.remove();
+    const inp = h("input", { type: "file", id: "file-pick", class: "hidden", accept: "image/png,image/jpeg,image/webp,image/gif" });
+    document.body.append(inp);
+    inp.addEventListener("change", async () => {
+      const file = inp.files[0];
+      inp.remove();
+      if (!file) return;
+      try {
+        const keepGif = file.type === "image/gif" && S.me.turbo;
+        if (file.type === "image/gif" && !S.me.turbo) toast("GIFs stay still without TMC Turbo, using the first frame");
+        const blob = keepGif ? file : await resizeImage(file, kind === "avatar" ? [256, 256] : [960, 384]);
+        if (blob.size > 1_500_000) throw new Error("that image is too big (max 1.5 MB)");
+        S.me = await api(`/api/me/${kind}`, { method: "POST", raw: blob });
+        renderUserPanel();
+        updatePreview();
+        toast(kind === "avatar" ? "looking good 😎" : "banner updated 🖼️");
+      } catch (e) {
+        toast(e.message);
+      }
+    });
+    inp.click();
+  }
+
+  async function removeImage(kind) {
+    try {
+      S.me = await api(`/api/me/${kind}`, { method: "DELETE" });
+      renderUserPanel();
+      updatePreview();
+    } catch (e) {
+      toast(e.message);
+    }
+  }
+
+  /** center-crop + resize in the browser so uploads stay small */
+  async function resizeImage(file, [w, hgt]) {
+    let bmp;
+    try {
+      bmp = await createImageBitmap(file);
+    } catch {
+      throw new Error("couldn't read that image");
+    }
+    const c = h("canvas", { width: w, height: hgt });
+    const scale = Math.max(w / bmp.width, hgt / bmp.height);
+    const sw = w / scale, sh = hgt / scale;
+    c.getContext("2d").drawImage(bmp, (bmp.width - sw) / 2, (bmp.height - sh) / 2, sw, sh, 0, 0, w, hgt);
+    const blob = await new Promise((r) => c.toBlob(r, "image/webp", 0.88));
+    if (blob && blob.type === "image/webp") return blob;
+    return new Promise((r) => c.toBlob(r, "image/jpeg", 0.88));
+  }
+
+  // ----- Turbo -----
+  function turboTab() {
+    const me = S.me;
+    const perks = [
+      ["🎨", "Custom banner colour", "Pick any colour for your profile banner instead of the default."],
+      ["🎞️", "Animated avatar & banner", "Upload GIFs for your profile picture and banner."],
+      ["⚡", "Turbo badge", "A shiny ⚡ next to your name and a glowing profile card."],
+      ["📝", "Longer messages", "Send up to 4,000 characters per message (instead of 2,000)."],
+    ];
+    return [
+      h("div", { class: "turbo-hero" },
+        h("h1", { text: "⚡ TMC Turbo" }),
+        h("p", { text: me.turbo ? "You're running on Turbo. Thanks for supporting the chat! 💖" : "Turbocharge your profile with custom colours, animated pics and more." }),
+        me.turbo
+          ? h("div", { class: "turbo-active" },
+              h("b", { text: `Active since ${dateFmt.format(new Date(me.turboSince))}` }),
+              h("button", { class: "btn", text: "Customise Profile", onclick: () => showTab("profile") }))
+          : h("div", {},
+              h("button", { class: "btn", text: "Activate Turbo", onclick: activateTurbo }),
+              h("div", { class: "turbo-price" }, "Monthly subscription — ", h("b", { text: "FREE for now" }), ". One click, no card needed."))),
+      h("div", { class: "perks" }, ...perks.map(([ico, title, desc]) => h("div", { class: "perk" }, h("div", { class: "ico", text: ico }), h("h4", { text: title }), h("p", { text: desc })))),
+      me.turbo
+        ? h("div", { style: { marginTop: "32px" } },
+            h("button", { class: "btn outline-danger", text: "Cancel Turbo", onclick: cancelTurboDialog }))
+        : null,
+    ];
+  }
+
+  async function activateTurbo() {
+    try {
+      S.me = await api("/api/turbo", { method: "POST", body: { active: true } });
+      renderUserPanel();
+      confetti(["⚡", "✨", "💖", "🎉", "🚀"]);
+      toast("TMC Turbo activated! ⚡ enjoy the perks");
+      showTab("turbo");
+    } catch (e) {
+      toast(e.message);
+    }
+  }
+
+  function cancelTurboDialog() {
+    modal("Cancel TMC Turbo?", [
+      h("p", { text: "You'll lose your custom banner colour, the ⚡ badge and longer messages. Your saved colour is remembered if you come back." }),
+    ], [
+      { text: "Keep Turbo", cls: "brand" },
+      {
+        text: "Cancel Turbo", cls: "danger",
+        run: async () => {
+          try {
+            S.me = await api("/api/turbo", { method: "POST", body: { active: false } });
+            renderUserPanel();
+            showTab("turbo");
+          } catch (e) { toast(e.message); }
+        },
+      },
+    ]);
+  }
+
+  // =====================================================================
+  // Global UI wiring
+  // =====================================================================
+  $("#settings-btn").addEventListener("click", () => openSettings("account"));
+  $("#rail-turbo").addEventListener("click", () => openSettings("turbo"));
+  $("#rail-add").addEventListener("click", createChannelDialog);
+  $("#add-channel").addEventListener("click", createChannelDialog);
+  $("#me-button").addEventListener("click", (e) => { e.stopPropagation(); openStatusMenu(); });
+  $("#menu-btn").addEventListener("click", () => $("#sidebar").classList.toggle("open"));
+  $("#members-btn").addEventListener("click", () => {
+    const m = $("#members");
+    if (innerWidth <= 1000) m.classList.toggle("show");
+    else m.classList.toggle("hidden");
+  });
+
+  document.addEventListener("click", (e) => {
+    if (!e.target.closest("#popout, .av, .msg-author, .member, .mention-chip, #status-menu, .modal-backdrop")) closePopout();
+    if (!e.target.closest("#status-menu, #me-button")) $("#status-menu").classList.add("hidden");
+    if (!e.target.closest("#emoji-picker, #emoji-btn, .msg-actions")) closeEmojiPicker();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    if (!$("#modal-backdrop").classList.contains("hidden")) return;
+    if (!$("#emoji-picker").classList.contains("hidden")) return closeEmojiPicker();
+    if (!$("#popout").classList.contains("hidden")) return closePopout();
+    if (!$("#settings").classList.contains("hidden")) return closeSettings();
+  });
+  window.addEventListener("hashchange", () => {
+    const c = decodeURIComponent(location.hash.slice(1));
+    if (c && c !== S.channel && S.channels.some((x) => x.name === c)) openChannel(c);
+  });
+
+  // =====================================================================
+  // Boot
+  // =====================================================================
+  (async () => {
+    try {
+      const cfg = await api("/api/config");
+      $("#register-form .invite").classList.toggle("hidden", !cfg.inviteRequired);
+      $("#register-form [name=invite]").required = !!cfg.inviteRequired;
+    } catch { /* ignore */ }
+    try {
+      enterApp(await api("/api/me"));
+    } catch {
+      showAuth("login");
+    }
+  })();
 })();

@@ -7,17 +7,21 @@ compatibility_date = "2025-04-01"
 directory = "./public"
 binding = "ASSETS"
 
-# One Durable Object per channel holds the live sockets + message history
+# One Durable Object (with its own SQLite database) runs the whole chat:
+# accounts, sessions, channels, messages, pictures and live connections.
 [[durable_objects.bindings]]
-name = "ROOMS"
-class_name = "ChatRoom"
-
-# A single Durable Object that remembers which channels exist
-[[durable_objects.bindings]]
-name = "CHANNELS"
-class_name = "ChannelList"
+name = "HUB"
+class_name = "Hub"
 
 # SQLite-backed Durable Objects work on the Workers free plan
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["ChatRoom", "ChannelList"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["Hub"]
+deleted_classes = ["ChatRoom", "ChannelList"]
+
+# Optional: require an invite code to sign up. Set it as a secret:
+#   npx wrangler secret put INVITE_CODE

@@ -1,19 +1,38 @@
 # TMC-Chatz 💬
 
-A group chat for hanging out: like Teams, without the meetings. It runs entirely on
-**Cloudflare Workers**, with **Durable Objects** handling the realtime chat. No
-servers to manage, and it fits in the free plan.
+A group chat for hanging out. It looks and feels like the chat apps you already know
+(dark theme, channels on the left, members on the right), without the corporate stuff.
+It runs entirely on **Cloudflare Workers** with a **Durable Object + SQLite** backend.
+No servers to manage, and it fits in the free plan.
 
-## What it does
+## Features
 
-- Pick a nickname, an emoji face and a colour. No accounts, no passwords.
-- Channels (`#general`, `#memes`, `#random`, `#gaming`, `#music`), and anyone can add new ones.
-- Realtime messages over WebSockets, with history (the last 500 messages per channel are kept).
-- Emoji reactions, "X is typing…", and a list of who's online.
-- Fun commands: `/roll [sides]`, `/flip`, `/shrug`, `/tableflip`, `/unflip`, `/lenny`, `/me does a thing`, `/party` 🎉
-- `**bold**`, `_italic_`, `` `code` ``, clickable links, and image or GIF links show up inline.
-- `@name` mentions get highlighted, and emoji-only messages show up big.
-- Works on mobile too.
+**Accounts**
+- Sign up with a username and password (stored hashed with PBKDF2, never in plain text).
+- Optional **2FA** with any authenticator app (Google Authenticator, Authy, 1Password, Microsoft Authenticator…)
+  using a QR code, plus 8 one-time **recovery codes** in case you lose your phone.
+- Change your password (this logs you out everywhere else).
+- Optional invite code so only your friends can sign up (see below).
+
+**Profiles**
+- Display name, pronouns, an "About Me" bio and a custom status.
+- Presence: Online, Idle, Do Not Disturb or Invisible.
+- Upload a profile picture and a profile banner.
+- Click anyone's name or avatar to see their profile card.
+
+**⚡ TMC Turbo** (paid subscription, but **free for now**: one click to activate)
+- Custom banner colour
+- Animated GIF avatar and banner
+- ⚡ badge and a glowing profile card
+- Longer messages (4,000 characters instead of 2,000)
+
+**Chat**
+- Channels (anyone can create more), unread markers and @mention badges.
+- Realtime messages, edit (✏️ or press ↑) and delete, emoji reactions, typing indicator.
+- `**bold**`, `_italic_`, `` `code` ``, links, inline images/GIFs, `@username` mentions.
+- Fun commands: `/roll [sides]`, `/flip`, `/me`, `/shrug`, `/tableflip`, `/unflip`, `/lenny`, `/party` 🎉
+- Infinite scroll back through history.
+- Works on phones too.
 
 ## Run it locally
 
@@ -22,46 +41,51 @@ npm install
 npm run dev
 ```
 
-Then open http://localhost:8787 in two browser windows and talk to yourself.
+Open http://localhost:8787, register two accounts in two different browsers (or one normal and one
+incognito window), and chat with yourself.
 
 ## Put it on Cloudflare
 
 1. Make a free Cloudflare account at https://dash.cloudflare.com/sign-up
-2. Log in from the terminal:
-   ```bash
-   npx wrangler login
-   ```
-3. Deploy:
-   ```bash
-   npm run deploy
-   ```
+2. Log in from the terminal: `npx wrangler login`
+3. Deploy: `npm run deploy`
 
-Wrangler prints your URL (something like `https://tmc-chatz.<your-subdomain>.workers.dev`).
-Send that to your friends and you're done.
+Wrangler prints your URL (like `https://tmc-chatz.<your-subdomain>.workers.dev`). Send it to your friends.
 
-### Or deploy straight from GitHub
+**Or deploy from GitHub:** in the Cloudflare dashboard go to **Workers & Pages → Create → Import a repository**,
+pick this repo and keep the default settings. Every push to `main` then redeploys automatically.
 
-In the Cloudflare dashboard go to **Workers & Pages → Create → Import a repository**,
-pick this repo, and leave the build settings as they are (the deploy command is `npx wrangler deploy`).
-After that, every push to the main branch redeploys it automatically.
+**Custom domain:** open the `tmc-chatz` worker in the dashboard → **Settings → Domains & Routes → Add → Custom domain**.
 
-### Custom domain (optional)
+### Only let your friends sign up
 
-In the dashboard open the `tmc-chatz` worker, then **Settings → Domains & Routes → Add → Custom domain**.
+Set an invite code and the sign-up form will ask for it:
+
+```bash
+npx wrangler secret put INVITE_CODE
+```
+
+To run it locally with an invite code, put `INVITE_CODE=whatever` in a `.dev.vars` file.
 
 ## How it's built
 
 ```
-public/          the frontend (plain HTML/CSS/JS, no build step)
-src/index.js     the Worker, plus two Durable Objects:
-                   ChatRoom     one per channel: sockets, messages, reactions
-                   ChannelList  remembers which channels exist
-wrangler.toml    Cloudflare config
+public/            the frontend: plain HTML/CSS/JS, no build step
+  vendor/qrcode.js   QR code generator (MIT, Kazuhiko Arase) for the 2FA setup
+src/index.js       the Worker plus one Durable Object, "Hub", which holds everything in SQLite:
+                   users, sessions, channels, messages and uploaded pictures, plus all live
+                   WebSocket connections
+wrangler.toml      Cloudflare config
 ```
 
-## Heads up
+Security notes:
+- Sessions use an `HttpOnly`, `Secure`, `SameSite=Lax` cookie, and requests from other websites are rejected.
+- Logins are rate-limited. 2FA codes can't be reused, and recovery codes are stored hashed.
+- Uploaded pictures are checked by their actual bytes (only JPG, PNG, WebP or GIF) and are resized in the browser before upload.
+- Messages are rendered as plain text nodes, never as HTML.
 
-There are no logins, so anyone with the link can join and pick any name. That's fine
-for friends, but don't share the link publicly. If you want to lock it down, the
-easiest option is to put **Cloudflare Access** in front of it (Zero Trust → Access → Applications),
-which is free for up to 50 users.
+### Turbo payments
+
+Turbo is free right now: activating it just flips a flag (`POST /api/turbo`). To charge for it later, put a
+payment provider (for example Stripe Checkout) in front of that endpoint, and only set `turbo_since` from the
+provider's webhook once a payment succeeds.

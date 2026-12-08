@@ -3,74 +3,127 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#1e1f22" />
   <title>TMC Chatz</title>
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>💬</text></svg>" />
+  <link rel="icon" href="/favicon.svg" />
   <link rel="stylesheet" href="/style.css" />
 </head>
 <body>
-  <!-- Sign-in screen -->
-  <div id="login" class="login">
-    <form id="login-form" class="login-card">
-      <div class="logo-big">💬</div>
-      <h1>TMC Chatz</h1>
-      <p class="tagline">no meetings. no "per my last email". just vibes.</p>
+  <!-- ======================= Log in / Register ======================= -->
+  <div id="auth" class="auth hidden">
+    <div class="auth-card">
+      <form id="login-form" class="auth-form">
+        <h1>Welcome back! 👋</h1>
+        <p class="sub">good to see you again. the chat missed you (probably)</p>
+        <label>Username <input name="username" autocomplete="username" required /></label>
+        <label>Password <input name="password" type="password" autocomplete="current-password" required /></label>
+        <p class="form-error"></p>
+        <button class="btn brand big" type="submit">Log In</button>
+        <p class="switch">Need an account? <a href="#" data-go="register">Register</a></p>
+      </form>
 
-      <label for="nick">what do we call you?</label>
-      <input id="nick" maxlength="24" placeholder="e.g. sir chats-a-lot" autocomplete="off" required />
+      <form id="register-form" class="auth-form hidden">
+        <h1>Create an account</h1>
+        <p class="sub">takes 10 seconds. no email, no nonsense.</p>
+        <label>Display Name <input name="displayName" maxlength="32" placeholder="what people see" /></label>
+        <label>Username <span class="req">*</span> <input name="username" maxlength="32" autocomplete="username" placeholder="a–z, 0–9, _ and ." required /></label>
+        <label>Password <span class="req">*</span> <input name="password" type="password" minlength="8" autocomplete="new-password" placeholder="at least 8 characters" required /></label>
+        <label class="invite hidden">Invite Code <span class="req">*</span> <input name="invite" autocomplete="off" /></label>
+        <p class="form-error"></p>
+        <button class="btn brand big" type="submit">Continue</button>
+        <p class="switch"><a href="#" data-go="login">Already have an account?</a></p>
+      </form>
 
-      <label>pick your face</label>
-      <div id="avatar-picker" class="picker"></div>
-
-      <label>pick your colour</label>
-      <div id="color-picker" class="picker"></div>
-
-      <button type="submit" class="big-btn">let me in 🚀</button>
-    </form>
+      <form id="totp-form" class="auth-form hidden">
+        <div class="auth-icon">🔐</div>
+        <h1>Two-factor authentication</h1>
+        <p class="sub">open your authenticator app and enter the 6-digit code. lost your phone? use one of your recovery codes.</p>
+        <label>Code <input name="code" inputmode="numeric" autocomplete="one-time-code" placeholder="123 456" required /></label>
+        <p class="form-error"></p>
+        <button class="btn brand big" type="submit">Log In</button>
+        <p class="switch"><a href="#" data-go="login">Go back to login</a></p>
+      </form>
+    </div>
   </div>
 
-  <!-- Main app -->
+  <!-- ======================= Main app ======================= -->
   <div id="app" class="app hidden">
+    <nav class="rail">
+      <div class="rail-item active" title="TMC Chatz"><div class="rail-pill"></div><div class="rail-icon home">TMC</div></div>
+      <div class="rail-sep"></div>
+      <div class="rail-item" title="Create a channel"><div class="rail-icon add" id="rail-add">＋</div></div>
+      <div class="rail-item" title="TMC Turbo"><div class="rail-icon turbo" id="rail-turbo">⚡</div></div>
+    </nav>
+
     <aside class="sidebar" id="sidebar">
-      <div class="brand">💬 TMC Chatz</div>
-
-      <div class="section-title">
-        <span>channels</span>
-        <button id="add-channel" class="icon-btn" title="new channel">＋</button>
+      <header class="server-header">TMC Chatz <span class="chev">⌄</span></header>
+      <div class="channels-scroll">
+        <div class="category">
+          <span>⌄ Text Channels</span>
+          <button class="icon-btn small" id="add-channel" title="Create Channel">＋</button>
+        </div>
+        <ul id="channels" class="channel-list"></ul>
       </div>
-      <ul id="channels" class="channel-list"></ul>
-
-      <div class="section-title"><span>hanging out here</span><span id="online-count" class="pill">0</span></div>
-      <ul id="users" class="user-list"></ul>
-
-      <div class="me" id="me">
-        <span class="avatar" id="me-avatar"></span>
-        <span id="me-name"></span>
-        <button id="logout" class="icon-btn" title="change name">✏️</button>
-      </div>
+      <section class="user-panel">
+        <button class="user-panel-me" id="me-button" title="Set status"></button>
+        <button class="icon-btn" id="settings-btn" title="User Settings">⚙️</button>
+      </section>
     </aside>
 
     <main class="chat">
       <header class="chat-header">
-        <button id="menu" class="icon-btn menu-btn" title="channels">☰</button>
-        <h2 id="channel-title"># general</h2>
-        <span id="status" class="status">connecting…</span>
+        <button class="icon-btn mobile-only" id="menu-btn" title="Channels">☰</button>
+        <span class="hash">#</span>
+        <h2 id="channel-name">general</h2>
+        <span class="divider"></span>
+        <span id="channel-topic" class="topic"></span>
+        <span id="conn" class="conn"></span>
+        <button class="icon-btn" id="members-btn" title="Member List">👥</button>
       </header>
 
-      <div id="messages" class="messages"></div>
-
-      <div id="typing" class="typing"></div>
-
-      <form id="composer" class="composer">
-        <button type="button" id="emoji-btn" class="icon-btn" title="emoji">😀</button>
-        <div id="emoji-panel" class="emoji-panel hidden"></div>
-        <textarea id="input" rows="1" maxlength="2000" placeholder="say something unhinged…"></textarea>
-        <button type="submit" class="send-btn" title="send">➤</button>
-      </form>
-      <div class="hint">try <code>/roll</code> <code>/flip</code> <code>/shrug</code> <code>/tableflip</code> <code>/me</code> · <b>**bold**</b> <i>_italic_</i> · paste a gif link</div>
+      <div class="chat-body">
+        <section class="chat-main">
+          <div id="messages" class="messages"></div>
+          <div class="composer-wrap">
+            <form id="composer" class="composer">
+              <textarea id="input" rows="1" placeholder="Message #general"></textarea>
+              <span id="char-count" class="char-count"></span>
+              <button type="button" class="icon-btn" id="emoji-btn" title="Emoji">😀</button>
+            </form>
+            <div id="typing" class="typing"></div>
+          </div>
+        </section>
+        <aside id="members" class="members"></aside>
+      </div>
     </main>
   </div>
 
+  <!-- ======================= Overlays ======================= -->
+  <div id="settings" class="settings hidden">
+    <nav class="settings-nav">
+      <div class="settings-nav-inner">
+        <div class="nav-title">User Settings</div>
+        <button data-tab="account">My Account</button>
+        <button data-tab="profile">Profiles</button>
+        <div class="nav-sep"></div>
+        <button data-tab="turbo" class="turbo-tab">⚡ TMC Turbo</button>
+        <div class="nav-sep"></div>
+        <button data-tab="logout" class="danger">Log Out</button>
+      </div>
+    </nav>
+    <section class="settings-content">
+      <div id="settings-body" class="settings-body"></div>
+      <button class="settings-close" id="settings-close" title="Close">✕<span>ESC</span></button>
+    </section>
+  </div>
+
+  <div id="popout" class="popout hidden"></div>
+  <div id="status-menu" class="menu hidden"></div>
+  <div id="emoji-picker" class="emoji-picker hidden"></div>
+  <div id="modal-backdrop" class="modal-backdrop hidden"><div id="modal" class="modal"></div></div>
   <div id="toast" class="toast hidden"></div>
+
+  <script src="/vendor/qrcode.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

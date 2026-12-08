@@ -1,296 +1,815 @@
 import { DurableObject } from "cloudflare:workers";
 
-const CHANNEL_RE = /^[a-z0-9][a-z0-9-]{0,23}$/;
-const DEFAULT_CHANNELS = ["general", "memes", "random", "gaming", "music"];
-const MAX_CHANNELS = 50;
-const HISTORY_SENT = 100; // messages sent to someone when they join
-const HISTORY_KEPT = 500; // messages kept per channel
-const MAX_TEXT = 2000;
-const MSG_ID_RE = /^\d{15}-[a-z0-9]{6}$/;
-const QUICK_REACTIONS = ["😂", "🔥", "💀", "👍", "❤️", "🫡", "😭", "👀"];
-
-const JOIN_LINES = [
-  "slid into the chat 😎",
-  "has entered the building 🏢",
-  "just showed up, act natural 👀",
-  "joined. everyone look busy 🫣",
-  "spawned in ✨",
-  "is here. the vibes have improved 📈",
-  "fell through the ceiling 🪂",
-];
-const LEAVE_LINES = [
-  "dipped 💨",
-  "rage quit 😤 (probably)",
-  "went to touch grass 🌱",
-  "has left the building 🚪",
-  "vanished mysteriously 🫥",
-];
-
-const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
-const json = (data, status = 200) =>
-  new Response(JSON.stringify(data), {
-    status,
-    headers: { "content-type": "application/json" },
-  });
-
-function cleanName(s) {
-  return String(s ?? "")
-    .replace(/[\u0000-\u001f\u007f]/g, "")
-    .trim()
-    .slice(0, 24);
-}
+/*
+ * TMC Chatz backend.
+ *
+ * Everything lives in ONE Durable Object ("Hub") backed by SQLite: accounts,
+ * sessions, channels, messages, uploaded pictures and every live WebSocket.
+ * That keeps presence, profile changes and chat perfectly in sync, and is
+ * plenty for a friend group (a single Durable Object handles ~1000 req/s).
+ */
 
 // ---------------------------------------------------------------------------
-// Worker entry: routes API calls, everything else is static files
+// Settings
+// ---------------------------------------------------------------------------
+const DEFAULT_CHANNELS = [
+  ["general", "chat about literally anything"],
+  ["memes", "quality content only (this is a lie)"],
+  ["random", "🎲 chaos zone"],
+  ["gaming", "gg no re"],
+  ["music", "drop your bangers"],
+];
+const QUICK_REACTIONS = ["😂", "🔥", "💀", "👍", "❤️", "🫡", "😭", "👀"];
+const MAX_CHANNELS = 50;
+const MAX_TEXT = 2000;
+const MAX_TEXT_TURBO = 4000;
+const HISTORY_PAGE = 50;
+const KEEP_PER_CHANNEL = 10000;
+const MAX_UPLOAD = 1_500_000; // bytes
+const SESSION_DAYS = 30;
+const STATUSES = ["online", "idle", "dnd", "invisible"];
+const PBKDF2_ITERATIONS = 100_000; // Workers' maximum
+
+const SCHEMA = [
+  `CREATE TABLE IF NOT EXISTS users (
+     id TEXT PRIMARY KEY,
+     username TEXT NOT NULL UNIQUE,
+     pass TEXT NOT NULL,
+     display_name TEXT NOT NULL,
+     pronouns TEXT NOT NULL DEFAULT '',
+     bio TEXT NOT NULL DEFAULT '',
+     status TEXT NOT NULL DEFAULT 'online',
+     custom_status TEXT NOT NULL DEFAULT '',
+     avatar TEXT,
+     banner TEXT,
+     banner_color TEXT,
+     turbo_since INTEGER,
+     totp_secret TEXT,
+     totp_pending TEXT,
+     totp_last INTEGER NOT NULL DEFAULT 0,
+     recovery TEXT,
+     created_at INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS sessions (
+     token TEXT PRIMARY KEY,
+     user_id TEXT NOT NULL,
+     expires INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS tickets (
+     id TEXT PRIMARY KEY,
+     user_id TEXT NOT NULL,
+     expires INTEGER NOT NULL,
+     tries INTEGER NOT NULL DEFAULT 0)`,
+  `CREATE TABLE IF NOT EXISTS channels (
+     name TEXT PRIMARY KEY,
+     topic TEXT NOT NULL DEFAULT '',
+     position INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS messages (
+     id TEXT PRIMARY KEY,
+     channel TEXT NOT NULL,
+     user_id TEXT NOT NULL,
+     kind TEXT NOT NULL,
+     text TEXT NOT NULL,
+     ts INTEGER NOT NULL,
+     edited INTEGER,
+     reactions TEXT NOT NULL DEFAULT '{}')`,
+  `CREATE INDEX IF NOT EXISTS messages_by_channel ON messages(channel, ts)`,
+  `CREATE TABLE IF NOT EXISTS media (
+     id TEXT PRIMARY KEY,
+     user_id TEXT NOT NULL,
+     mime TEXT NOT NULL,
+     data BLOB NOT NULL,
+     created INTEGER NOT NULL)`,
+];
+
+// ---------------------------------------------------------------------------
+// Worker entry: /api/* goes to the Hub, everything else is static files
 // ---------------------------------------------------------------------------
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-    const channels = env.CHANNELS.get(env.CHANNELS.idFromName("all"));
-
-    if (url.pathname === "/api/channels") {
-      if (request.method === "GET") return json(await channels.list());
-      if (request.method === "POST") {
-        let body;
-        try {
-          body = await request.json();
-        } catch {
-          return json({ error: "bad json" }, 400);
-        }
-        const name = String(body?.name ?? "")
-          .toLowerCase()
-          .trim()
-          .replace(/\s+/g, "-");
-        if (!CHANNEL_RE.test(name)) {
-          return json({ error: "channel names: a-z, 0-9 and dashes, max 24 chars" }, 400);
-        }
-        const result = await channels.add(name);
-        if (result.error) return json(result, 400);
-        return json(result.channels);
-      }
-      return json({ error: "method not allowed" }, 405);
+    if (url.pathname.startsWith("/api/")) {
+      return env.HUB.get(env.HUB.idFromName("main")).fetch(request);
     }
-
-    const m = url.pathname.match(/^\/api\/ws\/([^/]+)$/);
-    if (m) {
-      if (request.headers.get("Upgrade") !== "websocket") {
-        return new Response("expected a websocket", { status: 426 });
-      }
-      const channel = decodeURIComponent(m[1]).toLowerCase();
-      if (!CHANNEL_RE.test(channel) || !(await channels.has(channel))) {
-        return new Response("no such channel", { status: 404 });
-      }
-      const room = env.ROOMS.get(env.ROOMS.idFromName(channel));
-      return room.fetch(request);
-    }
-
-    if (url.pathname.startsWith("/api/")) return json({ error: "not found" }, 404);
     return env.ASSETS.fetch(request);
   },
 };
 
 // ---------------------------------------------------------------------------
-// ChannelList: the one place that knows which channels exist
+// Small helpers
 // ---------------------------------------------------------------------------
-export class ChannelList extends DurableObject {
-  async list() {
-    let list = await this.ctx.storage.get("channels");
-    if (!list) {
-      list = [...DEFAULT_CHANNELS];
-      await this.ctx.storage.put("channels", list);
-    }
-    return list;
+class HttpError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
   }
+}
+const fail = (status, message) => {
+  throw new HttpError(status, message);
+};
 
-  async has(name) {
-    return (await this.list()).includes(name);
-  }
+function json(data, status = 200, headers = {}) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { "content-type": "application/json", "cache-control": "no-store", ...headers },
+  });
+}
 
-  async add(name) {
-    const list = await this.list();
-    if (list.includes(name)) return { channels: list };
-    if (list.length >= MAX_CHANNELS) return { error: "too many channels already 😅" };
-    list.push(name);
-    await this.ctx.storage.put("channels", list);
-    return { channels: list };
+const enc = new TextEncoder();
+const b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)));
+const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+const b64url = (buf) => b64(buf).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const randomBytes = (n) => crypto.getRandomValues(new Uint8Array(n));
+const randomId = () => b64url(randomBytes(12));
+
+async function sha256hex(s) {
+  const d = await crypto.subtle.digest("SHA-256", enc.encode(s));
+  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function clean(s, max) {
+  return String(s ?? "")
+    .replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "")
+    .trim()
+    .slice(0, max);
+}
+const oneLine = (s, max) => clean(s, max).replace(/\s+/g, " ");
+
+async function readJson(req) {
+  if (!(req.headers.get("content-type") || "").includes("application/json")) fail(415, "send JSON please");
+  const text = await req.text();
+  if (text.length > 20_000) fail(413, "too much data");
+  try {
+    return JSON.parse(text) || {};
+  } catch {
+    fail(400, "bad JSON");
   }
 }
 
+// --- passwords (PBKDF2-SHA256) ---
+async function pbkdf2(password, salt, iterations) {
+  const key = await crypto.subtle.importKey("raw", enc.encode(password), "PBKDF2", false, ["deriveBits"]);
+  return crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt, iterations }, key, 256);
+}
+async function hashPassword(password) {
+  const salt = randomBytes(16);
+  const hash = await pbkdf2(password, salt, PBKDF2_ITERATIONS);
+  return `pbkdf2$${PBKDF2_ITERATIONS}$${b64(salt)}$${b64(hash)}`;
+}
+async function checkPassword(password, stored) {
+  const [, iter, salt, hash] = stored.split("$");
+  const got = new Uint8Array(await pbkdf2(password, unb64(salt), Number(iter)));
+  const want = unb64(hash);
+  return got.length === want.length && crypto.subtle.timingSafeEqual(got, want);
+}
+// used to spend the same time when a username doesn't exist
+const DUMMY_HASH = `pbkdf2$${PBKDF2_ITERATIONS}$AAAAAAAAAAAAAAAAAAAAAA==$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=`;
+
+// --- TOTP (RFC 6238, works with any authenticator app) ---
+const B32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+function base32(bytes) {
+  let bits = 0, val = 0, out = "";
+  for (const b of bytes) {
+    val = (val << 8) | b;
+    bits += 8;
+    while (bits >= 5) {
+      out += B32[(val >>> (bits - 5)) & 31];
+      bits -= 5;
+    }
+    val &= (1 << bits) - 1;
+  }
+  if (bits > 0) out += B32[(val << (5 - bits)) & 31];
+  return out;
+}
+function unbase32(s) {
+  let bits = 0, val = 0;
+  const out = [];
+  for (const c of s.toUpperCase()) {
+    const i = B32.indexOf(c);
+    if (i < 0) continue;
+    val = (val << 5) | i;
+    bits += 5;
+    if (bits >= 8) {
+      out.push((val >>> (bits - 8)) & 255);
+      bits -= 8;
+    }
+    val &= (1 << bits) - 1;
+  }
+  return new Uint8Array(out);
+}
+async function totpCode(secret, counter) {
+  const key = await crypto.subtle.importKey("raw", secret, { name: "HMAC", hash: "SHA-1" }, false, ["sign"]);
+  const msg = new ArrayBuffer(8);
+  new DataView(msg).setUint32(4, counter);
+  const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, msg));
+  const o = sig[19] & 15;
+  const n = ((sig[o] & 127) << 24) | (sig[o + 1] << 16) | (sig[o + 2] << 8) | sig[o + 3];
+  return String(n % 1_000_000).padStart(6, "0");
+}
+/** returns the matching time-step (so it can't be reused) or 0 */
+async function checkTotp(secretB32, code, lastUsed) {
+  const secret = unbase32(secretB32);
+  const now = Math.floor(Date.now() / 30_000);
+  for (const step of [now - 1, now, now + 1]) {
+    if (step <= lastUsed) continue;
+    if ((await totpCode(secret, step)) === code) return step;
+  }
+  return 0;
+}
+
+// --- images: only trust the actual bytes, never the declared type ---
+function sniffImage(b) {
+  if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return "image/jpeg";
+  if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return "image/png";
+  if (b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x38) return "image/gif";
+  if (String.fromCharCode(...b.slice(0, 4)) === "RIFF" && String.fromCharCode(...b.slice(8, 12)) === "WEBP") return "image/webp";
+  return null;
+}
+
+function cookieValue(req, name) {
+  const m = (req.headers.get("Cookie") || "").match(new RegExp(`(?:^|;\\s*)${name}=([^;]+)`));
+  return m ? m[1] : null;
+}
+const sessionCookie = (token, maxAge) =>
+  `tmc_session=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`;
+
 // ---------------------------------------------------------------------------
-// ChatRoom: one per channel. Uses the hibernation WebSocket API so idle rooms
-// cost nothing.
+// The Hub
 // ---------------------------------------------------------------------------
-export class ChatRoom extends DurableObject {
+export class Hub extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
-    this.lastSent = new Map(); // socket user id -> timestamps (simple rate limit)
-    this.writes = 0;
-  }
-
-  async fetch() {
-    const pair = new WebSocketPair();
-    const [client, server] = Object.values(pair);
-    this.ctx.acceptWebSocket(server);
-    server.serializeAttachment({ id: crypto.randomUUID(), joined: false });
-    return new Response(null, { status: 101, webSocket: client });
-  }
-
-  // --- helpers --------------------------------------------------------------
-  users() {
-    const seen = new Map();
-    for (const ws of this.ctx.getWebSockets()) {
-      const a = ws.deserializeAttachment();
-      if (a?.joined) seen.set(a.id, { id: a.id, name: a.name, avatar: a.avatar, color: a.color });
+    this.sql = ctx.storage.sql;
+    this.sendTimes = new Map(); // userId -> recent send timestamps
+    this.loginFails = new Map(); // username -> {count, until}
+    this.inserts = 0;
+    for (const q of SCHEMA) this.sql.exec(q);
+    if (!this.one("SELECT name FROM channels LIMIT 1")) {
+      DEFAULT_CHANNELS.forEach(([name, topic], i) =>
+        this.sql.exec("INSERT INTO channels (name, topic, position) VALUES (?, ?, ?)", name, topic, i),
+      );
     }
-    return [...seen.values()];
   }
 
-  broadcast(msg, except) {
+  all(q, ...args) {
+    return this.sql.exec(q, ...args).toArray();
+  }
+  one(q, ...args) {
+    return this.all(q, ...args)[0] ?? null;
+  }
+  user(id) {
+    return this.one("SELECT * FROM users WHERE id = ?", id);
+  }
+
+  // ----- shapes sent to clients -----
+  presence(u, exclude) {
+    const online = this.ctx
+      .getWebSockets(u.id)
+      .some((ws) => ws !== exclude && ws.deserializeAttachment()?.ready);
+    if (!online || u.status === "invisible") return "offline";
+    return u.status;
+  }
+
+  publicUser(u, exclude) {
+    return {
+      id: u.id,
+      username: u.username,
+      displayName: u.display_name,
+      pronouns: u.pronouns,
+      bio: u.bio,
+      customStatus: u.custom_status,
+      avatar: u.avatar ? `/api/media/${u.avatar}` : null,
+      banner: u.banner ? `/api/media/${u.banner}` : null,
+      bannerColor: u.turbo_since ? u.banner_color : null,
+      turbo: !!u.turbo_since,
+      createdAt: u.created_at,
+      presence: this.presence(u, exclude),
+    };
+  }
+
+  privateUser(u) {
+    return {
+      ...this.publicUser(u),
+      status: u.status,
+      savedBannerColor: u.banner_color,
+      twoFactor: !!u.totp_secret,
+      turboSince: u.turbo_since,
+      recoveryCodesLeft: u.recovery ? JSON.parse(u.recovery).length : 0,
+    };
+  }
+
+  channels() {
+    return this.all("SELECT name, topic FROM channels ORDER BY position");
+  }
+
+  message(row) {
+    return {
+      id: row.id,
+      channel: row.channel,
+      userId: row.user_id,
+      kind: row.kind,
+      text: row.text,
+      ts: row.ts,
+      edited: row.edited,
+      reactions: JSON.parse(row.reactions),
+    };
+  }
+
+  // ----- broadcasting -----
+  broadcast(msg, filter = () => true) {
     const data = JSON.stringify(msg);
     for (const ws of this.ctx.getWebSockets()) {
-      if (ws === except) continue;
-      if (!ws.deserializeAttachment()?.joined) continue;
+      const a = ws.deserializeAttachment();
+      if (!a?.ready || !filter(a, ws)) continue;
       try {
         ws.send(data);
       } catch {
-        /* socket already gone */
+        /* already gone */
       }
     }
   }
 
-  async history() {
-    const map = await this.ctx.storage.list({ prefix: "m:", reverse: true, limit: HISTORY_SENT });
-    return [...map.values()].reverse();
+  /** tell everyone about a profile/presence change, and the owner their private view */
+  pushUser(id, exclude) {
+    const u = this.user(id);
+    if (!u) return;
+    this.broadcast({ type: "user", user: this.publicUser(u, exclude) }, (a, ws) => ws !== exclude);
+    const me = JSON.stringify({ type: "me", me: this.privateUser(u) });
+    for (const ws of this.ctx.getWebSockets(id)) {
+      if (ws === exclude || !ws.deserializeAttachment()?.ready) continue;
+      try {
+        ws.send(me);
+      } catch {
+        /* gone */
+      }
+    }
   }
 
-  async prune() {
-    const keys = [...(await this.ctx.storage.list({ prefix: "m:" })).keys()];
-    const extra = keys.length - HISTORY_KEPT;
-    if (extra > 0) await this.ctx.storage.delete(keys.slice(0, extra));
+  closeSockets(filter, code = 4001, reason = "logged out") {
+    for (const ws of this.ctx.getWebSockets()) {
+      const a = ws.deserializeAttachment();
+      if (a && filter(a)) {
+        try {
+          ws.close(code, reason);
+        } catch {
+          /* gone */
+        }
+      }
+    }
   }
 
-  rateLimited(userId) {
-    const now = Date.now();
-    const times = (this.lastSent.get(userId) || []).filter((t) => now - t < 10_000);
-    times.push(now);
-    this.lastSent.set(userId, times);
-    return times.length > 15; // >15 messages per 10s = chill out
+  // ----- sessions -----
+  async startSession(userId) {
+    const token = b64url(randomBytes(32));
+    const expires = Date.now() + SESSION_DAYS * 86_400_000;
+    this.sql.exec("INSERT INTO sessions (token, user_id, expires) VALUES (?, ?, ?)", await sha256hex(token), userId, expires);
+    this.sql.exec("DELETE FROM sessions WHERE expires < ?", Date.now());
+    return json({ ok: true, me: this.privateUser(this.user(userId)) }, 200, {
+      "Set-Cookie": sessionCookie(token, SESSION_DAYS * 86_400),
+    });
   }
 
-  async saveAndSend(user, text, kind = "text") {
-    const ts = Date.now();
-    const id = `${String(ts).padStart(15, "0")}-${Math.random().toString(36).slice(2, 8).padEnd(6, "0")}`;
-    const msg = {
-      id,
-      ts,
-      kind, // text | me | roll
-      text,
-      user: { id: user.id, name: user.name, avatar: user.avatar, color: user.color },
-      reactions: {},
-    };
-    await this.ctx.storage.put("m:" + id, msg);
-    this.broadcast({ type: "message", message: msg });
-    if (++this.writes % 50 === 0) await this.prune();
+  async session(req) {
+    const token = cookieValue(req, "tmc_session");
+    if (!token) return null;
+    const hash = await sha256hex(token);
+    const s = this.one("SELECT * FROM sessions WHERE token = ? AND expires > ?", hash, Date.now());
+    if (!s) return null;
+    const user = this.user(s.user_id);
+    return user ? { hash, user } : null;
   }
 
-  // --- socket events --------------------------------------------------------
-  async webSocketMessage(ws, raw) {
-    let data;
+  // ----- HTTP -----
+  async fetch(req) {
     try {
-      data = JSON.parse(raw);
+      return await this.route(req);
+    } catch (e) {
+      if (e instanceof HttpError) return json({ error: e.message }, e.status);
+      console.error(e);
+      return json({ error: "something broke on our end 😵" }, 500);
+    }
+  }
+
+  async route(req) {
+    const url = new URL(req.url);
+    const path = url.pathname;
+    const method = req.method;
+
+    // Block other websites from making requests with your cookie
+    const origin = req.headers.get("Origin");
+    if (origin && origin !== url.origin && (method !== "GET" || req.headers.get("Upgrade"))) {
+      fail(403, "wrong origin");
+    }
+
+    if (path === "/api/config" && method === "GET") {
+      return json({ inviteRequired: !!this.env.INVITE_CODE });
+    }
+    if (path === "/api/register" && method === "POST") return this.register(await readJson(req));
+    if (path === "/api/login" && method === "POST") return this.login(await readJson(req));
+    if (path === "/api/login/2fa" && method === "POST") return this.login2fa(await readJson(req));
+
+    const s = await this.session(req);
+    if (!s) fail(401, "not logged in");
+    const u = s.user;
+
+    if (path === "/api/ws") return this.openSocket(req, s);
+    if (path === "/api/me" && method === "GET") return json(this.privateUser(u));
+    if (path === "/api/me" && method === "PATCH") return this.updateProfile(u, await readJson(req));
+    if (path === "/api/logout" && method === "POST") {
+      this.sql.exec("DELETE FROM sessions WHERE token = ?", s.hash);
+      this.closeSockets((a) => a.session === s.hash);
+      return json({ ok: true }, 200, { "Set-Cookie": sessionCookie("", 0) });
+    }
+    const img = path.match(/^\/api\/me\/(avatar|banner)$/);
+    if (img && method === "POST") return this.upload(req, u, img[1]);
+    if (img && method === "DELETE") return this.removeImage(u, img[1]);
+    if (path === "/api/me/password" && method === "POST") return this.changePassword(u, s, await readJson(req));
+    if (path === "/api/me/2fa/setup" && method === "POST") return this.setup2fa(u);
+    if (path === "/api/me/2fa/enable" && method === "POST") return this.enable2fa(u, await readJson(req));
+    if (path === "/api/me/2fa/disable" && method === "POST") return this.disable2fa(u, await readJson(req));
+    if (path === "/api/turbo" && method === "POST") return this.setTurbo(u, await readJson(req));
+    const media = path.match(/^\/api\/media\/([A-Za-z0-9_-]{1,40})$/);
+    if (media && method === "GET") return this.serveMedia(media[1]);
+
+    fail(404, "not found");
+  }
+
+  // ----- accounts -----
+  async register(b) {
+    if (this.env.INVITE_CODE && String(b.invite ?? "").trim() !== this.env.INVITE_CODE) {
+      fail(403, "that invite code isn't right");
+    }
+    const username = String(b.username ?? "").trim().toLowerCase();
+    if (!/^[a-z0-9_.]{2,32}$/.test(username)) fail(400, "usernames are 2–32 characters: a–z, 0–9, _ and .");
+    const password = String(b.password ?? "");
+    if (password.length < 8) fail(400, "your password needs at least 8 characters");
+    if (password.length > 200) fail(400, "that password is a bit too long");
+    if (this.one("SELECT id FROM users WHERE username = ?", username)) fail(409, "that username is taken 😔");
+
+    const pass = await hashPassword(password);
+    // re-check: someone could have grabbed it while we were hashing
+    if (this.one("SELECT id FROM users WHERE username = ?", username)) fail(409, "that username is taken 😔");
+    const id = randomId();
+    this.sql.exec(
+      "INSERT INTO users (id, username, pass, display_name, created_at) VALUES (?, ?, ?, ?, ?)",
+      id,
+      username,
+      pass,
+      oneLine(b.displayName, 32) || username,
+      Date.now(),
+    );
+    this.pushUser(id);
+    return this.startSession(id);
+  }
+
+  async login(b) {
+    const username = String(b.username ?? "").trim().toLowerCase();
+    const password = String(b.password ?? "");
+    const lock = this.loginFails.get(username);
+    if (lock?.until > Date.now()) fail(429, "too many wrong tries, wait a few minutes ⏳");
+
+    const u = this.one("SELECT * FROM users WHERE username = ?", username);
+    const ok = await checkPassword(password, u ? u.pass : DUMMY_HASH);
+    if (!u || !ok) {
+      const f = this.loginFails.get(username) || { count: 0, until: 0 };
+      if (++f.count >= 8) {
+        f.count = 0;
+        f.until = Date.now() + 10 * 60_000;
+      }
+      this.loginFails.set(username, f);
+      fail(401, "wrong username or password");
+    }
+    this.loginFails.delete(username);
+
+    if (u.totp_secret) {
+      const ticket = b64url(randomBytes(24));
+      this.sql.exec("DELETE FROM tickets WHERE expires < ?", Date.now());
+      this.sql.exec("INSERT INTO tickets (id, user_id, expires) VALUES (?, ?, ?)", ticket, u.id, Date.now() + 5 * 60_000);
+      return json({ twoFactor: true, ticket });
+    }
+    return this.startSession(u.id);
+  }
+
+  async login2fa(b) {
+    const t = this.one("SELECT * FROM tickets WHERE id = ? AND expires > ?", String(b.ticket ?? ""), Date.now());
+    if (!t) fail(401, "that took too long, log in again");
+    if (t.tries >= 5) {
+      this.sql.exec("DELETE FROM tickets WHERE id = ?", t.id);
+      fail(429, "too many wrong codes, log in again");
+    }
+    this.sql.exec("UPDATE tickets SET tries = tries + 1 WHERE id = ?", t.id);
+    const u = this.user(t.user_id);
+    if (!u || !(await this.checkSecondFactor(u, b.code))) fail(401, "that code didn't work");
+    this.sql.exec("DELETE FROM tickets WHERE id = ?", t.id);
+    return this.startSession(u.id);
+  }
+
+  /** accepts a 6-digit authenticator code or a one-time recovery code */
+  async checkSecondFactor(u, raw) {
+    const code = String(raw ?? "").replace(/[\s-]/g, "").toLowerCase();
+    if (!u.totp_secret) return false;
+    if (/^\d{6}$/.test(code)) {
+      const step = await checkTotp(u.totp_secret, code, u.totp_last);
+      if (!step) return false;
+      this.sql.exec("UPDATE users SET totp_last = ? WHERE id = ?", step, u.id);
+      return true;
+    }
+    if (/^[a-z2-7]{10}$/.test(code)) {
+      const codes = JSON.parse(u.recovery || "[]");
+      const i = codes.indexOf(await sha256hex(code));
+      if (i < 0) return false;
+      codes.splice(i, 1);
+      this.sql.exec("UPDATE users SET recovery = ? WHERE id = ?", JSON.stringify(codes), u.id);
+      return true;
+    }
+    return false;
+  }
+
+  async changePassword(u, s, b) {
+    if (!(await checkPassword(String(b.current ?? ""), u.pass))) fail(401, "your current password is wrong");
+    const next = String(b.next ?? "");
+    if (next.length < 8) fail(400, "your new password needs at least 8 characters");
+    if (next.length > 200) fail(400, "that password is a bit too long");
+    this.sql.exec("UPDATE users SET pass = ? WHERE id = ?", await hashPassword(next), u.id);
+    // log out everywhere else
+    this.sql.exec("DELETE FROM sessions WHERE user_id = ? AND token != ?", u.id, s.hash);
+    this.closeSockets((a) => a.userId === u.id && a.session !== s.hash, 4001, "password changed");
+    return json({ ok: true });
+  }
+
+  setup2fa(u) {
+    if (u.totp_secret) fail(400, "2FA is already on");
+    const secret = base32(randomBytes(20));
+    this.sql.exec("UPDATE users SET totp_pending = ? WHERE id = ?", secret, u.id);
+    const label = encodeURIComponent(`TMC Chatz:${u.username}`);
+    return json({ secret, uri: `otpauth://totp/${label}?secret=${secret}&issuer=TMC%20Chatz&digits=6&period=30` });
+  }
+
+  async enable2fa(u, b) {
+    if (u.totp_secret) fail(400, "2FA is already on");
+    if (!u.totp_pending) fail(400, "start the setup first");
+    const code = String(b.code ?? "").replace(/\s/g, "");
+    const step = /^\d{6}$/.test(code) ? await checkTotp(u.totp_pending, code, 0) : 0;
+    if (!step) fail(400, "that code didn't match, try the newest one from your app");
+
+    const codes = Array.from({ length: 8 }, () => base32(randomBytes(7)).slice(0, 10).toLowerCase());
+    const hashed = await Promise.all(codes.map(sha256hex));
+    this.sql.exec(
+      "UPDATE users SET totp_secret = totp_pending, totp_pending = NULL, totp_last = ?, recovery = ? WHERE id = ?",
+      step,
+      JSON.stringify(hashed),
+      u.id,
+    );
+    this.pushUser(u.id);
+    return json({
+      recoveryCodes: codes.map((c) => `${c.slice(0, 5)}-${c.slice(5)}`),
+      me: this.privateUser(this.user(u.id)),
+    });
+  }
+
+  async disable2fa(u, b) {
+    if (!u.totp_secret) fail(400, "2FA isn't on");
+    if (!(await this.checkSecondFactor(u, b.code))) fail(400, "that code didn't work");
+    this.sql.exec("UPDATE users SET totp_secret = NULL, totp_pending = NULL, recovery = NULL WHERE id = ?", u.id);
+    this.pushUser(u.id);
+    return json(this.privateUser(this.user(u.id)));
+  }
+
+  updateProfile(u, b) {
+    const sets = [];
+    const vals = [];
+    const set = (col, val) => {
+      sets.push(`${col} = ?`);
+      vals.push(val);
+    };
+    if ("displayName" in b) set("display_name", oneLine(b.displayName, 32) || u.username);
+    if ("pronouns" in b) set("pronouns", oneLine(b.pronouns, 40));
+    if ("bio" in b) set("bio", clean(b.bio, 190));
+    if ("customStatus" in b) set("custom_status", oneLine(b.customStatus, 128));
+    if ("status" in b) {
+      if (!STATUSES.includes(b.status)) fail(400, "unknown status");
+      set("status", b.status);
+    }
+    if ("bannerColor" in b) {
+      if (b.bannerColor !== null && !/^#[0-9a-f]{6}$/i.test(b.bannerColor)) fail(400, "bad colour");
+      if (b.bannerColor !== null && !u.turbo_since) fail(403, "custom banner colours need TMC Turbo ⚡");
+      set("banner_color", b.bannerColor);
+    }
+    if (sets.length) this.sql.exec(`UPDATE users SET ${sets.join(", ")} WHERE id = ?`, ...vals, u.id);
+    this.pushUser(u.id);
+    return json(this.privateUser(this.user(u.id)));
+  }
+
+  async upload(req, u, kind) {
+    const buf = await req.arrayBuffer();
+    if (buf.byteLength > MAX_UPLOAD) fail(413, "that image is too big (max 1.5 MB)");
+    const mime = sniffImage(new Uint8Array(buf, 0, Math.min(16, buf.byteLength)));
+    if (!mime) fail(415, "that doesn't look like a JPG, PNG, WebP or GIF");
+    if (mime === "image/gif" && !u.turbo_since) fail(403, "animated pictures need TMC Turbo ⚡");
+
+    const id = randomId();
+    this.sql.exec("INSERT INTO media (id, user_id, mime, data, created) VALUES (?, ?, ?, ?, ?)", id, u.id, mime, buf, Date.now());
+    const col = kind === "avatar" ? "avatar" : "banner";
+    this.sql.exec(`UPDATE users SET ${col} = ? WHERE id = ?`, id, u.id);
+    if (u[col]) this.sql.exec("DELETE FROM media WHERE id = ?", u[col]);
+    this.pushUser(u.id);
+    return json(this.privateUser(this.user(u.id)));
+  }
+
+  removeImage(u, kind) {
+    const col = kind === "avatar" ? "avatar" : "banner";
+    if (u[col]) this.sql.exec("DELETE FROM media WHERE id = ?", u[col]);
+    this.sql.exec(`UPDATE users SET ${col} = NULL WHERE id = ?`, u.id);
+    this.pushUser(u.id);
+    return json(this.privateUser(this.user(u.id)));
+  }
+
+  serveMedia(id) {
+    const m = this.one("SELECT mime, data FROM media WHERE id = ?", id);
+    if (!m) return new Response("not found", { status: 404 });
+    return new Response(m.data, {
+      headers: {
+        "content-type": m.mime,
+        "cache-control": "private, max-age=31536000, immutable",
+        "x-content-type-options": "nosniff",
+        "content-security-policy": "default-src 'none'",
+      },
+    });
+  }
+
+  setTurbo(u, b) {
+    // Payments aren't wired up yet: activating is free and instant.
+    const on = !!b.active;
+    this.sql.exec("UPDATE users SET turbo_since = ? WHERE id = ?", on ? u.turbo_since || Date.now() : null, u.id);
+    this.pushUser(u.id);
+    return json(this.privateUser(this.user(u.id)));
+  }
+
+  // ----- WebSocket -----
+  openSocket(req, s) {
+    if (req.headers.get("Upgrade") !== "websocket") fail(426, "expected a websocket");
+    const [client, server] = Object.values(new WebSocketPair());
+    this.ctx.acceptWebSocket(server, [s.user.id]);
+    server.serializeAttachment({ userId: s.user.id, session: s.hash, ready: false });
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  async webSocketMessage(ws, raw) {
+    let d;
+    try {
+      d = JSON.parse(raw);
     } catch {
       return;
     }
-    const me = ws.deserializeAttachment();
+    const a = ws.deserializeAttachment();
+    // make sure the session wasn't revoked while the socket slept
+    const live = this.one("SELECT user_id FROM sessions WHERE token = ? AND expires > ?", a.session, Date.now());
+    const u = live && this.user(a.userId);
+    if (!u) return ws.close(4001, "logged out");
+    const err = (text) => ws.send(JSON.stringify({ type: "error", text }));
 
-    if (data.type === "join") {
-      if (me.joined) return;
-      const name = cleanName(data.name) || "anon";
-      const avatar = String(data.avatar ?? "🐸").slice(0, 8);
-      const color = /^#[0-9a-f]{6}$/i.test(data.color) ? data.color : "#ff6b9d";
-      const user = { ...me, name, avatar, color, joined: true };
-      ws.serializeAttachment(user);
-      ws.send(
-        JSON.stringify({
-          type: "welcome",
-          you: { id: user.id, name, avatar, color },
-          history: await this.history(),
-          users: this.users(),
-          quickReactions: QUICK_REACTIONS,
-        }),
-      );
-      this.broadcast({ type: "system", text: `${avatar} ${name} ${pick(JOIN_LINES)}`, ts: Date.now() }, ws);
-      this.broadcast({ type: "users", users: this.users() });
-      return;
-    }
-
-    if (!me?.joined) return;
-
-    if (data.type === "message") {
-      let text = String(data.text ?? "").trim().slice(0, MAX_TEXT);
-      if (!text) return;
-      if (this.rateLimited(me.id)) {
-        ws.send(JSON.stringify({ type: "error", text: "whoa slow down there speedy 🐢" }));
+    switch (d.type) {
+      case "hello": {
+        const wasOnline = this.presence(u) !== "offline";
+        ws.serializeAttachment({ ...a, ready: true });
+        ws.send(
+          JSON.stringify({
+            type: "ready",
+            me: this.privateUser(u),
+            users: this.all("SELECT * FROM users").map((x) => this.publicUser(x)),
+            channels: this.channels(),
+            quickReactions: QUICK_REACTIONS,
+          }),
+        );
+        if (!wasOnline) this.pushUser(u.id);
         return;
       }
-      if (/^\/roll\b/i.test(text)) {
-        const sides = Math.min(Math.max(parseInt(text.split(/\s+/)[1], 10) || 6, 2), 1000);
-        const n = 1 + Math.floor(Math.random() * sides);
-        return this.saveAndSend(me, `rolled a d${sides} and got **${n}** 🎲`, "roll");
-      }
-      if (/^\/flip\b/i.test(text)) {
-        return this.saveAndSend(me, `flipped a coin: **${Math.random() < 0.5 ? "heads" : "tails"}** 🪙`, "roll");
-      }
-      if (/^\/me\s+/i.test(text)) {
-        return this.saveAndSend(me, text.replace(/^\/me\s+/i, ""), "me");
-      }
-      return this.saveAndSend(me, text);
-    }
 
-    if (data.type === "react") {
-      const id = String(data.id ?? "");
-      const emoji = String(data.emoji ?? "");
-      if (!MSG_ID_RE.test(id) || !emoji || emoji.length > 8) return;
-      const msg = await this.ctx.storage.get("m:" + id);
-      if (!msg) return;
-      const who = msg.reactions[emoji] || [];
-      const i = who.indexOf(me.name);
-      if (i >= 0) who.splice(i, 1);
-      else who.push(me.name);
-      if (who.length) msg.reactions[emoji] = who;
-      else delete msg.reactions[emoji];
-      if (Object.keys(msg.reactions).length > 20) return; // keep it sane
-      await this.ctx.storage.put("m:" + id, msg);
-      this.broadcast({ type: "reactions", id, reactions: msg.reactions });
-      return;
-    }
+      case "history": {
+        const channel = String(d.channel ?? "");
+        const before = Number(d.before) || Number.MAX_SAFE_INTEGER;
+        const rows = this.all(
+          "SELECT * FROM messages WHERE channel = ? AND ts < ? ORDER BY ts DESC LIMIT ?",
+          channel,
+          before,
+          HISTORY_PAGE + 1,
+        );
+        const hasMore = rows.length > HISTORY_PAGE;
+        const messages = rows.slice(0, HISTORY_PAGE).reverse().map((r) => this.message(r));
+        ws.send(JSON.stringify({ type: "history", channel, messages, hasMore, older: !!d.before }));
+        return;
+      }
 
-    if (data.type === "typing") {
-      this.broadcast({ type: "typing", id: me.id, name: me.name }, ws);
+      case "send": {
+        const channel = String(d.channel ?? "");
+        if (!this.one("SELECT name FROM channels WHERE name = ?", channel)) return err("that channel doesn't exist");
+        let text = clean(d.text, u.turbo_since ? MAX_TEXT_TURBO : MAX_TEXT);
+        if (!text) return;
+        if (this.tooFast(u.id)) return err("whoa, slow down there speedy 🐢");
+        let kind = "text";
+        if (/^\/roll\b/i.test(text)) {
+          const sides = Math.min(Math.max(parseInt(text.split(/\s+/)[1], 10) || 6, 2), 1000);
+          text = `rolled a d${sides} and got **${1 + Math.floor(Math.random() * sides)}** 🎲`;
+          kind = "action";
+        } else if (/^\/flip\b/i.test(text)) {
+          text = `flipped a coin: **${Math.random() < 0.5 ? "heads" : "tails"}** 🪙`;
+          kind = "action";
+        } else if (/^\/me\s+\S/i.test(text)) {
+          text = text.replace(/^\/me\s+/i, "");
+          kind = "action";
+        }
+        const ts = Date.now();
+        const id = `${ts.toString(36)}${b64url(randomBytes(6))}`;
+        this.sql.exec(
+          "INSERT INTO messages (id, channel, user_id, kind, text, ts) VALUES (?, ?, ?, ?, ?, ?)",
+          id, channel, u.id, kind, text, ts,
+        );
+        this.broadcast({ type: "message", message: { id, channel, userId: u.id, kind, text, ts, edited: null, reactions: {} } });
+        if (++this.inserts % 200 === 0) this.prune(channel);
+        return;
+      }
+
+      case "edit": {
+        const row = this.one("SELECT * FROM messages WHERE id = ?", String(d.id ?? ""));
+        if (!row || row.user_id !== u.id || row.kind !== "text") return;
+        const text = clean(d.text, u.turbo_since ? MAX_TEXT_TURBO : MAX_TEXT);
+        if (!text || text === row.text) return;
+        const edited = Date.now();
+        this.sql.exec("UPDATE messages SET text = ?, edited = ? WHERE id = ?", text, edited, row.id);
+        this.broadcast({ type: "message_update", message: this.message({ ...row, text, edited }) });
+        return;
+      }
+
+      case "delete": {
+        const row = this.one("SELECT * FROM messages WHERE id = ?", String(d.id ?? ""));
+        if (!row || row.user_id !== u.id) return;
+        this.sql.exec("DELETE FROM messages WHERE id = ?", row.id);
+        this.broadcast({ type: "message_delete", id: row.id, channel: row.channel });
+        return;
+      }
+
+      case "react": {
+        const row = this.one("SELECT * FROM messages WHERE id = ?", String(d.id ?? ""));
+        const emoji = String(d.emoji ?? "");
+        if (!row || !emoji || emoji.length > 16 || /[\s<>]/.test(emoji)) return;
+        const reactions = JSON.parse(row.reactions);
+        const who = reactions[emoji] || [];
+        const i = who.indexOf(u.id);
+        if (i >= 0) who.splice(i, 1);
+        else who.push(u.id);
+        if (who.length) reactions[emoji] = who;
+        else delete reactions[emoji];
+        if (Object.keys(reactions).length > 20) return err("that's enough reactions on one message 😅");
+        this.sql.exec("UPDATE messages SET reactions = ? WHERE id = ?", JSON.stringify(reactions), row.id);
+        this.broadcast({ type: "reactions", id: row.id, channel: row.channel, reactions });
+        return;
+      }
+
+      case "typing": {
+        const channel = String(d.channel ?? "").slice(0, 40);
+        this.broadcast({ type: "typing", channel, userId: u.id }, (x, other) => other !== ws);
+        return;
+      }
+
+      case "create_channel": {
+        const name = String(d.name ?? "").toLowerCase().trim().replace(/\s+/g, "-");
+        if (!/^[a-z0-9][a-z0-9-]{0,23}$/.test(name)) return err("channel names: a–z, 0–9 and dashes, max 24 characters");
+        if (this.one("SELECT name FROM channels WHERE name = ?", name)) return err("that channel already exists");
+        const count = this.one("SELECT COUNT(*) AS n, COALESCE(MAX(position), 0) AS p FROM channels");
+        if (count.n >= MAX_CHANNELS) return err("too many channels already 😅");
+        this.sql.exec("INSERT INTO channels (name, topic, position) VALUES (?, ?, ?)", name, oneLine(d.topic, 120), count.p + 1);
+        this.broadcast({ type: "channels", channels: this.channels(), created: name, by: u.id });
+        return;
+      }
     }
+  }
+
+  tooFast(userId) {
+    const now = Date.now();
+    const times = (this.sendTimes.get(userId) || []).filter((t) => now - t < 10_000);
+    times.push(now);
+    this.sendTimes.set(userId, times);
+    return times.length > 15;
+  }
+
+  prune(channel) {
+    const cutoff = this.one("SELECT ts FROM messages WHERE channel = ? ORDER BY ts DESC LIMIT 1 OFFSET ?", channel, KEEP_PER_CHANNEL);
+    if (cutoff) this.sql.exec("DELETE FROM messages WHERE channel = ? AND ts <= ?", channel, cutoff.ts);
   }
 
   async webSocketClose(ws) {
-    this.leave(ws);
+    this.left(ws);
   }
-
   async webSocketError(ws) {
-    this.leave(ws);
+    this.left(ws);
   }
-
-  leave(ws) {
-    const me = ws.deserializeAttachment();
+  left(ws) {
+    const a = ws.deserializeAttachment();
     try {
       ws.close(1000, "bye");
     } catch {
       /* already closed */
     }
-    if (!me?.joined) return;
-    this.lastSent.delete(me.id);
-    const stillHere = this.ctx.getWebSockets().some((s) => s !== ws && s.deserializeAttachment()?.id === me.id);
-    if (!stillHere) {
-      this.broadcast({ type: "system", text: `${me.avatar} ${me.name} ${pick(LEAVE_LINES)}`, ts: Date.now() }, ws);
-    }
-    this.broadcast({ type: "users", users: this.users().filter((u) => u.id !== me.id) }, ws);
+    if (!a?.ready) return;
+    const u = this.user(a.userId);
+    if (u && this.presence(u, ws) === "offline") this.pushUser(u.id, ws);
   }
 }
