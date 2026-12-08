@@ -92,6 +92,9 @@ export default {
     if (url.pathname === "/download" || url.pathname === "/download/tmc-chatz.apk") {
       return downloadApk(url);
     }
+    if (url.pathname === "/download/tmc-chatz.zip") {
+      return downloadApkZip();
+    }
     return env.ASSETS.fetch(request);
   },
 };
@@ -133,6 +136,79 @@ async function downloadApk(url) {
   const len = upstream.headers.get("content-length");
   if (len) headers.set("content-length", len);
   return new Response(upstream.body, { headers });
+}
+
+// Some phone browsers hang on ".apk" downloads (their "dangerous file" check).
+// A .zip isn't treated that way: open it in the Files app and tap the APK inside.
+async function downloadApkZip() {
+  const upstream = await fetch(`https://github.com/${APK_REPO}/releases/latest/download/tmc-chatz.apk`, {
+    redirect: "follow",
+    headers: { "User-Agent": "TMCChatz-Worker" },
+    cf: { cacheEverything: true, cacheTtl: 300 },
+  });
+  if (!upstream.ok) return new Response("The Android app isn't available right now, try again in a few minutes.", { status: 502 });
+  const zip = storedZip("tmc-chatz.apk", new Uint8Array(await upstream.arrayBuffer()));
+  return new Response(zip, {
+    headers: {
+      "content-type": "application/zip",
+      "content-disposition": 'attachment; filename="tmc-chatz-android.zip"',
+      "content-length": String(zip.length),
+      "cache-control": "no-cache",
+    },
+  });
+}
+
+const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
+  let c = n;
+  for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+  return c >>> 0;
+});
+function crc32(data) {
+  let crc = 0xffffffff;
+  for (const b of data) crc = CRC_TABLE[(crc ^ b) & 0xff] ^ (crc >>> 8);
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+/** a minimal one-file ZIP with no compression ("stored") */
+function storedZip(name, data) {
+  const nameBytes = enc.encode(name);
+  const crc = crc32(data);
+  const local = new DataView(new ArrayBuffer(30));
+  local.setUint32(0, 0x04034b50, true);
+  local.setUint16(4, 20, true); // version needed
+  local.setUint16(8, 0, true); // stored
+  local.setUint32(14, crc, true);
+  local.setUint32(18, data.length, true);
+  local.setUint32(22, data.length, true);
+  local.setUint16(26, nameBytes.length, true);
+
+  const central = new DataView(new ArrayBuffer(46));
+  central.setUint32(0, 0x02014b50, true);
+  central.setUint16(4, 20, true);
+  central.setUint16(6, 20, true);
+  central.setUint32(16, crc, true);
+  central.setUint32(20, data.length, true);
+  central.setUint32(24, data.length, true);
+  central.setUint16(28, nameBytes.length, true);
+  central.setUint32(42, 0, true); // local header offset
+
+  const centralOffset = 30 + nameBytes.length + data.length;
+  const centralSize = 46 + nameBytes.length;
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 0x06054b50, true);
+  end.setUint16(8, 1, true);
+  end.setUint16(10, 1, true);
+  end.setUint32(12, centralSize, true);
+  end.setUint32(16, centralOffset, true);
+
+  const out = new Uint8Array(centralOffset + centralSize + 22);
+  let o = 0;
+  for (const part of [local, nameBytes, data, central, nameBytes, end]) {
+    const bytes = part instanceof DataView ? new Uint8Array(part.buffer) : part;
+    out.set(bytes, o);
+    o += bytes.length;
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------
