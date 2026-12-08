@@ -22,6 +22,7 @@
         <label>Password <input name="password" type="password" autocomplete="current-password" required /></label>
         <p class="form-error"></p>
         <button class="btn brand big" type="submit">Log In</button>
+        <p class="switch"><a href="#" data-go="recover">Forgot your password?</a></p>
         <p class="switch">Need an account? <a href="#" data-go="register">Register</a></p>
         <p class="switch android-link">📱 <a href="/app">Get the Android app</a></p>
       </form>
@@ -36,6 +37,19 @@
         <p class="form-error"></p>
         <button class="btn brand big" type="submit">Continue</button>
         <p class="switch"><a href="#" data-go="login">Already have an account?</a></p>
+      </form>
+
+      <form id="recover-form" class="auth-form hidden">
+        <div class="auth-icon">🗝️</div>
+        <h1>Reset your password</h1>
+        <p class="sub">use the recovery key you saved in Settings. No key? Ask a TMC Chatz admin to reset it for you.</p>
+        <label>Username <input name="username" autocomplete="username" required /></label>
+        <label>Recovery Key <input name="key" autocomplete="off" placeholder="XXXXX-XXXXX-XXXXX-XXXXX" required /></label>
+        <label>2FA Code <span class="hint">(only if you turned on 2FA)</span> <input name="code" inputmode="numeric" autocomplete="one-time-code" /></label>
+        <label>New Password <input name="password" type="password" minlength="8" autocomplete="new-password" required /></label>
+        <p class="form-error"></p>
+        <button class="btn brand big" type="submit">Reset Password</button>
+        <p class="switch"><a href="#" data-go="login">Back to login</a></p>
       </form>
 
       <form id="totp-form" class="auth-form hidden">

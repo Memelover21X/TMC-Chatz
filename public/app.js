@@ -323,7 +323,7 @@
     $("#app").classList.add("hidden");
     $("#settings").classList.add("hidden");
     $("#auth").classList.remove("hidden");
-    for (const f of ["login", "register", "totp"]) $(`#${f}-form`).classList.toggle("hidden", f !== which);
+    for (const f of ["login", "register", "totp", "recover"]) $(`#${f}-form`).classList.toggle("hidden", f !== which);
     $$(".form-error").forEach((e) => (e.textContent = ""));
     const first = $(`#${which}-form input:not([type=hidden])`);
     first && first.focus();
@@ -364,6 +364,12 @@
     form.reset();
     enterApp(r.me);
     setTimeout(() => toast(isMobile() ? "welcome to TMC Chatz! 🎉 tap your avatar (top right) to set your status" : "welcome to TMC Chatz! 🎉 click your name bottom-left to set your status"), 600);
+  });
+  wireForm("#recover-form", async (data, form) => {
+    const r = await api("/api/recover", { method: "POST", body: data });
+    form.reset();
+    enterApp(r.me);
+    setTimeout(() => toast("password reset 🔑 make a new recovery key in Settings → My Account"), 600);
   });
   wireForm("#totp-form", async (data, form) => {
     const r = await api("/api/login/2fa", { method: "POST", body: { ticket, code: data.code } });
@@ -500,6 +506,18 @@
       }
       case "admin_users":
         renderAdminUsers(m.users);
+        break;
+      case "admin_temp_password":
+        setTimeout(() => modal(`Temporary password for ${m.username}`, [
+          h("p", { text: `Give this to ${m.username} privately. They can log in with it and should change it straight away.${m.removed2fa ? " Their 2FA is now off." : ""}` }),
+          h("div", { class: "codes single" }, h("span", { text: m.password })),
+          h("button", { class: "btn", text: "📋 Copy", onclick: () => copyText(m.password) }),
+        ], [{ text: "Done", cls: "brand" }]), 50);
+        break;
+      case "user_removed":
+        S.users.delete(m.id);
+        renderChannels();
+        renderMembers();
         break;
       case "admin_done":
         send({ type: "admin_users", query: $("#admin-search")?.value || "" });
@@ -2039,7 +2057,22 @@
               h("div", { class: "section-label", text: "Two-Factor Authentication (optional)" }),
               h("p", { text: "Protect your account with an extra code from an authenticator app like Google Authenticator, Authy, 1Password or Microsoft Authenticator." })),
             h("button", { class: "btn brand", text: "Enable Authenticator App", onclick: setup2fa })),
+      h("div", { class: "pc-sep" }),
+      me.hasRecoveryKey
+        ? h("div", { class: "section-box" },
+            h("div", {}, h("div", { class: "section-label" }, "Recovery Key ", h("span", { class: "ok-pill", text: "✓ SAVED" })),
+              h("p", { text: "If you forget your password, use your recovery key on the login screen (“Forgot your password?”). Each key works once." })),
+            h("button", { class: "btn", text: "Make a New Key", onclick: () => makeRecoveryKey(true) }))
+        : h("div", { class: "section-box warn-box" },
+            h("div", {}, h("div", { class: "section-label", text: "⚠️ Recovery Key" }),
+              h("p", { text: "There's no email on TMC Chatz, so a recovery key is how you get back in if you forget your password. Make one and keep it somewhere safe." })),
+            h("button", { class: "btn brand", text: "Create Recovery Key", onclick: () => makeRecoveryKey(false) })),
       ...aboutSection(),
+      h("h3", { class: "danger-title", text: "Danger Zone" }),
+      h("div", { class: "section-box" },
+        h("div", {}, h("div", { class: "section-label", text: "Delete Account" }),
+          h("p", { text: "Permanently delete your account. Servers you own are handed to their longest-standing member." })),
+        h("button", { class: "btn danger", text: "Delete Account", onclick: deleteAccountDialog })),
     ];
   }
 
@@ -2057,6 +2090,14 @@
     ];
   }
 
+  function adminResetDialog(u) {
+    const no2fa = h("input", { type: "checkbox" });
+    modal(`Reset ${nameOf(u)}'s password?`, [
+      h("p", { text: "They'll be logged out everywhere and get a temporary password from you. Tell them to change it in Settings → My Account." }),
+      h("label", { class: "check-row" }, no2fa, h("span", { text: "Also turn off their 2FA (if they lost their phone)" })),
+    ], [{ text: "Cancel" }, { text: "Reset Password", cls: "danger", run: () => send({ type: "admin_reset_password", userId: u.id, remove2fa: no2fa.checked }) }]);
+  }
+
   function renderAdminUsers(users) {
     const box = $("#admin-users");
     if (!box) return;
@@ -2066,6 +2107,7 @@
         h("div", { class: "friend-name" }, nameOf(u), h("small", { text: u.username }), u.admin ? " 🛡️" : ""),
         h("div", { class: "friend-sub", text: u.banned ? `Banned${u.banReason ? `: ${u.banReason}` : ""}` : `Joined ${shortDate.format(new Date(u.createdAt))}` })),
       u.id === S.me.id || u.envAdmin ? h("span", { class: "hint", text: u.id === S.me.id ? "you" : "admin (set in settings)" }) : h("div", { class: "friend-actions" },
+        h("button", { class: "btn small-btn", text: "Reset Password", onclick: () => adminResetDialog(u) }),
         u.banned ? null : h("button", { class: "btn small-btn", text: u.admin ? "Remove Admin" : "Make Admin", onclick: () => send({ type: "admin_set_admin", userId: u.id, admin: !u.admin }) }),
         u.banned
           ? h("button", { class: "btn small-btn", text: "Unban", onclick: () => send({ type: "admin_unban", userId: u.id }) })
@@ -2137,6 +2179,53 @@
       return fallback;
     }
   };
+  async function makeRecoveryKey(replacing) {
+    const go = async () => {
+      let r;
+      try { r = await api("/api/me/recovery-key", { method: "POST", body: {} }); } catch (e) { return toast(e.message); }
+      const text = `TMC Chatz recovery key for ${S.me.username}\n\n${r.key}\n\nUse it on the login screen: “Forgot your password?”. It works once.\n`;
+      modal("Your recovery key 🗝️", [
+        h("p", { text: "Save this somewhere safe (a password manager, a note, a photo). It's shown only once." }),
+        h("div", { class: "codes single" }, h("span", { text: r.key })),
+        h("div", { class: "btn-row" },
+          h("button", { class: "btn", text: "📋 Copy", onclick: () => copyText(r.key) }),
+          inAndroidApp ? null : h("button", { class: "btn", text: "⬇️ Download", onclick: () => {
+            const a = h("a", { href: URL.createObjectURL(new Blob([text], { type: "text/plain" })), download: "tmc-chatz-recovery-key.txt" });
+            a.click();
+            setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+          } })),
+      ], [{ text: "I saved it", cls: "brand" }]);
+    };
+    if (!replacing) return go();
+    modal("Make a new recovery key?", [h("p", { text: "Your old key will stop working." })], [{ text: "Cancel" }, { text: "Make New Key", cls: "brand", run: () => { setTimeout(go, 50); } }]);
+  }
+
+  function deleteAccountDialog() {
+    const pw = h("input", { class: "input", type: "password", autocomplete: "current-password" });
+    const code = S.me.twoFactor ? h("input", { class: "input", autocomplete: "one-time-code", placeholder: "123456" }) : null;
+    const wipe = h("input", { type: "checkbox" });
+    wipe.checked = true;
+    const err = h("p", { class: "form-error" });
+    modal("Delete your account?", [
+      h("p", { text: "This can't be undone. Your profile, friends, and DMs list go away, and you'll be logged out everywhere." }),
+      field("Password", pw), code ? field("2FA Code", code) : null,
+      h("label", { class: "check-row" }, wipe, h("span", { text: "Also delete every message I've sent" })),
+      err,
+    ].filter(Boolean), [
+      { text: "Cancel" },
+      { text: "Delete Account", cls: "danger", run: async () => {
+        try {
+          await api("/api/me/delete", { method: "POST", body: { password: pw.value, code: code?.value, deleteMessages: wipe.checked } });
+        } catch (e) { err.textContent = e.message; return false; }
+        if (S.call) leaveCall(false);
+        if (S.ws) { S.ws.onclose = null; S.ws.close(); S.ws = null; }
+        $("#settings").classList.add("hidden");
+        showAuth("login");
+        $("#login-form .form-error").textContent = "your account has been deleted. Bye 👋";
+      } },
+    ]);
+  }
+
   const accountRow = (label, val) =>
     h("div", { class: "account-row" }, h("div", {}, h("div", { class: "section-label", text: label }), h("div", { class: "val", text: val })));
 

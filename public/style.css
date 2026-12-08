@@ -833,3 +833,9 @@ input, textarea, select { font: inherit; color: var(--text); }
   .admin-row { flex-wrap: wrap; }
   .admin-row .friend-actions { width: 100%; justify-content: flex-end; }
 }
+
+/* ---------- recovery & account deletion ---------- */
+.warn-box { background: rgba(240, 178, 50, .08); border: 1px solid rgba(240, 178, 50, .35); border-radius: 8px; padding: 12px; }
+.danger-title { color: #fa777c !important; }
+.codes.single { grid-template-columns: 1fr; text-align: center; font-size: 18px; letter-spacing: 1px; }
+.auth-form label .hint { text-transform: none; font-weight: 400; letter-spacing: 0; }

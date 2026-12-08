@@ -1,6 +1,18 @@
 {
   "releases": [
     {
+      "version": "1.5.0",
+      "name": "Lifeline",
+      "date": "December 2026",
+      "items": [
+        "Recovery keys: make one in Settings → My Account, and use “Forgot your password?” on the login screen if you ever need it",
+        "Recovering an account with 2FA still needs your authenticator code",
+        "Admins can give someone a temporary password (and turn off their 2FA if they lost their phone)",
+        "Delete your account from Settings, optionally with all your messages; servers you own pass to the longest-standing member",
+        "App builds are faster and retry if a download server is busy"
+      ]
+    },
+    {
       "version": "1.4.0",
       "name": "Bookmark",
       "date": "December 2026",

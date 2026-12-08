@@ -27,6 +27,8 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+          # keep Gradle's downloads between builds (fewer requests to Maven, faster builds)
+          cache: gradle
 
       - name: Check signing key is set up
         env:
@@ -48,7 +50,8 @@ jobs:
           CHAT_URL: ${{ vars.CHAT_URL }}
         run: |
           chmod +x gradlew
-          ./gradlew --no-daemon assembleRelease
+          # retry once if a download server is briefly unavailable (e.g. Maven "429 Too Many Requests")
+          ./gradlew --no-daemon assembleRelease || { echo "retrying in 60s"; sleep 60; ./gradlew --no-daemon assembleRelease; }
           cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/tmc-chatz.apk"
 
       - name: Publish release

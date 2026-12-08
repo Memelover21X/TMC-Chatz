@@ -158,6 +158,7 @@ const ADDED_COLUMNS = [
   ["users", "admin", "INTEGER NOT NULL DEFAULT 0"], // site admin
   ["users", "banned_at", "INTEGER"],
   ["users", "ban_reason", "TEXT"],
+  ["users", "reset_key", "TEXT"], // hash of the account recovery key
   ["server_members", "role", "TEXT NOT NULL DEFAULT 'member'"], // member | mod (the owner is servers.owner_id)
 ];
 
@@ -691,6 +692,7 @@ export class Hub extends DurableObject {
       twoFactor: !!u.totp_secret,
       turboSince: u.turbo_since,
       recoveryCodesLeft: u.recovery ? JSON.parse(u.recovery).length : 0,
+      hasRecoveryKey: !!u.reset_key,
       blocked: this.all("SELECT blocked FROM blocks WHERE blocker = ?", u.id).map((r) => r.blocked),
     };
   }
@@ -844,6 +846,7 @@ export class Hub extends DurableObject {
     if (path === "/api/register" && method === "POST") return this.register(await readJson(req));
     if (path === "/api/login" && method === "POST") return this.login(await readJson(req));
     if (path === "/api/login/2fa" && method === "POST") return this.login2fa(await readJson(req));
+    if (path === "/api/recover" && method === "POST") return this.recover(await readJson(req));
 
     const s = await this.session(req);
     if (!s) fail(401, "not logged in");
@@ -862,6 +865,8 @@ export class Hub extends DurableObject {
     if (img && method === "POST") return this.upload(req, u, img[1]);
     if (img && method === "DELETE") return this.removeImage(u, img[1]);
     if (path === "/api/me/password" && method === "POST") return this.changePassword(u, s, await readJson(req));
+    if (path === "/api/me/recovery-key" && method === "POST") return this.newRecoveryKey(u);
+    if (path === "/api/me/delete" && method === "POST") return this.deleteAccount(u, await readJson(req));
     if (path === "/api/me/2fa/setup" && method === "POST") return this.setup2fa(u);
     if (path === "/api/me/2fa/enable" && method === "POST") return this.enable2fa(u, await readJson(req));
     if (path === "/api/me/2fa/disable" && method === "POST") return this.disable2fa(u, await readJson(req));
@@ -981,6 +986,95 @@ export class Hub extends DurableObject {
       return true;
     }
     return false;
+  }
+
+  // ----- account recovery (no email needed) -----
+  static normalizeKey(k) {
+    return String(k ?? "").toUpperCase().replace(/[^A-Z2-7]/g, "");
+  }
+  /** a new one-time recovery key, shown once; only its hash is stored */
+  async newRecoveryKey(u) {
+    const raw = base32(randomBytes(13)).slice(0, 20);
+    this.sql.exec("UPDATE users SET reset_key = ? WHERE id = ?", await sha256hex(raw), u.id);
+    this.pushUser(u.id);
+    return json({ key: raw.match(/.{5}/g).join("-") });
+  }
+
+  /** forgot password: username + recovery key (+ 2FA code if it's on) -> new password */
+  async recover(b) {
+    const username = String(b.username ?? "").trim().toLowerCase();
+    const lock = this.loginFails.get(username);
+    if (lock?.until > Date.now()) fail(429, "too many wrong tries, wait a few minutes ⏳");
+    const u = this.one("SELECT * FROM users WHERE username = ?", username);
+    const key = Hub.normalizeKey(b.key);
+    const ok = u && u.reset_key && key.length === 20 && u.reset_key === (await sha256hex(key));
+    if (!ok) {
+      const f = this.loginFails.get(username) || { count: 0, until: 0 };
+      if (++f.count >= 8) { f.count = 0; f.until = Date.now() + 10 * 60_000; }
+      this.loginFails.set(username, f);
+      fail(401, "that username and recovery key don't match");
+    }
+    if (u.banned_at) fail(403, "this account has been banned");
+    if (u.totp_secret && !(await this.checkSecondFactor(u, b.code))) fail(401, "2FA is on for this account: enter a code from your authenticator app (or a 2FA recovery code)");
+    const password = String(b.password ?? "");
+    if (password.length < 8) fail(400, "your new password needs at least 8 characters");
+    if (password.length > 200) fail(400, "that password is a bit too long");
+    this.loginFails.delete(username);
+    // the key is used up; everyone else is logged out
+    this.sql.exec("UPDATE users SET pass = ?, reset_key = NULL WHERE id = ?", await hashPassword(password), u.id);
+    this.sql.exec("DELETE FROM sessions WHERE user_id = ?", u.id);
+    this.closeSockets((a) => a.userId === u.id, 4001, "password reset");
+    return this.startSession(u.id);
+  }
+
+  /** delete your account. Owned servers go to the longest-standing member (or are deleted if empty). */
+  async deleteAccount(u, b) {
+    if (!(await checkPassword(String(b.password ?? ""), u.pass))) fail(401, "that password is wrong");
+    if (u.totp_secret && !(await this.checkSecondFactor(u, b.code))) fail(401, "enter a code from your authenticator app");
+    const id = u.id;
+    // servers you own
+    for (const sv of this.all("SELECT * FROM servers WHERE owner_id = ?", id)) {
+      const heir = this.one("SELECT user_id FROM server_members WHERE server_id = ? AND user_id != ? ORDER BY (role = 'mod') DESC, joined LIMIT 1", sv.id, id);
+      if (heir) {
+        this.sql.exec("UPDATE servers SET owner_id = ? WHERE id = ?", heir.user_id, sv.id);
+        this.sql.exec("UPDATE server_members SET role = 'member' WHERE server_id = ? AND user_id = ?", sv.id, heir.user_id);
+      } else {
+        for (const c of this.all("SELECT id FROM server_channels WHERE server_id = ?", sv.id)) this.deleteChat(`ch:${c.id}`);
+        this.sql.exec("DELETE FROM server_channels WHERE server_id = ?", sv.id);
+        this.sql.exec("DELETE FROM servers WHERE id = ?", sv.id);
+      }
+    }
+    const servers = this.all("SELECT server_id FROM server_members WHERE user_id = ?", id).map((r) => r.server_id);
+    this.sql.exec("DELETE FROM server_members WHERE user_id = ?", id);
+    // group chats you're in
+    const groups = this.all("SELECT group_id FROM group_members WHERE user_id = ?", id).map((r) => r.group_id);
+    this.sql.exec("DELETE FROM group_members WHERE user_id = ?", id);
+    for (const g of groups) {
+      const left = this.all("SELECT user_id FROM group_members WHERE group_id = ?", g);
+      if (!left.length) {
+        this.deleteChat(`g:${g}`);
+        this.sql.exec("DELETE FROM group_chats WHERE id = ?", g);
+      } else this.sql.exec("UPDATE group_chats SET owner_id = ? WHERE id = ? AND owner_id = ?", left[0].user_id, g, id);
+    }
+    const friends = this.friendsOf(id).map((f) => f.userId);
+    this.sql.exec("DELETE FROM friendships WHERE a = ? OR b = ?", id, id);
+    this.sql.exec("DELETE FROM blocks WHERE blocker = ? OR blocked = ?", id, id);
+    this.sql.exec("DELETE FROM read_states WHERE user_id = ?", id);
+    this.sql.exec("DELETE FROM tickets WHERE user_id = ?", id);
+    this.sql.exec("DELETE FROM sessions WHERE user_id = ?", id);
+    if (b.deleteMessages) {
+      for (const row of this.all("SELECT * FROM messages WHERE user_id = ?", id)) this.removeMessage(row);
+    }
+    for (const m of this.all("SELECT id FROM media WHERE user_id = ? AND (kind = 'profile' OR channel IS NULL OR ?)", id, b.deleteMessages ? 1 : 0)) this.deleteMedia(m.id);
+    this.sql.exec("DELETE FROM users WHERE id = ?", id);
+    // let everyone else know
+    this.closeSockets((a) => a.userId === id, 4001, "account deleted");
+    this.broadcast({ type: "user_removed", id });
+    for (const sid of servers) this.pushServer(sid);
+    for (const g of groups) this.pushGroup(g);
+    this.pushFriends(...friends);
+    this.enforceVoiceAccess();
+    return json({ ok: true }, 200, { "Set-Cookie": sessionCookie("", 0) });
   }
 
   async changePassword(u, s, b) {
@@ -1492,6 +1586,21 @@ export class Hub extends DurableObject {
           type: "admin_users",
           users: rows.map((r) => ({ ...this.publicUser(r), banReason: r.ban_reason, bannedAt: r.banned_at, envAdmin: this.adminNames().includes(r.username) })),
         }));
+        return;
+      }
+
+      case "admin_reset_password": {
+        if (!this.isAdmin(u)) return;
+        const t = this.user(String(d.userId ?? ""));
+        if (!t || t.id === u.id) return err("change your own password in My Account");
+        const temp = base32(randomBytes(8)).slice(0, 12).toLowerCase();
+        this.sql.exec(
+          `UPDATE users SET pass = ?${d.remove2fa ? ", totp_secret = NULL, totp_pending = NULL, recovery = NULL" : ""} WHERE id = ?`,
+          await hashPassword(temp), t.id,
+        );
+        this.sql.exec("DELETE FROM sessions WHERE user_id = ?", t.id);
+        this.closeSockets((a) => a.userId === t.id, 4001, "password reset");
+        ws.send(JSON.stringify({ type: "admin_temp_password", username: t.username, password: temp, removed2fa: !!d.remove2fa }));
         return;
       }
 
