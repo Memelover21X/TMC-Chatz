@@ -186,6 +186,8 @@ const ADDED_COLUMNS = [
   ["messages", "embed", "TEXT"], // link preview (JSON)
   ["media", "duration", "INTEGER"], // voice messages, in ms
   ["servers", "icon", "TEXT"], // media id
+  ["users", "stripe_customer", "TEXT"],
+  ["users", "stripe_subscription", "TEXT"],
   ["server_members", "role", "TEXT NOT NULL DEFAULT 'member'"], // member | mod (the owner is servers.owner_id)
 ];
 
@@ -206,7 +208,19 @@ export default {
     }
     return env.ASSETS.fetch(request);
   },
+
+  // nightly backup to R2 (only if a BACKUPS bucket is connected, see README)
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(env.HUB.get(env.HUB.idFromName("main")).backupToR2());
+  },
 };
+
+/** base64 for big buffers (String.fromCharCode(...) overflows the stack past ~100k bytes) */
+function bytesToB64(u8) {
+  let s = "";
+  for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+  return btoa(s);
+}
 
 // ---------------------------------------------------------------------------
 // Android APK download. Phone browsers often choke on GitHub's redirect chain
@@ -794,6 +808,7 @@ export class Hub extends DurableObject {
       turboSince: u.turbo_since,
       recoveryCodesLeft: u.recovery ? JSON.parse(u.recovery).length : 0,
       hasRecoveryKey: !!u.reset_key,
+      turboBilling: !!u.stripe_subscription,
       blocked: this.all("SELECT blocked FROM blocks WHERE blocker = ?", u.id).map((r) => r.blocked),
     };
   }
@@ -981,12 +996,17 @@ export class Hub extends DurableObject {
     }
 
     if (path === "/api/config" && method === "GET") {
-      return json({ inviteRequired: !!this.env.INVITE_CODE, featureVersion: this.featureVersion(), gifSearch: !!this.env.TENOR_API_KEY });
+      return json({
+        inviteRequired: !!this.env.INVITE_CODE, featureVersion: this.featureVersion(), gifSearch: !!this.env.TENOR_API_KEY,
+        turboPaid: this.stripeReady(), turboPrice: this.env.TURBO_PRICE_LABEL || null,
+      });
     }
     if (path === "/api/register" && method === "POST") return this.register(await readJson(req));
     if (path === "/api/login" && method === "POST") return this.login(await readJson(req));
     if (path === "/api/login/2fa" && method === "POST") return this.login2fa(await readJson(req));
     if (path === "/api/recover" && method === "POST") return this.recover(await readJson(req));
+    // Stripe calls this (no login; checked by its signature instead)
+    if (path === "/api/stripe/webhook" && method === "POST") return this.stripeWebhook(req);
 
     const s = await this.session(req);
     if (!s) fail(401, "not logged in");
@@ -1027,6 +1047,35 @@ export class Hub extends DurableObject {
     if (path === "/api/me/2fa/enable" && method === "POST") return this.enable2fa(u, await readJson(req));
     if (path === "/api/me/2fa/disable" && method === "POST") return this.disable2fa(u, await readJson(req));
     if (path === "/api/turbo" && method === "POST") return this.setTurbo(u, await readJson(req));
+    if (path === "/api/turbo/checkout" && method === "POST") return this.turboCheckout(u, url.origin);
+    if (path === "/api/turbo/portal" && method === "POST") return this.turboPortal(u, url.origin);
+    // ----- backups (site admins) -----
+    if (path.startsWith("/api/admin/")) {
+      if (!this.isAdmin(u)) fail(403, "admins only");
+      if (path === "/api/admin/backup" && method === "GET") {
+        return new Response(this.exportStream(), { headers: {
+          "content-type": "application/x-ndjson; charset=utf-8",
+          "content-disposition": `attachment; filename="tmc-chatz-backup-${new Date().toISOString().slice(0, 10)}.ndjson"`,
+          "cache-control": "no-store",
+        } });
+      }
+      if (path === "/api/admin/restore" && method === "POST") {
+        if (url.searchParams.get("confirm") !== "RESTORE") fail(400, "type RESTORE to confirm");
+        return json(await this.restore(req.body));
+      }
+      if (path === "/api/admin/backups" && method === "GET") {
+        if (!this.env.BACKUPS) return json({ enabled: false, backups: [] });
+        const list = await this.env.BACKUPS.list({ prefix: "tmc-chatz-" });
+        return json({ enabled: true, backups: list.objects.map((o) => ({ key: o.key, size: o.size, at: o.uploaded })).sort((a, b) => (a.key < b.key ? 1 : -1)) });
+      }
+      if (path === "/api/admin/backups/run" && method === "POST") return json(await this.backupToR2());
+      const dl = path.match(/^\/api\/admin\/backups\/(tmc-chatz-[\w.-]+\.ndjson)$/);
+      if (dl && method === "GET" && this.env.BACKUPS) {
+        const obj = await this.env.BACKUPS.get(dl[1]);
+        if (!obj) fail(404, "no such backup");
+        return new Response(obj.body, { headers: { "content-type": "application/x-ndjson", "content-disposition": `attachment; filename="${dl[1]}"` } });
+      }
+    }
     const media = path.match(/^\/api\/media\/([A-Za-z0-9_-]{1,40})$/);
     if (media && method === "GET") return this.serveMedia(media[1], u);
     if (path === "/api/attachments" && method === "POST") return this.uploadAttachment(req, u, url);
@@ -1445,8 +1494,82 @@ export class Hub extends DurableObject {
     this.sql.exec("DELETE FROM media WHERE id = ?", id);
   }
 
+  // ----- TMC Turbo payments (Stripe, optional) -----
+  stripeReady() {
+    return !!(this.env.STRIPE_SECRET_KEY && this.env.STRIPE_PRICE_ID && this.env.STRIPE_WEBHOOK_SECRET);
+  }
+  async stripe(path, params) {
+    const r = await fetch(`${this.env.STRIPE_API_BASE || "https://api.stripe.com"}/v1/${path}`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${this.env.STRIPE_SECRET_KEY}`, "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams(params),
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) fail(502, data.error?.message || "the payment provider had a problem, try again");
+    return data;
+  }
+  async turboCheckout(u, origin) {
+    if (!this.stripeReady()) fail(400, "payments aren't set up");
+    if (u.stripe_subscription && u.turbo_since) fail(400, "you're already subscribed ⚡");
+    const params = {
+      mode: "subscription",
+      "line_items[0][price]": this.env.STRIPE_PRICE_ID,
+      "line_items[0][quantity]": "1",
+      client_reference_id: u.id,
+      "metadata[user_id]": u.id,
+      "subscription_data[metadata][user_id]": u.id,
+      success_url: `${origin}/#turbo-success`,
+      cancel_url: `${origin}/#turbo-cancel`,
+      allow_promotion_codes: "true",
+    };
+    if (u.stripe_customer) params.customer = u.stripe_customer;
+    const session = await this.stripe("checkout/sessions", params);
+    return json({ url: session.url });
+  }
+  async turboPortal(u, origin) {
+    if (!this.stripeReady() || !u.stripe_customer) fail(400, "there's no subscription to manage");
+    const session = await this.stripe("billing_portal/sessions", { customer: u.stripe_customer, return_url: `${origin}/` });
+    return json({ url: session.url });
+  }
+  /** Stripe tells us about payments here. Checked with the webhook signing secret. */
+  async stripeWebhook(req) {
+    if (!this.stripeReady()) fail(404, "not found");
+    const body = await req.text();
+    const header = req.headers.get("stripe-signature") || "";
+    const t = Number((header.match(/(?:^|,)t=(\d+)/) || [])[1]);
+    const sigs = header.split(",").filter((kv) => kv.startsWith("v1=")).map((kv) => kv.slice(3));
+    if (!t || Math.abs(Date.now() / 1000 - t) > 300 || !sigs.length) fail(400, "bad signature");
+    const key = await crypto.subtle.importKey("raw", enc.encode(this.env.STRIPE_WEBHOOK_SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+    const mac = new Uint8Array(await crypto.subtle.sign("HMAC", key, enc.encode(`${t}.${body}`)));
+    const want = [...mac].map((b) => b.toString(16).padStart(2, "0")).join("");
+    const ok = sigs.some((s) => s.length === want.length && crypto.subtle.timingSafeEqual(enc.encode(s), enc.encode(want)));
+    if (!ok) fail(400, "bad signature");
+
+    const event = JSON.parse(body);
+    const obj = event.data?.object || {};
+    const setTurbo = (userId, on, extra = {}) => {
+      const u = userId && this.user(userId);
+      if (!u) return;
+      this.sql.exec(
+        "UPDATE users SET turbo_since = ?, stripe_customer = COALESCE(?, stripe_customer), stripe_subscription = ? WHERE id = ?",
+        on ? u.turbo_since || Date.now() : null, extra.customer ?? null, on ? extra.subscription ?? u.stripe_subscription : null, u.id,
+      );
+      this.pushUser(u.id);
+    };
+    if (event.type === "checkout.session.completed" && obj.mode === "subscription") {
+      setTurbo(obj.client_reference_id || obj.metadata?.user_id, true, { customer: obj.customer, subscription: obj.subscription });
+    } else if (event.type?.startsWith("customer.subscription.")) {
+      const userId = obj.metadata?.user_id || this.one("SELECT id FROM users WHERE stripe_customer = ?", obj.customer)?.id;
+      const active = event.type !== "customer.subscription.deleted" && ["active", "trialing", "past_due"].includes(obj.status);
+      setTurbo(userId, active, { customer: obj.customer, subscription: obj.id });
+    }
+    return json({ received: true });
+  }
+
   setTurbo(u, b) {
-    // Payments aren't wired up yet: activating is free and instant.
+    // With Stripe set up, Turbo comes from a subscription (free Turbo from before keeps working)
+    if (this.stripeReady() && b.active && !u.turbo_since) fail(402, "TMC Turbo is a paid subscription now: use Subscribe");
+    if (this.stripeReady() && !b.active && u.stripe_subscription) fail(400, "cancel your subscription from “Manage Billing”");
     const on = !!b.active;
     this.sql.exec("UPDATE users SET turbo_since = ? WHERE id = ?", on ? u.turbo_since || Date.now() : null, u.id);
     this.pushUser(u.id);
@@ -2212,6 +2335,111 @@ export class Hub extends DurableObject {
        ON CONFLICT (user_id, channel) DO UPDATE SET last_read = MAX(last_read, excluded.last_read)`,
       u.id, channel, ts,
     );
+  }
+
+  // ----- backups -----
+  backupTables() {
+    return this.all("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY name").map((r) => r.name);
+  }
+  /** everything, as newline-delimited JSON (one row per line; binary data as base64), streamed so memory stays low */
+  exportStream() {
+    const tables = this.backupTables();
+    const encode = (v) => (v instanceof ArrayBuffer ? { $b64: bytesToB64(new Uint8Array(v)) } : v);
+    const self = this;
+    function* lines() {
+      yield JSON.stringify({ format: "tmc-chatz-backup", version: 1, created: Date.now(), tables }) + "\n";
+      for (const table of tables) {
+        const batch = /media/.test(table) ? 4 : 200; // picture tables have big rows
+        for (let offset = 0; ; offset += batch) {
+          const rows = self.all(`SELECT * FROM "${table}" ORDER BY rowid LIMIT ? OFFSET ?`, batch, offset);
+          if (!rows.length) break;
+          yield rows.map((row) => JSON.stringify({ t: table, r: Object.fromEntries(Object.entries(row).map(([k, v]) => [k, encode(v)])) })).join("\n") + "\n";
+          if (rows.length < batch) break;
+        }
+      }
+    }
+    const it = lines();
+    return new ReadableStream({
+      pull(controller) {
+        const { value, done } = it.next();
+        if (done) controller.close();
+        else controller.enqueue(enc.encode(value));
+      },
+    });
+  }
+  /** replace everything with a backup (admins only) */
+  async restore(body) {
+    if (!body) fail(400, "no backup file");
+    const known = new Set(this.backupTables());
+    const columns = new Map([...known].map((t) => [t, new Set(this.all(`PRAGMA table_info("${t}")`).map((c) => c.name))]));
+    const reader = body.pipeThrough(new TextDecoderStream()).getReader();
+    let buf = "", header = null, rows = 0, skipped = 0;
+    const handle = (line) => {
+      if (!line.trim()) return;
+      const item = JSON.parse(line);
+      if (!header) {
+        if (item.format !== "tmc-chatz-backup") fail(400, "that isn't a TMC Chatz backup");
+        header = item;
+        for (const t of item.tables) if (known.has(t)) this.sql.exec(`DELETE FROM "${t}"`);
+        return;
+      }
+      const cols = columns.get(item.t);
+      if (!cols) { skipped++; return; }
+      const entries = Object.entries(item.r).filter(([k]) => cols.has(k))
+        .map(([k, v]) => [k, v && typeof v === "object" && "$b64" in v ? unb64(v.$b64) : v]);
+      this.sql.exec(`INSERT OR REPLACE INTO "${item.t}" (${entries.map(([k]) => `"${k}"`).join(",")}) VALUES (${entries.map(() => "?").join(",")})`, ...entries.map(([, v]) => v));
+      rows++;
+    };
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (value) buf += value;
+      let nl;
+      while ((nl = buf.indexOf("\n")) >= 0) {
+        handle(buf.slice(0, nl));
+        buf = buf.slice(nl + 1);
+      }
+      if (done) break;
+    }
+    handle(buf);
+    if (!header) fail(400, "that file is empty");
+    // everyone reconnects to pick up the restored data
+    this.closeSockets(() => true, 4000, "restored");
+    return { ok: true, rows, skipped, created: header.created };
+  }
+  /** nightly: stream a backup into the R2 bucket (in parts), keep the newest 14 */
+  async backupToR2() {
+    const bucket = this.env.BACKUPS;
+    if (!bucket) return { ok: false, reason: "no BACKUPS bucket connected" };
+    const key = `tmc-chatz-${new Date().toISOString().replace(/[:]/g, "-").slice(0, 19)}.ndjson`;
+    const upload = await bucket.createMultipartUpload(key, { httpMetadata: { contentType: "application/x-ndjson" } });
+    const parts = [];
+    let chunk = [], size = 0;
+    const flush = async () => {
+      if (!size) return;
+      const data = new Uint8Array(size);
+      let o = 0;
+      for (const c of chunk) { data.set(c, o); o += c.length; }
+      parts.push(await upload.uploadPart(parts.length + 1, data));
+      chunk = []; size = 0;
+    };
+    try {
+      const reader = this.exportStream().getReader();
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        chunk.push(value);
+        size += value.length;
+        if (size >= 8 * 1024 * 1024) await flush(); // R2 parts must be ≥ 5 MB (except the last)
+      }
+      await flush();
+      await upload.complete(parts);
+    } catch (e) {
+      await upload.abort().catch(() => {});
+      throw e;
+    }
+    const all = (await bucket.list({ prefix: "tmc-chatz-" })).objects.map((o) => o.key).sort().reverse();
+    for (const old of all.slice(14)) await bucket.delete(old);
+    return { ok: true, key };
   }
 
   // ----- push notifications -----

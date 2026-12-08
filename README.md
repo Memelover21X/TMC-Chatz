@@ -141,6 +141,38 @@ Notifications → Turn On. The server makes its own Web Push keys and encrypts e
 Notifications go out for DMs, group chats, @mentions, replies, friend requests and calls, but not while you're
 looking at the app, and not for muted chats (except mentions).
 
+## Backups
+
+Site admins can **download a full backup** (accounts, messages, servers, pictures) and **restore** one from
+Settings → Admin → Backups. Keep backup files private: they include password hashes.
+
+**Automatic nightly backups** (optional) go to R2, Cloudflare's file storage, keeping the newest 14:
+
+1. `npx wrangler r2 bucket create tmc-chatz-backups`
+2. In `wrangler.toml`, remove the `#` from the three `[[r2_buckets]]` lines near the bottom, then deploy.
+
+## TMC Turbo payments (optional, Stripe)
+
+Without this, Turbo stays free and one-click. With it, Turbo becomes a Stripe subscription (people who already
+had free Turbo keep it):
+
+1. In the [Stripe dashboard](https://dashboard.stripe.com): **Product catalogue → Add product** "TMC Turbo" with a
+   **recurring monthly price**. Copy its **Price ID** (`price_…`).
+2. **Developers → API keys**: copy the **Secret key** (`sk_…`).
+3. **Developers → Webhooks → Add endpoint**: `https://<your chat address>/api/stripe/webhook`, with the events
+   `checkout.session.completed`, `customer.subscription.created`, `customer.subscription.updated` and
+   `customer.subscription.deleted`. Copy its **Signing secret** (`whsec_…`).
+4. **Settings → Billing → Customer portal**: turn it on (that's where people cancel or change their card).
+5. Give the chat server the keys:
+   ```bash
+   npx wrangler secret put STRIPE_SECRET_KEY
+   npx wrangler secret put STRIPE_PRICE_ID
+   npx wrangler secret put STRIPE_WEBHOOK_SECRET
+   npx wrangler secret put TURBO_PRICE_LABEL   # optional, shown on the button, e.g. £2.99/month
+   ```
+
+Use Stripe's **test mode** keys first to try it with a test card (4242 4242 4242 4242).
+
 ## GIF search (optional)
 
 The GIF tab in the emoji picker uses Tenor. Get a free API key (Google Cloud console → enable the **Tenor API** →

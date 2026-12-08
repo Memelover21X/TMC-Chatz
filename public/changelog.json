@@ -1,6 +1,16 @@
 {
   "releases": [
     {
+      "version": "2.1.0",
+      "name": "Vault",
+      "date": "December 2026",
+      "items": [
+        "Admins can download a full backup and restore one (Settings → Admin → Backups)",
+        "Optional automatic nightly backups, keeping the last two weeks",
+        "TMC Turbo can become a real subscription through Stripe, with a Manage Billing page. Free Turbo from before keeps working"
+      ]
+    },
+    {
       "version": "2.0.0",
       "name": "Beacon",
       "date": "December 2026",

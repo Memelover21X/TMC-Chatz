@@ -2449,12 +2449,24 @@
     const search = h("input", { class: "input", id: "admin-search", placeholder: "search by username or name", autocomplete: "off" });
     let t;
     search.addEventListener("input", () => { clearTimeout(t); t = setTimeout(() => send({ type: "admin_users", query: search.value }), 250); });
-    setTimeout(() => send({ type: "admin_users", query: "" }), 0);
+    setTimeout(() => { send({ type: "admin_users", query: "" }); renderAutoBackups(); }, 0);
     return [
       h("h2", { text: "🛡️ Admin" }),
       h("p", { class: "hint", text: "Site admins can ban accounts, delete any message they can see (including in #globals), and make other admins." }),
       h("div", { class: "field" }, search),
       h("div", { id: "admin-users", class: "admin-users" }, h("p", { class: "hint", text: "loading…" })),
+      h("h3", { text: "💾 Backups" }),
+      h("div", { class: "section-box" },
+        h("div", {}, h("div", { class: "section-label", text: "Download a backup" }),
+          h("p", { text: "Everything (accounts, messages, servers, pictures) in one file. Keep it private: it includes password hashes." })),
+        h("a", { class: "btn brand", href: "/api/admin/backup", download: "", text: "⬇️ Download" })),
+      h("div", { class: "pc-sep" }),
+      h("div", { class: "section-box" },
+        h("div", {}, h("div", { class: "section-label", text: "Restore from a backup" }),
+          h("p", { text: "Replaces EVERYTHING with the backup's contents. Everyone gets reconnected." })),
+        h("button", { class: "btn outline-danger", text: "♻️ Restore…", onclick: restoreDialog })),
+      h("div", { class: "pc-sep" }),
+      h("div", { id: "auto-backups" }, h("p", { class: "hint", text: "checking automatic backups…" })),
     ];
   }
 
@@ -2464,6 +2476,52 @@
       h("p", { text: "They'll be logged out everywhere and get a temporary password from you. Tell them to change it in Settings → My Account." }),
       h("label", { class: "check-row" }, no2fa, h("span", { text: "Also turn off their 2FA (if they lost their phone)" })),
     ], [{ text: "Cancel" }, { text: "Reset Password", cls: "danger", run: () => send({ type: "admin_reset_password", userId: u.id, remove2fa: no2fa.checked }) }]);
+  }
+
+  function restoreDialog() {
+    $("#file-pick")?.remove();
+    const inp = h("input", { type: "file", id: "file-pick", class: "hidden", accept: ".ndjson,application/x-ndjson,application/json,text/plain" });
+    document.body.append(inp);
+    inp.addEventListener("change", () => {
+      const file = inp.files[0];
+      inp.remove();
+      if (!file) return;
+      const confirmBox = h("input", { class: "input", placeholder: "type RESTORE" });
+      const err = h("p", { class: "form-error" });
+      modal("Restore this backup?", [
+        h("p", { text: `${file.name} (${fmtSize(file.size)}). This replaces every account, message, server and picture with what's in the file. It can't be undone, so download a backup of the current data first.` }),
+        field("Type RESTORE to confirm", confirmBox), err,
+      ], [{ text: "Cancel" }, { text: "Restore", cls: "danger", run: async () => {
+        if (confirmBox.value !== "RESTORE") { err.textContent = "type RESTORE (in capitals) to confirm"; return false; }
+        try {
+          const r = await api("/api/admin/restore?confirm=RESTORE", { method: "POST", raw: file });
+          toast(`restored ${r.rows} rows ✅ reloading…`);
+          setTimeout(() => location.reload(), 1500);
+        } catch (e) { err.textContent = e.message; return false; }
+      } }]);
+    });
+    inp.click();
+  }
+
+  async function renderAutoBackups() {
+    const box = $("#auto-backups");
+    if (!box) return;
+    try {
+      const r = await api("/api/admin/backups");
+      if (!r.enabled) return fill(box, h("p", { class: "hint", text: "Automatic nightly backups are off. Connect an R2 bucket to turn them on (see the README)." }));
+      fill(box,
+        h("div", { class: "section-box" },
+          h("div", {}, h("div", { class: "section-label", text: "Automatic backups" }), h("p", { text: "Every night, the newest 14 are kept." })),
+          h("button", { class: "btn", text: "Back Up Now", onclick: async (e) => {
+            e.currentTarget.disabled = true;
+            try { await api("/api/admin/backups/run", { method: "POST", body: {} }); toast("backed up ✅"); renderAutoBackups(); } catch (ex) { toast(ex.message); }
+          } })),
+        h("div", { class: "result-list" }, ...r.backups.map((b) => h("a", { class: "result-row", href: `/api/admin/backups/${b.key}`, download: "" },
+          h("span", { text: "💾" }), h("div", { class: "result-body" }, h("div", { class: "result-head", text: b.key }), h("div", { class: "hint", text: `${fmtSize(b.size)} · ${stamp(new Date(b.at).getTime())}` })))),
+          r.backups.length ? null : h("p", { class: "hint", text: "no backups yet" })));
+    } catch (e) {
+      fill(box, h("p", { class: "hint", text: e.message }));
+    }
   }
 
   function renderAdminUsers(users) {
@@ -3029,15 +3087,38 @@
           ? h("div", { class: "turbo-active" },
               h("b", { text: `Active since ${dateFmt.format(new Date(me.turboSince))}` }),
               h("button", { class: "btn", text: "Customise Profile", onclick: () => showTab("profile") }))
-          : h("div", {},
-              h("button", { class: "btn", text: "Activate Turbo", onclick: activateTurbo }),
-              h("div", { class: "turbo-price" }, "Monthly subscription — ", h("b", { text: "FREE for now" }), ". One click, no card needed."))),
+          : S.turboPaid
+            ? h("div", {},
+                h("button", { class: "btn", text: `Subscribe${S.turboPrice ? ` · ${S.turboPrice}` : ""}`, onclick: subscribeTurbo }),
+                h("div", { class: "turbo-price", text: "Secure checkout by Stripe. Cancel any time." }))
+            : h("div", {},
+                h("button", { class: "btn", text: "Activate Turbo", onclick: activateTurbo }),
+                h("div", { class: "turbo-price" }, "Monthly subscription — ", h("b", { text: "FREE for now" }), ". One click, no card needed."))),
       h("div", { class: "perks" }, ...perks.map(([ico, title, desc]) => h("div", { class: "perk" }, h("div", { class: "ico", text: ico }), h("h4", { text: title }), h("p", { text: desc })))),
       me.turbo
-        ? h("div", { style: { marginTop: "32px" } },
-            h("button", { class: "btn outline-danger", text: "Cancel Turbo", onclick: cancelTurboDialog }))
+        ? h("div", { style: { marginTop: "32px" } }, me.turboBilling
+            ? h("button", { class: "btn", text: "💳 Manage Billing", onclick: manageBilling })
+            : h("button", { class: "btn outline-danger", text: "Cancel Turbo", onclick: cancelTurboDialog }))
         : null,
     ];
+  }
+
+  async function subscribeTurbo() {
+    try {
+      const r = await api("/api/turbo/checkout", { method: "POST", body: {} });
+      if (inAndroidApp) toast("opening Stripe checkout in your browser…");
+      location.href = r.url; // Stripe's page (the app opens it in your browser)
+    } catch (e) {
+      toast(e.message);
+    }
+  }
+  async function manageBilling() {
+    try {
+      const r = await api("/api/turbo/portal", { method: "POST", body: {} });
+      location.href = r.url;
+    } catch (e) {
+      toast(e.message);
+    }
   }
 
   async function activateTurbo() {
@@ -3735,6 +3816,12 @@
   // Boot
   // =====================================================================
   (async () => {
+    const back = location.hash.match(/^#turbo-(success|cancel)$/);
+    if (back) {
+      history.replaceState(null, "", "#globals");
+      setTimeout(() => toast(back[1] === "success" ? "thanks for subscribing! ⚡ Turbo switches on in a moment" : "checkout cancelled, no charge made"), 1200);
+      if (back[1] === "success") setTimeout(() => confetti(["⚡", "✨", "💖", "🎉", "🚀"]), 1500);
+    }
     const inv = decodeURIComponent(location.hash.slice(1)).match(/^invite\/([a-z0-9]{6,16})$/i);
     if (inv) pendingInvite = inv[1];
     if (inAndroidApp) $$(".android-link").forEach((e) => e.classList.add("hidden"));
@@ -3742,6 +3829,8 @@
       const cfg = await api("/api/config");
       featureVersion = cfg.featureVersion || null;
       S.gifSearch = !!cfg.gifSearch;
+      S.turboPaid = !!cfg.turboPaid;
+      S.turboPrice = cfg.turboPrice;
       $("#register-form .invite").classList.toggle("hidden", !cfg.inviteRequired);
       $("#register-form [name=invite]").required = !!cfg.inviteRequired;
     } catch { /* ignore */ }

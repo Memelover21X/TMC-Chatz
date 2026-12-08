@@ -29,3 +29,15 @@ deleted_classes = ["ChatRoom", "ChannelList"]
 
 # Optional: require an invite code to sign up. Set it as a secret:
 #   npx wrangler secret put INVITE_CODE
+
+# Nightly backup (03:17 UTC). Does nothing unless a BACKUPS bucket is connected below.
+[triggers]
+crons = ["17 3 * * *"]
+
+# Optional: automatic nightly backups to R2 (Cloudflare's file storage). First create the bucket:
+#   npx wrangler r2 bucket create tmc-chatz-backups
+# then remove the # from these three lines and deploy:
+# [[r2_buckets]]
+# binding = "BACKUPS"
+# bucket_name = "tmc-chatz-backups"
+
