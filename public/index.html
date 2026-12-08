@@ -97,6 +97,9 @@
         <button class="icon-btn hidden" id="call-video-btn" title="Start Video Call">📹</button>
         <button class="icon-btn chan-menu hidden" id="chan-menu-btn" title="Settings">⚙️</button>
         <span id="conn" class="conn"></span>
+        <button class="icon-btn hidden" id="search-btn" title="Search">🔍</button>
+        <button class="icon-btn hidden" id="pins-btn" title="Pinned Messages">📌</button>
+        <button class="icon-btn hidden" id="mute-chat-btn" title="Mute">🔔</button>
         <button class="icon-btn" id="members-btn" title="Member List">👥</button>
         <button class="header-me mobile-only" id="header-me" title="You"></button>
       </header>
@@ -107,6 +110,8 @@
           <div id="friends-view" class="friends-view hidden"></div>
           <div id="messages" class="messages"></div>
           <div class="composer-wrap">
+            <div id="jump-present" class="jump-present hidden">You're viewing older messages <button class="btn small-btn brand" id="jump-present-btn">Jump to Present</button></div>
+            <div id="reply-bar" class="reply-bar hidden"></div>
             <div id="attach-tray" class="attach-tray hidden"></div>
             <form id="composer" class="composer">
               <button type="button" class="icon-btn attach-btn" id="attach-btn" title="Send an image or GIF">➕</button>

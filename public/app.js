@@ -152,6 +152,22 @@
   /** can I remove this message? mine, site admin, or owner/mod of its server */
   const canRemove = (m) => m.userId === S.me.id || amAdmin() || (isServerChannel(m.channel) && isStaff(serverOfChannel(m.channel)));
   const revealed = new Set(); // blocked people's messages you chose to show
+  S.replyTo = null; // the message you're replying to
+  S.mutes = {}; // chat key or "server:<id>" -> until (null = until you unmute)
+  S.detached = new Set(); // chats where you're looking at older messages (from search / a reply jump)
+  const muteActive = (k) => k in S.mutes && (S.mutes[k] === null || S.mutes[k] > Date.now());
+  /** muted directly, or its server is muted */
+  function isMuted(key) {
+    if (muteActive(key)) return true;
+    const sv = isServerChannel(key) ? serverOfChannel(key) : null;
+    return !!sv && muteActive(`server:${sv.id}`);
+  }
+  /** who can pin: anyone in DMs/groups, owners/mods in servers, admins in #globals */
+  function canPinHere(channel) {
+    if (channel === GLOBAL) return amAdmin();
+    if (isServerChannel(channel)) return isStaff(serverOfChannel(channel)) || amAdmin();
+    return isDm(channel) || isGroup(channel);
+  }
   const validChannel = (c) => c === GLOBAL || c === "friends" || (isDm(c) && c.split(":").includes(S.me?.id)) ||
     (typeof c === "string" && ((c.startsWith("g:") && S.groups.has(c.slice(2))) || (c.startsWith("ch:") && !!serverOfChannel(c))));
 
@@ -436,6 +452,8 @@
         S.voice = new Map(Object.entries(m.voice || {}));
         // unread badges saved on the server (so they survive restarts and sync across devices)
         S.unread = new Set(Object.keys(m.unread || {}));
+        S.mutes = m.mutes || {};
+        S.detached.clear();
         S.mentions = new Map(Object.entries(m.unread || {}).filter(([, v]) => v.mentions > 0).map(([k, v]) => [k, v.mentions]));
         // reconnected mid-call: rejoin (everyone reconnects to us with fresh connections)
         if (S.call) {
@@ -498,6 +516,16 @@
       case "server_bans":
         renderServerBans(m);
         break;
+      case "mutes":
+        S.mutes = m.mutes;
+        renderChannels();
+        break;
+      case "pins":
+        renderPins(m);
+        break;
+      case "search":
+        renderSearch(m);
+        break;
       case "read": {
         // read on another device
         for (const c of m.channels) { S.unread.delete(c); S.mentions.delete(c); }
@@ -557,9 +585,19 @@
         break;
       }
       case "history": {
+        if (m.mode === "around") {
+          // jumped to an older message (search result, reply): show the messages around it
+          S.msgs.set(m.channel, m.messages);
+          S.hasMore.set(m.channel, m.hasMore);
+          m.hasNewer ? S.detached.add(m.channel) : S.detached.delete(m.channel);
+          if (m.channel === S.channel) { renderMessages(); renderJumpBar(); flashMessage(m.focus); }
+          break;
+        }
         const cur = S.msgs.get(m.channel) || [];
         S.msgs.set(m.channel, m.older ? [...m.messages, ...cur] : m.messages);
         S.hasMore.set(m.channel, m.hasMore);
+        if (!m.older) S.detached.delete(m.channel);
+        renderJumpBar();
         if (m.channel === S.channel) {
           if (m.older) {
             const box = $("#messages");
@@ -577,10 +615,13 @@
       case "message": {
         const msg = m.message;
         clearTyping(msg.channel, msg.userId);
-        if (S.msgs.has(msg.channel)) S.msgs.get(msg.channel).push(msg);
+        if (S.msgs.has(msg.channel) && !S.detached.has(msg.channel)) S.msgs.get(msg.channel).push(msg);
+        if (S.detached.has(msg.channel) && msg.channel === S.channel) { S.unread.add(msg.channel); renderJumpBar(); }
         const personal = isDm(msg.channel) || isGroup(msg.channel);
         if (personal) S.dms.set(msg.channel, msg.ts);
-        if (msg.channel === S.channel) {
+        if (msg.channel === S.channel && S.detached.has(msg.channel) && msg.userId === S.me.id) {
+          jumpToPresent();
+        } else if (msg.channel === S.channel && !S.detached.has(msg.channel)) {
           const atBottom = isNearBottom() || msg.userId === S.me.id;
           if (!document.hidden && msg.userId !== S.me.id) markRead(msg.channel);
           appendMessage(msg);
@@ -589,7 +630,8 @@
         } else {
           S.unread.add(msg.channel);
           // DMs and group chats always count; channels only for @mentions
-          if (msg.userId !== S.me.id && (personal || mentionsMe(msg.text))) {
+          const pingsMe = mentionsMe(msg.text) || msg.replyTo?.userId === S.me.id;
+          if (msg.userId !== S.me.id && ((personal && !isMuted(msg.channel)) || pingsMe)) {
             S.mentions.set(msg.channel, (S.mentions.get(msg.channel) || 0) + 1);
             if (personal && msg.kind !== "action") toast(`💬 ${nameOf(userOf(msg.userId))}${isGroup(msg.channel) ? ` in ${channelTitle(msg.channel)}` : ""}: ${msg.text ? msg.text.slice(0, 60) : "sent an image 🖼️"}`);
           }
@@ -704,7 +746,7 @@
   }
   const initials = (name) => name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => [...w][0]).join("").toUpperCase() || "?";
   const groupAvatar = (g, size) => h("div", { class: "group-av av", text: "👥", style: { width: size + "px", height: size + "px", background: hashColor(g.id, AVATAR_COLORS), fontSize: Math.round(size * 0.5) + "px" } });
-  const isUnread = (key) => S.unread.has(key) && key !== S.channel;
+  const isUnread = (key) => S.unread.has(key) && key !== S.channel && (!isMuted(key) || S.mentions.has(key));
   const owns = (sv) => sv && sv.ownerId === S.me.id;
 
   function renderRail() {
@@ -741,7 +783,7 @@
     header.classList.remove("clickable");
     const channelRow = (key, name, opts = {}) => {
       const mentions = S.mentions.get(key);
-      return h("li", { class: (key === S.channel ? "active" : "") + (isUnread(key) ? " unread" : ""), onclick: () => openChannel(key), title: opts.topic || name },
+      return h("li", { class: (key === S.channel ? "active" : "") + (isUnread(key) ? " unread" : "") + (isMuted(key) ? " muted-ch" : ""), onclick: () => openChannel(key), title: opts.topic || name },
         h("span", { class: "ch-hash", text: "#" }), h("span", { class: "ch-name", text: name }),
         mentions ? h("span", { class: "badge", text: mentions }) : null,
         opts.gear ? h("button", { class: "ch-gear", title: "Edit Channel", text: "⚙️", onclick: (e) => { e.stopPropagation(); opts.gear(); } }) : null);
@@ -786,8 +828,8 @@
           h("button", { class: "icon-btn small", title: "New Group Chat", text: "＋", onclick: () => newGroupDialog() })),
         h("ul", { class: "channel-list dm-list" },
           ...list.map(([key, v]) => {
-            const count = S.mentions.get(key);
-            const cls = "dm" + (key === S.channel ? " active" : "") + (isUnread(key) ? " unread" : "");
+            const count = isMuted(key) ? 0 : S.mentions.get(key);
+            const cls = "dm" + (key === S.channel ? " active" : "") + (isUnread(key) ? " unread" : "") + (isMuted(key) ? " muted-ch" : "");
             if (v.type === "dm") {
               const u = userOf(v.id);
               return h("li", { class: cls, onclick: () => openChannel(key), title: nameOf(u) },
@@ -858,6 +900,11 @@
     $("#input").placeholder = locked ? `you're not friends with ${channelTitle()} right now`
       : isDm(c) ? `Message @${channelTitle()}` : isGroup(c) ? `Message ${channelTitle()}` : `Message #${channelTitle()}`;
     renderVoiceButtons();
+    const textChat = c !== "friends" && !isVoiceChannel(c) && validChannel(c);
+    for (const id of ["#search-btn", "#pins-btn", "#mute-chat-btn"]) $(id).classList.toggle("hidden", !textChat);
+    $("#mute-chat-btn").textContent = isMuted(c) ? "🔕" : "🔔";
+    $("#mute-chat-btn").title = isMuted(c) ? "Unmute" : "Mute";
+    renderJumpBar();
     const prefix = isDm(c) ? "@" : c === "friends" || isGroup(c) ? "" : "#";
     if (!document.hidden) document.title = `${prefix}${channelTitle()} · TMC Chatz`;
   }
@@ -888,6 +935,7 @@
     S.mentions.delete(name);
     markRead(name);
     S.editing = null;
+    clearReply();
     if (!uploading && S.pending?.length) { for (const p of S.pending) URL.revokeObjectURL(p.url); S.pending = []; renderTray(); }
     history.replaceState(null, "", "#" + encodeURIComponent(name));
     renderChannels();
@@ -964,6 +1012,9 @@
 
   function serverMenu(sv, anchor) {
     const items = [{ icon: "👋", text: "Invite People", run: () => inviteDialog(sv) },
+      muteActive(`server:${sv.id}`)
+        ? { icon: "🔔", text: "Unmute Server", run: () => send({ type: "mute", target: `server:${sv.id}`, minutes: 0 }) }
+        : { icon: "🔕", text: "Mute Server", run: () => setTimeout(() => muteMenu(`server:${sv.id}`, $("#server-header")), 0) },
       { icon: "✅", text: "Mark as Read", run: () => {
         const keys = sv.channels.map((c) => c.key);
         send({ type: "read", channels: keys });
@@ -1330,7 +1381,7 @@
   }
 
   const isGrouped = (prev, m) =>
-    prev && prev.userId === m.userId && m.kind === "text" && prev.kind === "text" && m.ts - prev.ts < GROUP_WINDOW;
+    prev && !m.replyTo && prev.userId === m.userId && m.kind === "text" && prev.kind === "text" && m.ts - prev.ts < GROUP_WINDOW;
 
   function appendMessage(m) {
     const list = S.msgs.get(S.channel) || [];
@@ -1373,11 +1424,15 @@
     }
 
     const content = h("div", { class: "msg-content" });
+    if (m.replyTo) content.append(replyLine(m.replyTo, m.channel));
+    if (m.replyTo && !mine && m.replyTo.userId === S.me.id) row.classList.add("mentioned");
+    if (m.pinned) row.classList.add("is-pinned");
     if (!grouped) {
       content.append(h("div", { class: "msg-head" },
         h("span", { class: "msg-author", text: nameOf(u), onclick: (e) => showProfile(u.id, e.target) }),
         u.turbo ? h("span", { class: "turbo-mini", title: "TMC Turbo", text: "⚡" }) : null,
-        h("span", { class: "msg-time", text: stamp(m.ts) })));
+        h("span", { class: "msg-time", text: stamp(m.ts) }),
+        m.pinned ? h("span", { class: "pin-mark", title: "Pinned", text: "📌" }) : null));
     }
 
     if (S.editing === m.id) {
@@ -1415,6 +1470,8 @@
         openEmojiPicker(e.currentTarget, (emoji) => send({ type: "react", id: m.id, emoji }), () => actions.classList.remove("pinned"));
       },
     }));
+    actions.append(h("button", { title: "Reply", text: "↩️", onclick: () => startReply(m) }));
+    if (canPinHere(m.channel)) actions.append(h("button", { title: m.pinned ? "Unpin" : "Pin", text: "📌", onclick: () => send({ type: m.pinned ? "unpin" : "pin", id: m.id }) }));
     if (mine && m.kind === "text") actions.append(h("button", { title: "Edit", text: "✏️", onclick: () => startEdit(m.id) }));
     if (canRemove(m)) actions.append(h("button", { title: mine ? "Delete" : "Delete (moderator)", text: "🗑️", onclick: (e) => confirmDelete(m, e.shiftKey) }));
     row.append(actions);
@@ -1447,6 +1504,8 @@
         m.text ? item("📋", "Copy Text", () => copyText(m.text)) : null,
         ...(m.attachments || []).slice(0, 1).map((a) => item("🖼️", m.attachments.length > 1 ? "View Images" : "View Image", () => openLightbox(m.attachments, 0))),
         item("👤", "View Profile", () => showProfile(m.userId, document.body)),
+        item("↩️", "Reply", () => startReply(m)),
+        canPinHere(m.channel) ? item("📌", m.pinned ? "Unpin Message" : "Pin Message", () => send({ type: m.pinned ? "unpin" : "pin", id: m.id })) : null,
         mine && m.kind === "text" ? item("✏️", "Edit Message", () => startEdit(m.id)) : null,
         canRemove(m) ? item("🗑️", mine ? "Delete Message" : "Delete Message (moderator)", () => confirmDelete(m, false), true) : null)));
     pop.classList.remove("hidden");
@@ -1465,6 +1524,132 @@
       ta.remove();
     }
     toast("copied 📋");
+  }
+
+  // ---------- replies ----------
+  function startReply(m) {
+    S.replyTo = m;
+    const u = userOf(m.userId);
+    fill($("#reply-bar"),
+      h("span", {}, "Replying to ", h("b", { text: nameOf(u) })),
+      h("span", { class: "reply-snippet", text: m.text ? m.text.slice(0, 80) : m.attachments?.length ? "🖼️ image" : "" }),
+      h("button", { class: "icon-btn small", title: "Cancel reply", text: "✕", onclick: clearReply }));
+    $("#reply-bar").classList.remove("hidden");
+    $("#input").focus();
+  }
+  function clearReply() {
+    S.replyTo = null;
+    $("#reply-bar")?.classList.add("hidden");
+  }
+  /** the little quote above a reply */
+  function replyLine(rt, channel) {
+    if (rt.missing) return h("div", { class: "reply-line missing", text: "↪ Original message was deleted" });
+    const u = userOf(rt.userId);
+    const av = avatarEl(u, 16);
+    return h("div", { class: "reply-line", onclick: () => jumpTo(channel, rt.id) },
+      h("span", { class: "reply-curve" }), av,
+      h("b", { text: nameOf(u) }),
+      h("span", { class: "reply-snippet", text: rt.text || (rt.attachments ? "🖼️ image" : "") }));
+  }
+
+  // ---------- jumping to a message (replies, pins, search) ----------
+  function flashMessage(id) {
+    const el = id && $(`.msg[data-id="${CSS.escape(id)}"]`);
+    if (!el) return;
+    el.scrollIntoView({ block: "center" });
+    el.classList.add("flash");
+    setTimeout(() => el.classList.remove("flash"), 1800);
+  }
+  function jumpTo(channel, id) {
+    if (channel !== S.channel) openChannel(channel);
+    if ((S.msgs.get(channel) || []).some((m) => m.id === id)) return flashMessage(id);
+    send({ type: "history", channel, around: id });
+  }
+  function jumpToPresent() {
+    S.detached.delete(S.channel);
+    S.msgs.delete(S.channel);
+    renderJumpBar();
+    $("#messages").replaceChildren(h("div", { class: "load-more", text: "loading…" }));
+    send({ type: "history", channel: S.channel });
+  }
+  function renderJumpBar() {
+    $("#jump-present")?.classList.toggle("hidden", !S.detached.has(S.channel));
+  }
+
+  // ---------- pins ----------
+  function showPins() {
+    modal(`📌 Pinned in ${channelTitle()}`, [h("div", { id: "pins-list", class: "result-list" }, h("p", { class: "hint", text: "loading…" }))], [{ text: "Close", cls: "brand" }], { wide: true });
+    send({ type: "pins", channel: S.channel });
+  }
+  function renderPins(m) {
+    const box = $("#pins-list");
+    if (!box) return;
+    fill(box, ...m.messages.map((msg) => resultRow(msg, false, canPinHere(msg.channel) ? () => send({ type: "unpin", id: msg.id }) : null)),
+      m.messages.length ? null : h("p", { class: "hint", text: "nothing pinned yet. Pin a message from its ⋯ / hover menu." }));
+  }
+
+  // ---------- search ----------
+  let lastSearch = "";
+  function showSearch() {
+    const q = h("input", { class: "input", id: "search-input", placeholder: "search messages", autocomplete: "off", value: lastSearch });
+    const scope = h("select", { class: "input search-scope" },
+      h("option", { value: "chat", text: `In ${isDm(S.channel) ? "this DM" : isGroup(S.channel) ? "this group" : `#${channelTitle()}`}` }),
+      h("option", { value: "all", text: "All my chats" }));
+    let t;
+    const go = () => {
+      clearTimeout(t);
+      t = setTimeout(() => {
+        lastSearch = q.value;
+        send({ type: "search", query: q.value, channel: scope.value === "chat" ? S.channel : undefined });
+      }, 250);
+    };
+    q.addEventListener("input", go);
+    scope.addEventListener("change", go);
+    modal("🔍 Search", [h("div", { class: "search-row" }, q, scope), h("div", { id: "search-results", class: "result-list" })], [{ text: "Close", cls: "brand" }], { wide: true });
+    q.focus();
+    if (q.value) go();
+  }
+  function renderSearch(m) {
+    const box = $("#search-results");
+    if (!box) return;
+    fill(box, m.query.length < 2 ? h("p", { class: "hint", text: "type at least 2 characters" }) : null,
+      ...m.results.map((msg) => resultRow(msg, !m.scope, null, m.query)),
+      m.query.length >= 2 && !m.results.length ? h("p", { class: "hint", text: "no messages found 🤷" }) : null);
+  }
+  /** one message in the search / pins list */
+  function resultRow(msg, showChat, unpin, highlight) {
+    const u = userOf(msg.userId);
+    const text = h("div", { class: "result-text" });
+    const body = msg.text || (msg.attachments?.length ? "🖼️ image" : "");
+    if (highlight) {
+      const lower = body.toLowerCase(), q = highlight.toLowerCase();
+      let i = 0, at;
+      while ((at = lower.indexOf(q, i)) >= 0) {
+        text.append(body.slice(i, at), h("mark", { text: body.slice(at, at + q.length) }));
+        i = at + q.length;
+      }
+      text.append(body.slice(i));
+    } else text.textContent = body;
+    return h("div", { class: "result-row", onclick: () => { $("#modal-backdrop").click(); jumpTo(msg.channel, msg.id); } },
+      avatarEl(u, 32),
+      h("div", { class: "result-body" },
+        h("div", { class: "result-head" }, h("b", { text: nameOf(u) }),
+          showChat ? h("span", { class: "result-chat", text: ` in ${isDm(msg.channel) ? "@" : isGroup(msg.channel) ? "" : "#"}${channelTitle(msg.channel)}` }) : null,
+          h("span", { class: "msg-time", text: ` ${stamp(msg.ts)}` })),
+        text),
+      unpin ? h("button", { class: "icon-btn small", title: "Unpin", text: "✕", onclick: (e) => { e.stopPropagation(); unpin(); e.currentTarget.closest(".result-row").remove(); } }) : null);
+  }
+
+  // ---------- mute ----------
+  function muteMenu(target, anchor) {
+    const set = (minutes) => send({ type: "mute", target, minutes });
+    showMenu(anchor, [
+      { icon: "🔕", text: "For 15 minutes", run: () => set(15) },
+      { icon: "🔕", text: "For 1 hour", run: () => set(60) },
+      { icon: "🔕", text: "For 8 hours", run: () => set(480) },
+      { icon: "🔕", text: "For 24 hours", run: () => set(1440) },
+      { icon: "🔕", text: "Until I turn it back on", run: () => set(null) },
+    ]);
   }
 
   function startEdit(id) {
@@ -1656,7 +1841,8 @@
         done += p.blob.size;
         ids.push(res.id);
       }
-      send({ type: "send", channel, text, attachments: ids });
+      send({ type: "send", channel, text, attachments: ids, replyTo: S.replyTo?.id });
+      clearReply();
       for (const p of S.pending) URL.revokeObjectURL(p.url);
       S.pending = [];
       input.value = "";
@@ -1760,7 +1946,8 @@
     }
     const cmd = text.split(/\s/)[0].toLowerCase();
     if (SLASH[cmd]) text = (text.slice(cmd.length).trim() + " " + SLASH[cmd]).trim();
-    send({ type: "send", channel: S.channel, text });
+    send({ type: "send", channel: S.channel, text, replyTo: S.replyTo?.id });
+    clearReply();
     input.value = "";
     autosize();
   }
@@ -3163,6 +3350,15 @@
   }
 
   $("#mute-btn").addEventListener("click", toggleMute);
+  $("#search-btn").addEventListener("click", showSearch);
+  $("#pins-btn").addEventListener("click", showPins);
+  $("#jump-present-btn").addEventListener("click", jumpToPresent);
+  $("#mute-chat-btn").addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (isMuted(S.channel) && muteActive(S.channel)) send({ type: "mute", target: S.channel, minutes: 0 });
+    else if (isMuted(S.channel)) toast("the whole server is muted: unmute it from the server menu");
+    else muteMenu(S.channel, e.currentTarget);
+  });
   $("#deaf-btn").addEventListener("click", toggleDeafen);
   $("#call-voice-btn").addEventListener("click", () => joinCall(S.channel));
   $("#call-video-btn").addEventListener("click", () => joinCall(S.channel, { video: true }));
@@ -3211,7 +3407,7 @@
 
   document.addEventListener("click", (e) => {
     if (!e.target.closest("#popout, .av, .msg-author, .member, .mention-chip, #status-menu, .modal-backdrop")) closePopout();
-    if (!e.target.closest("#status-menu, #me-button, #header-me, #server-header, #chan-menu-btn")) $("#status-menu").classList.add("hidden");
+    if (!e.target.closest("#status-menu, #me-button, #header-me, #server-header, #chan-menu-btn, #mute-chat-btn")) $("#status-menu").classList.add("hidden");
     updateScrim();
     if (!e.target.closest("#emoji-picker, #emoji-btn, .msg-actions")) closeEmojiPicker();
   });
@@ -3232,6 +3428,7 @@
     const visible = (sel) => !$(sel).classList.contains("hidden");
     if (visible("#lightbox")) { closeLightbox(); return true; }
     if (stageFocus) { stageFocus = null; renderStage(); return true; }
+    if (S.replyTo) { clearReply(); return true; }
     if (visible("#modal-backdrop")) { $("#modal-backdrop").click(); return true; }
     if (visible("#emoji-picker")) { closeEmojiPicker(); return true; }
     if (visible("#status-menu")) { $("#status-menu").classList.add("hidden"); updateScrim(); return true; }

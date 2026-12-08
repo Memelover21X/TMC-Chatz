@@ -130,6 +130,11 @@ const SCHEMA = [
      reason TEXT NOT NULL DEFAULT '',
      at INTEGER NOT NULL,
      PRIMARY KEY (server_id, user_id))`,
+  `CREATE TABLE IF NOT EXISTS mutes (
+     user_id TEXT NOT NULL,
+     target TEXT NOT NULL,
+     until INTEGER,
+     PRIMARY KEY (user_id, target))`,
   `CREATE TABLE IF NOT EXISTS read_states (
      user_id TEXT NOT NULL,
      channel TEXT NOT NULL,
@@ -159,6 +164,9 @@ const ADDED_COLUMNS = [
   ["users", "banned_at", "INTEGER"],
   ["users", "ban_reason", "TEXT"],
   ["users", "reset_key", "TEXT"], // hash of the account recovery key
+  ["messages", "reply_to", "TEXT"], // id of the message this replies to
+  ["messages", "pinned_at", "INTEGER"],
+  ["messages", "pinned_by", "TEXT"],
   ["server_members", "role", "TEXT NOT NULL DEFAULT 'member'"], // member | mod (the owner is servers.owner_id)
 ];
 
@@ -750,7 +758,27 @@ export class Hub extends DurableObject {
       edited: row.edited,
       reactions: JSON.parse(row.reactions),
       attachments: row.attachments ? JSON.parse(row.attachments) : [],
+      replyTo: row.reply_to ? this.replyPreview(row.reply_to) : null,
+      pinned: !!row.pinned_at,
     };
+  }
+  /** a short quote of the message being replied to (or a note that it's gone) */
+  replyPreview(id) {
+    const r = this.one("SELECT id, user_id, text, attachments FROM messages WHERE id = ?", id);
+    if (!r) return { id, missing: true };
+    return { id: r.id, userId: r.user_id, text: r.text.slice(0, 140), attachments: r.attachments ? JSON.parse(r.attachments).length : 0 };
+  }
+  /** who can pin: anyone in a DM/group, owners/mods in servers, admins in #globals */
+  canPin(u, channel) {
+    if (!this.canRead(u, channel)) return false;
+    if (channel === GLOBAL_CHANNEL) return this.isAdmin(u);
+    const sid = this.channelServer(channel);
+    if (sid) return this.isServerStaff(sid, u.id) || this.isAdmin(u);
+    return true;
+  }
+  mutesOf(userId) {
+    this.sql.exec("DELETE FROM mutes WHERE until IS NOT NULL AND until < ?", Date.now());
+    return Object.fromEntries(this.all("SELECT target, until FROM mutes WHERE user_id = ?", userId).map((m) => [m.target, m.until]));
   }
 
   // ----- broadcasting -----
@@ -1291,6 +1319,7 @@ export class Hub extends DurableObject {
             groups: this.groupsOf(u.id),
             voice: this.voiceFor(u),
             unread: this.unreadFor(u),
+            mutes: this.mutesOf(u.id),
             quickReactions: QUICK_REACTIONS,
           }),
         );
@@ -1301,6 +1330,20 @@ export class Hub extends DurableObject {
       case "history": {
         const channel = String(d.channel ?? "");
         if (!this.canRead(u, channel)) return err("you can't see that chat");
+        if (d.around || d.after) {
+          // a window of messages around one (jump to a search result) or newer than a time (scrolling back down)
+          const target = d.around ? this.one("SELECT ts FROM messages WHERE id = ? AND channel = ?", String(d.around), channel) : null;
+          if (d.around && !target) return err("that message was deleted");
+          const at = target ? target.ts : Number(d.after);
+          const older = target ? this.all("SELECT * FROM messages WHERE channel = ? AND ts < ? ORDER BY ts DESC LIMIT 26", channel, at) : [];
+          const newer = this.all(`SELECT * FROM messages WHERE channel = ? AND ts ${target ? ">=" : ">"} ? ORDER BY ts LIMIT 26`, channel, at);
+          ws.send(JSON.stringify({
+            type: "history", channel, mode: target ? "around" : "newer", focus: d.around || null,
+            messages: [...older.slice(0, 25).reverse(), ...newer.slice(0, 25)].map((r) => this.message(r)),
+            hasMore: older.length > 25 || (!target && undefined), hasNewer: newer.length > 25,
+          }));
+          return;
+        }
         const before = Number(d.before) || Number.MAX_SAFE_INTEGER;
         const rows = this.all(
           "SELECT * FROM messages WHERE channel = ? AND ts < ? ORDER BY ts DESC LIMIT ?",
@@ -1343,13 +1386,14 @@ export class Hub extends DurableObject {
         }
         const ts = Date.now();
         const id = `${ts.toString(36)}${b64url(randomBytes(6))}`;
+        const replyTo = d.replyTo && this.one("SELECT id FROM messages WHERE id = ? AND channel = ?", String(d.replyTo), channel) ? String(d.replyTo) : null;
         this.sql.exec(
-          "INSERT INTO messages (id, channel, user_id, kind, text, ts, attachments) VALUES (?, ?, ?, ?, ?, ?, ?)",
-          id, channel, u.id, kind, text, ts, attachments.length ? JSON.stringify(attachments) : null,
+          "INSERT INTO messages (id, channel, user_id, kind, text, ts, attachments, reply_to) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+          id, channel, u.id, kind, text, ts, attachments.length ? JSON.stringify(attachments) : null, replyTo,
         );
         for (const a of attachments) this.sql.exec("UPDATE media SET channel = ? WHERE id = ?", channel, a.id);
         this.markRead(u, channel, ts); // sending counts as reading
-        this.sendTo(channel, { type: "message", message: { id, channel, userId: u.id, kind, text, ts, edited: null, reactions: {}, attachments } });
+        this.sendTo(channel, { type: "message", message: { id, channel, userId: u.id, kind, text, ts, edited: null, reactions: {}, attachments, replyTo: replyTo ? this.replyPreview(replyTo) : null, pinned: false } });
         if (++this.inserts % 200 === 0) this.prune(channel);
         return;
       }
@@ -1393,6 +1437,59 @@ export class Hub extends DurableObject {
       case "typing": {
         const channel = String(d.channel ?? "").slice(0, 100);
         if (this.canSend(u, channel)) this.sendTo(channel, { type: "typing", channel, userId: u.id }, ws);
+        return;
+      }
+
+      // ----- pins -----
+      case "pin":
+      case "unpin": {
+        const row = this.one("SELECT * FROM messages WHERE id = ?", String(d.id ?? ""));
+        if (!row || !this.canPin(u, row.channel)) return err("you can't pin messages here");
+        if (d.type === "pin") {
+          if (this.one("SELECT COUNT(*) AS n FROM messages WHERE channel = ? AND pinned_at IS NOT NULL", row.channel).n >= 50) return err("that's 50 pins already, unpin something first");
+          this.sql.exec("UPDATE messages SET pinned_at = ?, pinned_by = ? WHERE id = ?", Date.now(), u.id, row.id);
+        } else this.sql.exec("UPDATE messages SET pinned_at = NULL, pinned_by = NULL WHERE id = ?", row.id);
+        this.sendTo(row.channel, { type: "message_update", message: this.message(this.one("SELECT * FROM messages WHERE id = ?", row.id)) });
+        if (d.type === "pin") this.systemNote(row.channel, u.id, "pinned a message 📌");
+        return;
+      }
+
+      case "pins": {
+        const channel = String(d.channel ?? "");
+        if (!this.canRead(u, channel)) return;
+        const rows = this.all("SELECT * FROM messages WHERE channel = ? AND pinned_at IS NOT NULL ORDER BY pinned_at DESC LIMIT 50", channel);
+        ws.send(JSON.stringify({ type: "pins", channel, messages: rows.map((r) => this.message(r)) }));
+        return;
+      }
+
+      // ----- search -----
+      case "search": {
+        const q = clean(d.query, 100);
+        if (q.length < 2) return ws.send(JSON.stringify({ type: "search", query: q, results: [] }));
+        const chats = d.channel ? [String(d.channel)].filter((c) => this.canRead(u, c)) : this.chatsOf(u);
+        const like = `%${q.toLowerCase().replace(/[\\%_]/g, (c) => "\\" + c)}%`;
+        const results = [];
+        for (const key of chats) {
+          for (const r of this.all("SELECT * FROM messages WHERE channel = ? AND lower(text) LIKE ? ESCAPE '\\' ORDER BY ts DESC LIMIT 25", key, like)) {
+            results.push(this.message(r));
+          }
+        }
+        results.sort((a, b) => b.ts - a.ts);
+        ws.send(JSON.stringify({ type: "search", query: q, scope: d.channel || null, results: results.slice(0, 50) }));
+        return;
+      }
+
+      // ----- mute (chat keys, or "server:<id>") -----
+      case "mute": {
+        const target = String(d.target ?? "").slice(0, 120);
+        const ok = target.startsWith("server:") ? this.serverRole(target.slice(7), u.id) : this.canRead(u, target);
+        if (!ok) return;
+        if (d.minutes === 0) this.sql.exec("DELETE FROM mutes WHERE user_id = ? AND target = ?", u.id, target);
+        else {
+          const until = d.minutes ? Date.now() + Math.min(Number(d.minutes), 60 * 24 * 365) * 60_000 : null;
+          this.sql.exec("INSERT OR REPLACE INTO mutes (user_id, target, until) VALUES (?, ?, ?)", u.id, target, until);
+        }
+        this.notify(u.id, { type: "mutes", mutes: this.mutesOf(u.id) });
         return;
       }
 

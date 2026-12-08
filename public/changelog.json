@@ -1,6 +1,17 @@
 {
   "releases": [
     {
+      "version": "1.6.0",
+      "name": "Echo",
+      "date": "December 2026",
+      "items": [
+        "Reply to messages (↩️): the original is quoted above, tap it to jump there; replies to you are highlighted",
+        "Pin messages (📌) and see a chat's pins from the 📌 button. Anyone can pin in DMs/groups, owners and mods in servers, admins in #globals",
+        "Search (🔍) this chat or all your chats, and jump straight to a result, even very old ones",
+        "Mute a chat (🔔) or a whole server for 15 min / 1 h / 8 h / 24 h or until you unmute; @mentions still get through"
+      ]
+    },
+    {
       "version": "1.5.0",
       "name": "Lifeline",
       "date": "December 2026",
