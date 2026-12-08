@@ -72,6 +72,10 @@ const SCHEMA = [
      edited INTEGER,
      reactions TEXT NOT NULL DEFAULT '{}')`,
   `CREATE INDEX IF NOT EXISTS messages_by_channel ON messages(channel, ts)`,
+  `CREATE TABLE IF NOT EXISTS versions (
+     id TEXT PRIMARY KEY,
+     n INTEGER NOT NULL,
+     deployed TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS media (
      id TEXT PRIMARY KEY,
      user_id TEXT NOT NULL,
@@ -518,7 +522,7 @@ export class Hub extends DurableObject {
     }
 
     if (path === "/api/config" && method === "GET") {
-      return json({ inviteRequired: !!this.env.INVITE_CODE });
+      return json({ inviteRequired: !!this.env.INVITE_CODE, featureVersion: this.featureVersion() });
     }
     if (path === "/api/register" && method === "POST") return this.register(await readJson(req));
     if (path === "/api/login" && method === "POST") return this.login(await readJson(req));
@@ -548,6 +552,24 @@ export class Hub extends DurableObject {
     if (media && method === "GET") return this.serveMedia(media[1]);
 
     fail(404, "not found");
+  }
+
+  /**
+   * "Feature version": Cloudflare gives every deploy a unique version id.
+   * The first time we see a new id it gets the next number, so the number
+   * goes up by one with each deploy, with no manual bumping.
+   */
+  featureVersion() {
+    const meta = this.env.CF_VERSION_METADATA;
+    const id = meta?.id || "local-dev";
+    let row = this.one("SELECT n, deployed FROM versions WHERE id = ?", id);
+    if (!row) {
+      const n = (this.one("SELECT MAX(n) AS m FROM versions")?.m || 0) + 1;
+      const deployed = meta?.timestamp || new Date().toISOString();
+      this.sql.exec("INSERT INTO versions (id, n, deployed) VALUES (?, ?, ?)", id, n, deployed);
+      row = { n, deployed };
+    }
+    return { number: row.n, deployedAt: row.deployed };
   }
 
   // ----- accounts -----

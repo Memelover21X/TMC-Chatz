@@ -369,7 +369,11 @@ input, textarea, select { font: inherit; color: var(--text); }
 .settings-nav .turbo-tab { background: none; }
 .settings-nav .turbo-tab.active, .settings-nav .turbo-tab:hover { background: var(--turbo); color: #fff; }
 .settings-nav .danger:hover { color: var(--dnd); }
-#app-update small { display: block; font-size: 12px; color: var(--faint); }
+.about-box { background: var(--bg-2); border-radius: 8px; padding: 16px; display: flex; flex-direction: column; gap: 20px; }
+.about-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.about-row .val { color: var(--text-strong); font-size: 18px; font-weight: 700; margin-top: 2px; }
+.about-row .hint { margin-top: 4px; }
+.about-row a.btn { text-decoration: none; display: inline-flex; align-items: center; }
 .settings-nav .nav-link { padding: 6px 10px; border-radius: 4px; color: var(--muted); font-size: 16px; font-weight: 500; }
 .settings-nav .nav-link:hover { background: var(--hover); color: var(--text); text-decoration: none; }
 .nav-sep { height: 1px; background: var(--line); margin: 8px 10px; }

@@ -1096,8 +1096,50 @@
               h("div", { class: "section-label", text: "Two-Factor Authentication (optional)" }),
               h("p", { text: "Protect your account with an extra code from an authenticator app like Google Authenticator, Authy, 1Password or Microsoft Authenticator." })),
             h("button", { class: "btn brand", text: "Enable Authenticator App", onclick: setup2fa })),
+      ...aboutSection(),
     ];
   }
+
+  // ----- About: the two version tracks -----
+  let featureVersion = null; // from /api/config
+  const appBridge = () => (window.TMCApp && typeof TMCApp.version === "function" ? TMCApp : null);
+
+  function aboutSection() {
+    const bridge = appBridge();
+    const fv = featureVersion;
+    return [
+      h("h3", { text: "About" }),
+      h("div", { class: "about-box" },
+        h("div", { class: "about-row" },
+          h("div", {},
+            h("div", { class: "section-label", text: "Feature Version" }),
+            h("div", { class: "val", text: fv ? `${fv.number}` : "unknown" }),
+            h("p", { class: "hint", text: fv ? `Chat features, updated ${dateFmt.format(new Date(fv.deployedAt))}. These update automatically.` : "Chat features update automatically." }))),
+        bridge
+          ? h("div", { class: "about-row" },
+              h("div", {},
+                h("div", { class: "section-label", text: "App Version" }),
+                h("div", { class: "val", text: safe(() => TMCApp.version(), "unknown") }),
+                h("p", { class: "hint", text: "The Android app itself. New versions are offered when you open the app." })),
+              typeof TMCApp.checkForUpdates === "function"
+                ? h("button", { class: "btn", text: "🔄 Check for Updates", onclick: () => { toast("checking for updates…"); TMCApp.checkForUpdates(); } })
+                : null)
+          : inAndroidApp
+            ? null
+            : h("div", { class: "about-row" },
+                h("div", {},
+                  h("div", { class: "section-label", text: "App Version" }),
+                  h("p", { class: "hint", text: "You're using the website. Get the Android app to have TMC Chatz on your home screen." })),
+                h("a", { class: "btn", href: "/app", text: "📱 Get the App" }))),
+    ];
+  }
+  const safe = (fn, fallback) => {
+    try {
+      return fn();
+    } catch {
+      return fallback;
+    }
+  };
   const accountRow = (label, val) =>
     h("div", { class: "account-row" }, h("div", {}, h("div", { class: "section-label", text: label }), h("div", { class: "val", text: val })));
 
@@ -1653,15 +1695,9 @@
   // =====================================================================
   (async () => {
     if (inAndroidApp) $$(".android-link").forEach((e) => e.classList.add("hidden"));
-    // the Android app exposes a small bridge for version + update checks (app 1.0.4+)
-    if (window.TMCApp && TMCApp.checkForUpdates) {
-      const btn = $("#app-update");
-      btn.classList.remove("hidden");
-      try { $("#app-version").textContent = "App version " + TMCApp.version(); } catch { /* older app */ }
-      btn.addEventListener("click", () => { toast("checking for updates…"); TMCApp.checkForUpdates(); });
-    }
     try {
       const cfg = await api("/api/config");
+      featureVersion = cfg.featureVersion || null;
       $("#register-form .invite").classList.toggle("hidden", !cfg.inviteRequired);
       $("#register-form [name=invite]").required = !!cfg.inviteRequired;
     } catch { /* ignore */ }
