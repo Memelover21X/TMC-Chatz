@@ -1,0 +1,152 @@
+package com.tmcchatz.app;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.app.DownloadManager;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.SharedPreferences;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.Settings;
+import android.widget.Toast;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.concurrent.Executors;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * Checks the repo's latest GitHub Release. Releases are tagged "android-v<build>"
+ * by the GitHub Actions workflow; if that build number is newer than ours we
+ * offer to download the APK and hand it to Android's installer.
+ */
+final class Updater {
+    private static final long CHECK_EVERY_MS = 3 * 60 * 60 * 1000L; // 3 hours
+    private static final Pattern TAG = Pattern.compile("android-v(\\d+)");
+    private static boolean busy = false;
+
+    private Updater() {
+    }
+
+    static void checkForUpdate(Activity activity, boolean force) {
+        if (busy || BuildConfig.UPDATE_REPO.isEmpty()) return;
+        SharedPreferences prefs = activity.getSharedPreferences("tmc", Context.MODE_PRIVATE);
+        long last = prefs.getLong("lastUpdateCheck", 0);
+        if (!force && System.currentTimeMillis() - last < CHECK_EVERY_MS) return;
+        busy = true;
+        prefs.edit().putLong("lastUpdateCheck", System.currentTimeMillis()).apply();
+
+        Handler main = new Handler(Looper.getMainLooper());
+        Executors.newSingleThreadExecutor().execute(() -> {
+            try {
+                JSONObject release = new JSONObject(get("https://api.github.com/repos/" + BuildConfig.UPDATE_REPO + "/releases/latest"));
+                Matcher m = TAG.matcher(release.optString("tag_name"));
+                if (!m.find()) return;
+                int latest = Integer.parseInt(m.group(1));
+                if (latest <= BuildConfig.VERSION_CODE) return;
+                if (latest == prefs.getInt("skippedVersion", -1) && !force) return;
+
+                String apkUrl = null;
+                JSONArray assets = release.optJSONArray("assets");
+                for (int i = 0; assets != null && i < assets.length(); i++) {
+                    JSONObject a = assets.getJSONObject(i);
+                    if (a.optString("name").endsWith(".apk")) apkUrl = a.optString("browser_download_url");
+                }
+                if (apkUrl == null) return;
+                String notes = release.optString("body", "").trim();
+                final String url = apkUrl;
+                main.post(() -> {
+                    if (activity.isFinishing()) return;
+                    new AlertDialog.Builder(activity)
+                            .setTitle("Update available ⚡")
+                            .setMessage("A new version of the TMC Chatz app (1.0." + latest + ") is ready."
+                                    + (notes.isEmpty() ? "" : "\n\n" + notes))
+                            .setPositiveButton("Update", (d, w) -> download(activity, url, latest))
+                            .setNegativeButton("Later", null)
+                            .setNeutralButton("Skip this version", (d, w) -> prefs.edit().putInt("skippedVersion", latest).apply())
+                            .show();
+                });
+            } catch (Exception ignored) {
+                // offline or GitHub unreachable: try again next time
+            } finally {
+                busy = false;
+            }
+        });
+    }
+
+    private static String get(String url) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        c.setRequestProperty("Accept", "application/vnd.github+json");
+        c.setRequestProperty("User-Agent", "TMCChatzApp");
+        c.setConnectTimeout(10_000);
+        c.setReadTimeout(10_000);
+        try (InputStream in = c.getInputStream()) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            return out.toString("UTF-8");
+        } finally {
+            c.disconnect();
+        }
+    }
+
+    private static void download(Activity activity, String url, int version) {
+        // Android 8+: the user has to allow "install unknown apps" for us once
+        if (!activity.getPackageManager().canRequestPackageInstalls()) {
+            Toast.makeText(activity, "Allow TMC Chatz to install updates, then tap Update again", Toast.LENGTH_LONG).show();
+            activity.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:" + activity.getPackageName())));
+            activity.getSharedPreferences("tmc", Context.MODE_PRIVATE).edit().putLong("lastUpdateCheck", 0).apply();
+            return;
+        }
+
+        String name = "tmc-chatz-" + version + ".apk";
+        File old = new File(activity.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), name);
+        if (old.exists()) old.delete();
+
+        DownloadManager dm = (DownloadManager) activity.getSystemService(Context.DOWNLOAD_SERVICE);
+        DownloadManager.Request req = new DownloadManager.Request(Uri.parse(url))
+                .setTitle("TMC Chatz update")
+                .setDescription("Downloading version 1.0." + version)
+                .setMimeType("application/vnd.android.package-archive")
+                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
+                .setDestinationInExternalFilesDir(activity, Environment.DIRECTORY_DOWNLOADS, name);
+        long id = dm.enqueue(req);
+        Toast.makeText(activity, "Downloading update…", Toast.LENGTH_SHORT).show();
+
+        Context app = activity.getApplicationContext();
+        BroadcastReceiver done = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context ctx, Intent intent) {
+                if (intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1) != id) return;
+                app.unregisterReceiver(this);
+                Uri apk = dm.getUriForDownloadedFile(id);
+                if (apk == null) {
+                    Toast.makeText(app, "Update download failed", Toast.LENGTH_LONG).show();
+                    return;
+                }
+                Intent install = new Intent(Intent.ACTION_VIEW)
+                        .setDataAndType(apk, "application/vnd.android.package-archive")
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                app.startActivity(install);
+            }
+        };
+        IntentFilter filter = new IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE);
+        if (Build.VERSION.SDK_INT >= 33) app.registerReceiver(done, filter, Context.RECEIVER_EXPORTED);
+        else app.registerReceiver(done, filter);
+    }
+}

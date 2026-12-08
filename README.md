@@ -67,6 +67,37 @@ npx wrangler secret put INVITE_CODE
 
 To run it locally with an invite code, put `INVITE_CODE=whatever` in a `.dev.vars` file.
 
+## Android app (auto-updating APK)
+
+The `android/` folder holds a small native Android app that wraps your live chat site.
+
+- **Chat updates are instant.** The app loads the site itself, so anything you deploy to Cloudflare
+  shows up in the app straight away. No new APK needed.
+- **The app updates itself too.** When something in `android/` changes on `main`, GitHub Actions builds
+  a signed APK and publishes it as a GitHub Release. The app checks for a new release when it opens
+  (at most every 3 hours) and offers to download and install it. Android asks once for permission to
+  "install unknown apps".
+- Picture uploads, the back button (closes menus and settings first), log-in cookies and outside links
+  (open in your browser) all work.
+
+### One-time setup
+
+1. **Signing key:** add these 4 repository secrets under **Settings → Secrets and variables → Actions → Secrets**:
+   `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_PASSWORD`, `ANDROID_KEY_ALIAS`.
+   Every update must be signed with the same key, so keep a backup of it somewhere safe.
+   To make your own key instead:
+   ```bash
+   keytool -genkeypair -keystore release.jks -storetype PKCS12 -alias tmcchatz -keyalg RSA -keysize 4096 -validity 36500
+   base64 -w0 release.jks   # paste this into ANDROID_KEYSTORE_BASE64
+   ```
+2. **Chat address (optional):** add a repository *variable* (same page, **Variables** tab) named `CHAT_URL`,
+   for example `https://tmc-chatz.yourname.workers.dev/`. Without it, the app asks for the address the
+   first time it opens.
+3. Run the **Android APK** workflow from the **Actions** tab (or push a change to `android/`).
+   The APK appears under **Releases**. Download `tmc-chatz.apk` on your phone and install it.
+
+To build it yourself, you need Android Studio or the Android SDK: `cd android && ./gradlew assembleRelease`.
+
 ## How it's built
 
 ```
@@ -76,6 +107,7 @@ src/index.js       the Worker plus one Durable Object, "Hub", which holds everyt
                    users, sessions, channels, messages and uploaded pictures, plus all live
                    WebSocket connections
 wrangler.toml      Cloudflare config
+android/           native Android shell (WebView + self-updater), built by .github/workflows/android.yml
 ```
 
 Security notes:

@@ -1068,7 +1068,7 @@
       h("div", { class: "codes" }, ...codes.map((c) => h("span", { text: c }))),
       h("div", { class: "btn-row" },
         h("button", { class: "btn", text: "📋 Copy", onclick: () => navigator.clipboard.writeText(text).then(() => toast("copied!")) }),
-        h("button", {
+        inAndroidApp ? null : h("button", {
           class: "btn", text: "⬇️ Download",
           onclick: () => {
             const a = h("a", { href: URL.createObjectURL(new Blob([text], { type: "text/plain" })), download: "tmc-chatz-recovery-codes.txt" });
@@ -1359,6 +1359,22 @@
     if (!$("#popout").classList.contains("hidden")) return closePopout();
     if (!$("#settings").classList.contains("hidden")) return closeSettings();
   });
+  // Android app: the back button closes the top-most thing. Returns true if it closed something.
+  window.tmcBack = () => {
+    const visible = (sel) => !$(sel).classList.contains("hidden");
+    if (visible("#modal-backdrop")) { $("#modal-backdrop").click(); return true; }
+    if (visible("#emoji-picker")) { closeEmojiPicker(); return true; }
+    if (visible("#status-menu")) { $("#status-menu").classList.add("hidden"); return true; }
+    if (visible("#popout")) { closePopout(); return true; }
+    if (visible("#settings")) { closeSettings(); return true; }
+    if ($("#members").classList.contains("show")) { $("#members").classList.remove("show"); return true; }
+    if ($("#sidebar").classList.contains("open")) { $("#sidebar").classList.remove("open"); return true; }
+    if (S.editing) { const id = S.editing; S.editing = null; rerenderMessage(id); return true; }
+    if (visible("#totp-form") || visible("#register-form")) { showAuth("login"); return true; }
+    return false;
+  };
+  const inAndroidApp = navigator.userAgent.includes("TMCChatzApp");
+
   window.addEventListener("hashchange", () => {
     const c = decodeURIComponent(location.hash.slice(1));
     if (c && c !== S.channel && S.channels.some((x) => x.name === c)) openChannel(c);

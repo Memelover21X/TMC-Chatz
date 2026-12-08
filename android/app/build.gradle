@@ -1,0 +1,52 @@
+plugins {
+    id "com.android.application"
+}
+
+// Values come from the GitHub Actions workflow; sensible defaults for local builds.
+def env = System.getenv()
+def chatUrl = env.CHAT_URL ?: (project.findProperty("chatUrl") ?: "")
+def updateRepo = env.GITHUB_REPOSITORY ?: (project.findProperty("updateRepo") ?: "Memelover21X/TMC-Chatz")
+def buildNumber = (env.GITHUB_RUN_NUMBER ?: "1").toInteger()
+
+android {
+    namespace "com.tmcchatz.app"
+    compileSdk 35
+
+    defaultConfig {
+        applicationId "com.tmcchatz.app"
+        minSdk 26
+        targetSdk 35
+        versionCode buildNumber
+        versionName "1.0.${buildNumber}"
+        buildConfigField "String", "CHAT_URL", "\"${chatUrl}\""
+        buildConfigField "String", "UPDATE_REPO", "\"${updateRepo}\""
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    signingConfigs {
+        release {
+            if (env.KEYSTORE_FILE) {
+                storeFile file(env.KEYSTORE_FILE)
+                storePassword env.KEYSTORE_PASSWORD
+                keyAlias env.KEY_ALIAS
+                keyPassword env.KEY_PASSWORD ?: env.KEYSTORE_PASSWORD
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            // Without the CI keystore (local builds) fall back to the debug key
+            signingConfig env.KEYSTORE_FILE ? signingConfigs.release : signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}

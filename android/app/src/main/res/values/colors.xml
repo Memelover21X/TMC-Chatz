@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg_dark">#1E1F22</color>
+    <color name="bg_chat">#313338</color>
+    <color name="brand">#5865F2</color>
+</resources>
