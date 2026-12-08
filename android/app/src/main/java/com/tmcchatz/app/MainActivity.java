@@ -7,10 +7,14 @@ import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
+import android.graphics.Insets;
+import android.os.Build;
 import android.net.Uri;
 import android.os.Bundle;
 import android.text.InputType;
+import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowInsets;
 import android.webkit.CookieManager;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -46,8 +50,10 @@ public class MainActivity extends Activity {
         web = new WebView(this);
         web.setBackgroundColor(Color.parseColor("#313338"));
         FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.parseColor("#1e1f22")); // shows behind the status & nav bars
         root.addView(web, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         setContentView(root);
+        keepClearOfSystemBars(root);
         setupWebView();
 
         if (android.os.Build.VERSION.SDK_INT >= 33) {
@@ -65,6 +71,21 @@ public class MainActivity extends Activity {
         }
 
         Updater.checkForUpdate(this, false);
+    }
+
+    /**
+     * Android 15+ draws apps edge-to-edge (behind the status bar, nav bar and
+     * keyboard). Pad the content so nothing ends up under them.
+     */
+    private void keepClearOfSystemBars(View root) {
+        if (Build.VERSION.SDK_INT < 35) return; // older Android already lays the app out between the bars
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            Insets keyboard = insets.getInsets(WindowInsets.Type.ime());
+            v.setPadding(bars.left, bars.top, bars.right, Math.max(bars.bottom, keyboard.bottom));
+            return WindowInsets.CONSUMED;
+        });
+        root.requestApplyInsets();
     }
 
     @SuppressLint("SetJavaScriptEnabled")
