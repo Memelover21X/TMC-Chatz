@@ -87,7 +87,9 @@
           <div id="friends-view" class="friends-view hidden"></div>
           <div id="messages" class="messages"></div>
           <div class="composer-wrap">
+            <div id="attach-tray" class="attach-tray hidden"></div>
             <form id="composer" class="composer">
+              <button type="button" class="icon-btn attach-btn" id="attach-btn" title="Send an image or GIF">➕</button>
               <textarea id="input" rows="1" placeholder="Message #globals"></textarea>
               <span id="char-count" class="char-count"></span>
               <button type="button" class="icon-btn" id="emoji-btn" title="Emoji">😀</button>
@@ -126,6 +128,8 @@
   <div id="status-menu" class="menu hidden"></div>
   <div id="emoji-picker" class="emoji-picker hidden"></div>
   <div id="modal-backdrop" class="modal-backdrop hidden"><div id="modal" class="modal"></div></div>
+  <div id="lightbox" class="lightbox hidden"></div>
+  <div id="drop-hint" class="drop-hint hidden"><div>📎 Drop images to send them</div></div>
   <div id="toast" class="toast hidden"></div>
 
   <script src="/vendor/qrcode.js"></script>

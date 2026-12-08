@@ -35,7 +35,9 @@ No servers to manage, and it fits in the free plan.
 - **Direct messages** between friends (only the two of you can see them), with unread counts.
 - Unread markers and @mention badges.
 - Realtime messages, edit (✏️ or press ↑) and delete, emoji reactions, typing indicator.
-- `**bold**`, `_italic_`, `` `code` ``, links, inline images/GIFs, `@username` mentions.
+- **Send images and GIFs:** up to 4 per message, by ➕, paste or drag & drop. Photos are shrunk before upload and
+  GIFs keep animating. 8 MB per file (25 MB with TMC Turbo). Only people who can see the chat can open its images.
+- `**bold**`, `_italic_`, `` `code` ``, links, inline image/GIF links, `@username` mentions.
 - Fun commands: `/roll [sides]`, `/flip`, `/me`, `/shrug`, `/tableflip`, `/unflip`, `/lenny`, `/party` 🎉
 - Infinite scroll back through history.
 - Works on phones too.

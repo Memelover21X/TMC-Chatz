@@ -26,7 +26,11 @@ const MAX_TEXT = 2000;
 const MAX_TEXT_TURBO = 4000;
 const HISTORY_PAGE = 50;
 const KEEP_PER_CHANNEL = 10000;
-const MAX_UPLOAD = 1_500_000; // bytes
+const MAX_UPLOAD = 1_500_000; // bytes (avatars & banners)
+const MAX_ATTACHMENT = 8 * 1024 * 1024; // images & GIFs in chat
+const MAX_ATTACHMENT_TURBO = 25 * 1024 * 1024;
+const MAX_ATTACHMENTS_PER_MESSAGE = 4;
+const CHUNK = 1_000_000; // a single SQLite value can't exceed 2 MB, so big files are stored in pieces
 const SESSION_DAYS = 30;
 const STATUSES = ["online", "idle", "dnd", "invisible"];
 const PBKDF2_ITERATIONS = 100_000; // Workers' maximum
@@ -116,6 +120,20 @@ const SCHEMA = [
      mime TEXT NOT NULL,
      data BLOB NOT NULL,
      created INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS media_chunks (
+     media_id TEXT NOT NULL,
+     idx INTEGER NOT NULL,
+     data BLOB NOT NULL,
+     PRIMARY KEY (media_id, idx))`,
+];
+// columns added after the first release (added on start-up if missing)
+const ADDED_COLUMNS = [
+  ["media", "kind", "TEXT NOT NULL DEFAULT 'profile'"], // profile | attachment
+  ["media", "channel", "TEXT"], // attachments: the chat they were sent in
+  ["media", "w", "INTEGER"],
+  ["media", "h", "INTEGER"],
+  ["media", "size", "INTEGER"],
+  ["messages", "attachments", "TEXT"], // JSON list
 ];
 
 // ---------------------------------------------------------------------------
@@ -398,6 +416,11 @@ export class Hub extends DurableObject {
     this.loginFails = new Map(); // username -> {count, until}
     this.inserts = 0;
     for (const q of SCHEMA) this.sql.exec(q);
+    for (const [table, col, def] of ADDED_COLUMNS) {
+      if (!this.all(`PRAGMA table_info(${table})`).some((c) => c.name === col)) {
+        this.sql.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
+      }
+    }
     // One shared channel. Older versions had #general (+ others): #general becomes #globals and
     // keeps its messages; the other channels are removed from the list (their old messages are left alone).
     if (!this.one("SELECT name FROM channels WHERE name = ?", GLOBAL_CHANNEL)) {
@@ -653,6 +676,7 @@ export class Hub extends DurableObject {
       ts: row.ts,
       edited: row.edited,
       reactions: JSON.parse(row.reactions),
+      attachments: row.attachments ? JSON.parse(row.attachments) : [],
     };
   }
 
@@ -770,7 +794,8 @@ export class Hub extends DurableObject {
     if (path === "/api/me/2fa/disable" && method === "POST") return this.disable2fa(u, await readJson(req));
     if (path === "/api/turbo" && method === "POST") return this.setTurbo(u, await readJson(req));
     const media = path.match(/^\/api\/media\/([A-Za-z0-9_-]{1,40})$/);
-    if (media && method === "GET") return this.serveMedia(media[1]);
+    if (media && method === "GET") return this.serveMedia(media[1], u);
+    if (path === "/api/attachments" && method === "POST") return this.uploadAttachment(req, u, url);
 
     fail(404, "not found");
   }
@@ -983,10 +1008,26 @@ export class Hub extends DurableObject {
     return json(this.privateUser(this.user(u.id)));
   }
 
-  serveMedia(id) {
-    const m = this.one("SELECT mime, data FROM media WHERE id = ?", id);
+  serveMedia(id, u) {
+    const m = this.one("SELECT mime, data, kind, channel, user_id FROM media WHERE id = ?", id);
     if (!m) return new Response("not found", { status: 404 });
-    return new Response(m.data, {
+    // chat images: only people who can see that chat (or the uploader, before it's sent)
+    if (m.kind === "attachment") {
+      const allowed = m.channel ? this.canRead(u, m.channel) : m.user_id === u.id;
+      if (!allowed) return new Response("not found", { status: 404 });
+    }
+    let body = m.data;
+    const chunks = this.all("SELECT data FROM media_chunks WHERE media_id = ? ORDER BY idx", id);
+    if (chunks.length) {
+      const parts = chunks.map((c) => new Uint8Array(c.data));
+      body = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+      let o = 0;
+      for (const p of parts) {
+        body.set(p, o);
+        o += p.length;
+      }
+    }
+    return new Response(body, {
       headers: {
         "content-type": m.mime,
         "cache-control": "private, max-age=31536000, immutable",
@@ -994,6 +1035,44 @@ export class Hub extends DurableObject {
         "content-security-policy": "default-src 'none'",
       },
     });
+  }
+
+  async uploadAttachment(req, u, url) {
+    const limit = u.turbo_since ? MAX_ATTACHMENT_TURBO : MAX_ATTACHMENT;
+    const declared = Number(req.headers.get("content-length") || 0);
+    if (declared > limit) fail(413, u.turbo_since ? "that file is over 25 MB 😅" : "that file is over 8 MB (TMC Turbo allows 25 MB ⚡)");
+    const recent = this.one("SELECT COUNT(*) AS n FROM media WHERE user_id = ? AND kind = 'attachment' AND created > ?", u.id, Date.now() - 60_000).n;
+    if (recent >= 30) fail(429, "that's a lot of uploads, give it a minute 🐢");
+    const buf = new Uint8Array(await req.arrayBuffer());
+    if (buf.byteLength > limit) fail(413, u.turbo_since ? "that file is over 25 MB 😅" : "that file is over 8 MB (TMC Turbo allows 25 MB ⚡)");
+    if (!buf.byteLength) fail(400, "that file is empty");
+    const mime = sniffImage(buf.subarray(0, 16));
+    if (!mime) fail(415, "you can send JPG, PNG, WebP or GIF images");
+    const dim = (v) => Math.min(20000, Math.max(0, parseInt(v, 10) || 0)) || null;
+    const id = randomId();
+    this.sql.exec(
+      "INSERT INTO media (id, user_id, mime, data, created, kind, w, h, size) VALUES (?, ?, ?, ?, ?, 'attachment', ?, ?, ?)",
+      id, u.id, mime, new Uint8Array(0), Date.now(), dim(url.searchParams.get("w")), dim(url.searchParams.get("h")), buf.byteLength,
+    );
+    for (let i = 0, idx = 0; i < buf.byteLength; i += CHUNK, idx++) {
+      this.sql.exec("INSERT INTO media_chunks (media_id, idx, data) VALUES (?, ?, ?)", id, idx, buf.subarray(i, i + CHUNK));
+    }
+    // tidy up uploads that were never sent (older than a day)
+    for (const old of this.all("SELECT id FROM media WHERE kind = 'attachment' AND channel IS NULL AND created < ?", Date.now() - 86_400_000)) {
+      this.deleteMedia(old.id);
+    }
+    return json({ id, url: `/api/media/${id}`, mime });
+  }
+
+  /** delete every message in a chat, and the images sent in it */
+  deleteChat(channel) {
+    for (const m of this.all("SELECT id FROM media WHERE kind = 'attachment' AND channel = ?", channel)) this.deleteMedia(m.id);
+    this.sql.exec("DELETE FROM messages WHERE channel = ?", channel);
+  }
+
+  deleteMedia(id) {
+    this.sql.exec("DELETE FROM media_chunks WHERE media_id = ?", id);
+    this.sql.exec("DELETE FROM media WHERE id = ?", id);
   }
 
   setTurbo(u, b) {
@@ -1070,7 +1149,14 @@ export class Hub extends DurableObject {
           return err(Hub.dmMembers(channel) ? "you can only message your friends 👋" : "that chat doesn't exist");
         }
         let text = clean(d.text, u.turbo_since ? MAX_TEXT_TURBO : MAX_TEXT);
-        if (!text) return;
+        // images & GIFs uploaded beforehand: must be yours and not already sent
+        const ids = [...new Set((Array.isArray(d.attachments) ? d.attachments : []).map(String))].slice(0, MAX_ATTACHMENTS_PER_MESSAGE);
+        const attachments = [];
+        for (const mid of ids) {
+          const m = this.one("SELECT id, mime, w, h, size FROM media WHERE id = ? AND user_id = ? AND kind = 'attachment' AND channel IS NULL", mid, u.id);
+          if (m) attachments.push({ id: m.id, url: `/api/media/${m.id}`, mime: m.mime, w: m.w, h: m.h, size: m.size });
+        }
+        if (!text && !attachments.length) return;
         if (this.tooFast(u.id)) return err("whoa, slow down there speedy 🐢");
         let kind = "text";
         if (/^\/roll\b/i.test(text)) {
@@ -1087,10 +1173,11 @@ export class Hub extends DurableObject {
         const ts = Date.now();
         const id = `${ts.toString(36)}${b64url(randomBytes(6))}`;
         this.sql.exec(
-          "INSERT INTO messages (id, channel, user_id, kind, text, ts) VALUES (?, ?, ?, ?, ?, ?)",
-          id, channel, u.id, kind, text, ts,
+          "INSERT INTO messages (id, channel, user_id, kind, text, ts, attachments) VALUES (?, ?, ?, ?, ?, ?, ?)",
+          id, channel, u.id, kind, text, ts, attachments.length ? JSON.stringify(attachments) : null,
         );
-        this.sendTo(channel, { type: "message", message: { id, channel, userId: u.id, kind, text, ts, edited: null, reactions: {} } });
+        for (const a of attachments) this.sql.exec("UPDATE media SET channel = ? WHERE id = ?", channel, a.id);
+        this.sendTo(channel, { type: "message", message: { id, channel, userId: u.id, kind, text, ts, edited: null, reactions: {}, attachments } });
         if (++this.inserts % 200 === 0) this.prune(channel);
         return;
       }
@@ -1110,6 +1197,7 @@ export class Hub extends DurableObject {
         const row = this.one("SELECT * FROM messages WHERE id = ?", String(d.id ?? ""));
         if (!row || row.user_id !== u.id || !this.canRead(u, row.channel)) return;
         this.sql.exec("DELETE FROM messages WHERE id = ?", row.id);
+        for (const a of row.attachments ? JSON.parse(row.attachments) : []) this.deleteMedia(a.id);
         this.sendTo(row.channel, { type: "message_delete", id: row.id, channel: row.channel });
         return;
       }
@@ -1215,7 +1303,7 @@ export class Hub extends DurableObject {
         if (!s) return;
         const members = this.all("SELECT user_id FROM server_members WHERE server_id = ?", s.id).map((r) => r.user_id);
         for (const c of this.all("SELECT id FROM server_channels WHERE server_id = ?", s.id)) {
-          this.sql.exec("DELETE FROM messages WHERE channel = ?", `ch:${c.id}`);
+          this.deleteChat(`ch:${c.id}`);
         }
         this.sql.exec("DELETE FROM server_channels WHERE server_id = ?", s.id);
         this.sql.exec("DELETE FROM server_members WHERE server_id = ?", s.id);
@@ -1249,7 +1337,7 @@ export class Hub extends DurableObject {
           if (this.one("SELECT COUNT(*) AS n FROM server_channels WHERE server_id = ?", s.id).n <= 1) {
             return err("a server needs at least one channel");
           }
-          this.sql.exec("DELETE FROM messages WHERE channel = ?", key);
+          this.deleteChat(key);
           this.sql.exec("DELETE FROM server_channels WHERE id = ?", c.id);
         } else {
           const name = Hub.channelName(d.name);
@@ -1307,7 +1395,7 @@ export class Hub extends DurableObject {
         this.sql.exec("DELETE FROM group_members WHERE group_id = ? AND user_id = ?", g.id, u.id);
         const left = this.all("SELECT user_id FROM group_members WHERE group_id = ?", g.id);
         if (!left.length) {
-          this.sql.exec("DELETE FROM messages WHERE channel = ?", `g:${g.id}`);
+          this.deleteChat(`g:${g.id}`);
           this.sql.exec("DELETE FROM group_chats WHERE id = ?", g.id);
         } else if (g.owner_id === u.id) {
           this.sql.exec("UPDATE group_chats SET owner_id = ? WHERE id = ?", left[0].user_id, g.id);

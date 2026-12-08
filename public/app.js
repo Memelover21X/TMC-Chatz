@@ -520,7 +520,7 @@
           // DMs and group chats always count; channels only for @mentions
           if (msg.userId !== S.me.id && (personal || mentionsMe(msg.text))) {
             S.mentions.set(msg.channel, (S.mentions.get(msg.channel) || 0) + 1);
-            if (personal && msg.kind !== "action") toast(`💬 ${nameOf(userOf(msg.userId))}${isGroup(msg.channel) ? ` in ${channelTitle(msg.channel)}` : ""}: ${msg.text.slice(0, 60)}`);
+            if (personal && msg.kind !== "action") toast(`💬 ${nameOf(userOf(msg.userId))}${isGroup(msg.channel) ? ` in ${channelTitle(msg.channel)}` : ""}: ${msg.text ? msg.text.slice(0, 60) : "sent an image 🖼️"}`);
           }
           renderChannels();
         }
@@ -786,6 +786,7 @@
     S.unread.delete(name);
     S.mentions.delete(name);
     S.editing = null;
+    if (!uploading && S.pending?.length) { for (const p of S.pending) URL.revokeObjectURL(p.url); S.pending = []; renderTray(); }
     history.replaceState(null, "", "#" + encodeURIComponent(name));
     renderChannels();
     renderMembers();
@@ -1179,12 +1180,15 @@
     if (S.editing === m.id) {
       content.append(editBox(m));
     } else {
-      const text = h("div", { class: "msg-text" + (m.kind === "text" && isJumbo(m.text) ? " jumbo" : "") });
-      if (m.kind === "action") text.append(h("b", { text: nameOf(u) + " " }));
-      text.append(...formatText(m.text));
-      if (m.edited) text.append(h("span", { class: "edited", title: stamp(m.edited), text: "(edited)" }));
-      content.append(text);
+      if (m.text || m.kind === "action") {
+        const text = h("div", { class: "msg-text" + (m.kind === "text" && isJumbo(m.text) ? " jumbo" : "") });
+        if (m.kind === "action") text.append(h("b", { text: nameOf(u) + " " }));
+        text.append(...formatText(m.text));
+        if (m.edited) text.append(h("span", { class: "edited", title: stamp(m.edited), text: "(edited)" }));
+        content.append(text);
+      }
     }
+    if (m.attachments?.length) content.append(attachmentsEl(m.attachments));
 
     const reactions = h("div", { class: "reactions" });
     for (const [emoji, who] of Object.entries(m.reactions || {})) {
@@ -1237,7 +1241,8 @@
         ...S.quick.slice(0, 7).map((emoji) => h("button", { text: emoji, onclick: () => { send({ type: "react", id: m.id, emoji }); closePopout(); } })),
         h("button", { text: "➕", title: "More emoji", onclick: () => { closePopout(); setTimeout(() => openEmojiPicker(document.body, (emoji) => send({ type: "react", id: m.id, emoji })), 0); } })),
       h("div", { class: "sheet-group" },
-        item("📋", "Copy Text", () => copyText(m.text)),
+        m.text ? item("📋", "Copy Text", () => copyText(m.text)) : null,
+        ...(m.attachments || []).slice(0, 1).map((a) => item("🖼️", m.attachments.length > 1 ? "View Images" : "View Image", () => openLightbox(m.attachments, 0))),
         item("👤", "View Profile", () => showProfile(m.userId, document.body)),
         mine && m.kind === "text" ? item("✏️", "Edit Message", () => startEdit(m.id)) : null,
         mine ? item("🗑️", "Delete Message", () => confirmDelete(m, false), true) : null)));
@@ -1342,8 +1347,199 @@
     cc.classList.toggle("over", left < 0);
   }
 
+  // =====================================================================
+  // Images & GIFs
+  // =====================================================================
+  const MAX_FILES = 4;
+  const maxBytes = () => (S.me?.turbo ? 25 : 8) * 1024 * 1024;
+  const fmtSize = (n) => (n > 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB");
+  S.pending = []; // [{ blob, url, w, h, name }]
+  let uploading = false;
+
+  /** photos get shrunk to at most 1600px; GIFs are sent as-is so they keep animating */
+  async function prepareImage(file) {
+    if (!/^image\/(png|jpe?g|webp|gif)$/i.test(file.type)) throw new Error(`${file.name || "that file"}: you can send JPG, PNG, WebP or GIF images`);
+    let bmp;
+    try {
+      bmp = await createImageBitmap(file);
+    } catch {
+      throw new Error(`couldn't read ${file.name || "that image"}`);
+    }
+    const w = bmp.width, hgt = bmp.height;
+    const big = Math.max(w, hgt) > 1600;
+    if (file.type === "image/gif" || (!big && file.size < 1_500_000)) {
+      bmp.close?.();
+      if (file.size > maxBytes()) throw new Error(`${file.name || "that file"} is ${fmtSize(file.size)}: the limit is ${S.me.turbo ? "25 MB" : "8 MB (25 MB with TMC Turbo ⚡)"}`);
+      return { blob: file, w, h: hgt };
+    }
+    const scale = Math.min(1, 1600 / Math.max(w, hgt));
+    const c = h("canvas", { width: Math.round(w * scale), height: Math.round(hgt * scale) });
+    c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+    bmp.close?.();
+    let blob = await new Promise((r) => c.toBlob(r, "image/webp", 0.85));
+    if (!blob || blob.type !== "image/webp") blob = await new Promise((r) => c.toBlob(r, "image/jpeg", 0.85));
+    return { blob, w: c.width, h: c.height };
+  }
+
+  async function addFiles(files) {
+    if ($("#input").disabled) return toast("you can't send messages here");
+    for (const file of [...files]) {
+      if (S.pending.length >= MAX_FILES) { toast(`up to ${MAX_FILES} images per message`); break; }
+      try {
+        const p = await prepareImage(file);
+        S.pending.push({ ...p, url: URL.createObjectURL(p.blob), name: file.name || "image" });
+      } catch (e) {
+        toast(e.message);
+      }
+    }
+    renderTray();
+    if (innerWidth > 760) input.focus();
+  }
+
+  function renderTray() {
+    const tray = $("#attach-tray");
+    tray.classList.toggle("hidden", !S.pending.length);
+    fill(tray, ...S.pending.map((p, i) => h("div", { class: "tray-item" },
+      h("img", { src: p.url, alt: p.name }),
+      h("button", { type: "button", class: "tray-x", title: "Remove", text: "✕", onclick: () => {
+        URL.revokeObjectURL(p.url);
+        S.pending.splice(i, 1);
+        renderTray();
+      } }),
+      h("span", { class: "tray-size", text: fmtSize(p.blob.size) }))),
+      uploading ? h("div", { class: "tray-status", id: "tray-status", text: "uploading…" }) : null);
+  }
+
+  /** upload with progress (fetch can't report upload progress) */
+  function uploadOne(p, onProgress) {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", `/api/attachments?w=${p.w || ""}&h=${p.h || ""}`);
+      xhr.setRequestHeader("content-type", p.blob.type || "application/octet-stream");
+      xhr.upload.onprogress = (e) => e.lengthComputable && onProgress(e.loaded / e.total);
+      xhr.onload = () => {
+        let data = {};
+        try { data = JSON.parse(xhr.responseText); } catch { /* not json */ }
+        xhr.status < 300 ? resolve(data) : reject(new Error(data.error || `upload failed (${xhr.status})`));
+      };
+      xhr.onerror = () => reject(new Error("upload failed, check your connection"));
+      xhr.send(p.blob);
+    });
+  }
+
+  async function sendWithAttachments(text) {
+    const channel = S.channel;
+    uploading = true;
+    renderTray();
+    const total = S.pending.reduce((n, p) => n + p.blob.size, 0);
+    let done = 0;
+    const ids = [];
+    try {
+      for (const p of S.pending) {
+        const res = await uploadOne(p, (f) => {
+          const st = $("#tray-status");
+          if (st) st.textContent = `uploading… ${Math.round(((done + f * p.blob.size) / total) * 100)}%`;
+        });
+        done += p.blob.size;
+        ids.push(res.id);
+      }
+      send({ type: "send", channel, text, attachments: ids });
+      for (const p of S.pending) URL.revokeObjectURL(p.url);
+      S.pending = [];
+      input.value = "";
+      autosize();
+    } catch (e) {
+      toast(e.message);
+    } finally {
+      uploading = false;
+      renderTray();
+    }
+  }
+
+  function attachmentsEl(list) {
+    const wrap = h("div", { class: "attachments" + (list.length > 1 ? " multi" : "") });
+    list.forEach((a, i) => {
+      const img = h("img", { class: "att-img", src: a.url, alt: "image", loading: "lazy", onload: () => stickToBottom() });
+      if (a.w && a.h) {
+        // reserve the right space before it loads, so the chat doesn't jump
+        img.width = a.w;
+        img.height = a.h;
+        img.style.aspectRatio = `${a.w} / ${a.h}`;
+      }
+      wrap.append(h("button", { type: "button", class: "att", title: "View", onclick: () => openLightbox(list, i) }, img,
+        a.mime === "image/gif" ? h("span", { class: "gif-tag", text: "GIF" }) : null));
+    });
+    return wrap;
+  }
+
+  // full-screen viewer
+  let lightbox = null;
+  function openLightbox(list, index) {
+    lightbox = { list, index };
+    const box = $("#lightbox");
+    const show = () => {
+      const a = lightbox.list[lightbox.index];
+      fill(box,
+        h("img", { src: a.url, alt: "image" }),
+        h("div", { class: "lb-bar" },
+          lightbox.list.length > 1 ? h("span", { text: `${lightbox.index + 1} / ${lightbox.list.length}` }) : null,
+          h("a", { href: a.url, target: "_blank", rel: "noopener", text: "Open original", onclick: (e) => e.stopPropagation() }),
+          h("button", { class: "lb-close", text: "✕", title: "Close", onclick: closeLightbox })),
+        lightbox.list.length > 1 ? h("button", { class: "lb-nav prev", text: "‹", onclick: (e) => { e.stopPropagation(); lightbox.index = (lightbox.index + lightbox.list.length - 1) % lightbox.list.length; show(); } }) : null,
+        lightbox.list.length > 1 ? h("button", { class: "lb-nav next", text: "›", onclick: (e) => { e.stopPropagation(); lightbox.index = (lightbox.index + 1) % lightbox.list.length; show(); } }) : null);
+    };
+    show();
+    box.classList.remove("hidden");
+  }
+  function closeLightbox() {
+    lightbox = null;
+    $("#lightbox").classList.add("hidden");
+  }
+  $("#lightbox").addEventListener("click", (e) => { if (e.target.id === "lightbox" || e.target.tagName === "IMG") closeLightbox(); });
+
+  // pick, paste, or drag & drop
+  $("#attach-btn").addEventListener("click", () => {
+    $("#chat-file")?.remove();
+    const f = h("input", { type: "file", id: "chat-file", class: "hidden", accept: "image/png,image/jpeg,image/webp,image/gif", multiple: true });
+    document.body.append(f);
+    f.addEventListener("change", () => { addFiles(f.files); f.remove(); });
+    f.click();
+  });
+  input.addEventListener("paste", (e) => {
+    const files = [...(e.clipboardData?.files || [])].filter((f) => f.type.startsWith("image/"));
+    if (files.length) {
+      e.preventDefault();
+      addFiles(files);
+    }
+  });
+  let dragDepth = 0;
+  const dragHasFiles = (e) => [...(e.dataTransfer?.types || [])].includes("Files");
+  document.addEventListener("dragenter", (e) => {
+    if (!dragHasFiles(e) || !shown("#app") || $(".composer-wrap").classList.contains("hidden")) return;
+    dragDepth++;
+    $("#drop-hint").classList.remove("hidden");
+  });
+  document.addEventListener("dragleave", () => {
+    if (--dragDepth <= 0) { dragDepth = 0; $("#drop-hint").classList.add("hidden"); }
+  });
+  document.addEventListener("dragover", (e) => dragHasFiles(e) && e.preventDefault());
+  document.addEventListener("drop", (e) => {
+    if (!dragHasFiles(e)) return;
+    e.preventDefault();
+    dragDepth = 0;
+    $("#drop-hint").classList.add("hidden");
+    if (shown("#app") && !$(".composer-wrap").classList.contains("hidden")) addFiles(e.dataTransfer.files);
+  });
+
   function submit() {
+    if (uploading) return;
     let text = input.value.trim();
+    if (S.pending.length) {
+      const cmd0 = text.split(/\s/)[0].toLowerCase();
+      if (SLASH[cmd0]) text = (text.slice(cmd0.length).trim() + " " + SLASH[cmd0]).trim();
+      if (text.length > (S.me.turbo ? 4000 : 2000)) return toast("that caption is too long");
+      return sendWithAttachments(text);
+    }
     if (!text) return;
     const max = S.me.turbo ? 4000 : 2000;
     if (text.length > max) {
@@ -2116,6 +2312,7 @@
       ["🎞️", "Animated avatar & banner", "Upload GIFs for your profile picture and banner."],
       ["⚡", "Turbo badge", "A shiny ⚡ next to your name and a glowing profile card."],
       ["📝", "Longer messages", "Send up to 4,000 characters per message (instead of 2,000)."],
+      ["🖼️", "Bigger uploads", "Send images and GIFs up to 25 MB (instead of 8 MB)."],
     ];
     return [
       h("div", { class: "turbo-hero" },
@@ -2214,7 +2411,12 @@
     if (!e.target.closest("#emoji-picker, #emoji-btn, .msg-actions")) closeEmojiPicker();
   });
   document.addEventListener("keydown", (e) => {
+    if (lightbox && (e.key === "ArrowRight" || e.key === "ArrowLeft")) {
+      $(`#lightbox .lb-nav.${e.key === "ArrowRight" ? "next" : "prev"}`)?.click();
+      return;
+    }
     if (e.key !== "Escape") return;
+    if (lightbox) return closeLightbox();
     if (!$("#modal-backdrop").classList.contains("hidden")) return;
     if (!$("#emoji-picker").classList.contains("hidden")) return closeEmojiPicker();
     if (!$("#popout").classList.contains("hidden")) return closePopout();
@@ -2223,6 +2425,7 @@
   // Android app: the back button closes the top-most thing. Returns true if it closed something.
   window.tmcBack = () => {
     const visible = (sel) => !$(sel).classList.contains("hidden");
+    if (visible("#lightbox")) { closeLightbox(); return true; }
     if (visible("#modal-backdrop")) { $("#modal-backdrop").click(); return true; }
     if (visible("#emoji-picker")) { closeEmojiPicker(); return true; }
     if (visible("#status-menu")) { $("#status-menu").classList.add("hidden"); updateScrim(); return true; }
