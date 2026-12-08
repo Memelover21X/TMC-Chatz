@@ -4,7 +4,7 @@ plugins {
 
 // Values come from the GitHub Actions workflow; sensible defaults for local builds.
 def env = System.getenv()
-def chatUrl = env.CHAT_URL ?: (project.findProperty("chatUrl") ?: "")
+def chatUrl = env.CHAT_URL ?: (project.findProperty("chatUrl") ?: "https://chats.tmclauncher.co.uk/")
 def updateRepo = env.GITHUB_REPOSITORY ?: (project.findProperty("updateRepo") ?: "Memelover21X/TMC-Chatz")
 def buildNumber = (env.GITHUB_RUN_NUMBER ?: "1").toInteger()
 

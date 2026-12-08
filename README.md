@@ -90,9 +90,8 @@ The `android/` folder holds a small native Android app that wraps your live chat
    keytool -genkeypair -keystore release.jks -storetype PKCS12 -alias tmcchatz -keyalg RSA -keysize 4096 -validity 36500
    base64 -w0 release.jks   # paste this into ANDROID_KEYSTORE_BASE64
    ```
-2. **Chat address (optional):** add a repository *variable* (same page, **Variables** tab) named `CHAT_URL`,
-   for example `https://tmc-chatz.yourname.workers.dev/`. Without it, the app asks for the address the
-   first time it opens.
+2. **Chat address:** the app opens `https://chats.tmclauncher.co.uk/` by default. To point it somewhere else,
+   add a repository *variable* (same page, **Variables** tab) named `CHAT_URL`.
 3. Run the **Android APK** workflow from the **Actions** tab (or push a change to `android/`).
    The APK appears under **Releases**. Download `tmc-chatz.apk` on your phone and install it.
 
