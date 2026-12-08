@@ -144,6 +144,14 @@
   const dmWith = (userId) => (S.me.id < userId ? `dm:${S.me.id}:${userId}` : `dm:${userId}:${S.me.id}`);
   const dmPartner = (c) => c.split(":").slice(1).find((id) => id !== S.me.id) || S.me.id;
   const friendStatus = (userId) => S.friends.get(userId)?.status || null;
+  const isBlocked = (userId) => !!S.me?.blocked?.includes(userId);
+  const amAdmin = () => !!S.me?.admin;
+  /** "owner" | "mod" | "member" | null for someone in a server */
+  const roleIn = (sv, userId) => (!sv ? null : sv.ownerId === userId ? "owner" : sv.mods?.includes(userId) ? "mod" : sv.members.includes(userId) ? "member" : null);
+  const isStaff = (sv) => ["owner", "mod"].includes(roleIn(sv, S.me.id));
+  /** can I remove this message? mine, site admin, or owner/mod of its server */
+  const canRemove = (m) => m.userId === S.me.id || amAdmin() || (isServerChannel(m.channel) && isStaff(serverOfChannel(m.channel)));
+  const revealed = new Set(); // blocked people's messages you chose to show
   const validChannel = (c) => c === GLOBAL || c === "friends" || (isDm(c) && c.split(":").includes(S.me?.id)) ||
     (typeof c === "string" && ((c.startsWith("g:") && S.groups.has(c.slice(2))) || (c.startsWith("ch:") && !!serverOfChannel(c))));
 
@@ -179,7 +187,12 @@
     const card = h("div", { class: "profile-card" + (u.turbo ? " turbo-card" : "") });
     card.append(h("div", { class: "pc-banner" + (u.banner ? " has-image" : ""), style: bannerStyle(u) }));
     const badges = h("div", { class: "pc-badges" });
+    if (u.admin) badges.append(h("span", { class: "pc-badge", title: "TMC Chatz admin", text: "🛡️" }));
     if (u.turbo) badges.append(h("span", { class: "pc-badge", title: "TMC Turbo subscriber", text: "⚡" }));
+    const sv = !preview && S.me && isServerChannel(S.channel) ? serverOfChannel(S.channel) : null;
+    const role = roleIn(sv, u.id);
+    if (role === "owner") badges.append(h("span", { class: "pc-badge", title: "Server owner", text: "👑" }));
+    if (role === "mod") badges.append(h("span", { class: "pc-badge", title: "Server moderator", text: "🔨" }));
     card.append(h("div", { class: "pc-top" }, avatarEl(u, 88, presence), badges));
 
     const body = h("div", { class: "pc-body" },
@@ -193,7 +206,10 @@
     if (isMe && !preview) {
       body.append(h("button", { class: "btn", text: "✏️ Edit Profile", onclick: () => { closePopout(); openSettings("profile"); } }));
     } else if (!isMe && !preview && S.me) {
-      body.append(friendButton(u));
+      if (u.banned) body.append(h("p", { class: "pc-banned", text: "🚫 This account is banned" }));
+      body.append(h("div", { class: "pc-actions" },
+        isBlocked(u.id) ? h("button", { class: "btn", text: "Unblock", onclick: () => send({ type: "unblock", userId: u.id }) }) : friendButton(u),
+        h("button", { class: "btn more-btn", title: "More", text: "⋯", onclick: (e) => { e.stopPropagation(); userMenu(u, e.currentTarget); } })));
     }
     card.append(body);
     return card;
@@ -381,6 +397,11 @@
       if (S.ws !== sock) return;
       S.ws = null;
       if (e.code === 4001) return showAuth("login");
+      if (e.code === 4003) {
+        showAuth("login");
+        $("#login-form .form-error").textContent = "this account has been banned 🚫";
+        return;
+      }
       setConn("reconnecting…");
       // the socket might have failed because we're logged out
       try {
@@ -465,6 +486,15 @@
         openChannel(m.channel);
         break;
       }
+      case "server_bans":
+        renderServerBans(m);
+        break;
+      case "admin_users":
+        renderAdminUsers(m.users);
+        break;
+      case "admin_done":
+        send({ type: "admin_users", query: $("#admin-search")?.value || "" });
+        break;
       case "voice_joined":
       case "voice_state":
       case "voice_kicked":
@@ -573,7 +603,9 @@
         break;
       }
       case "me": {
+        const blockChanged = JSON.stringify(S.me?.blocked) !== JSON.stringify(m.me.blocked);
         S.me = m.me;
+        if (blockChanged) { renderFriends(); if (S.msgs.has(S.channel)) renderMessages(true); refreshPopout(); }
         S.users.set(m.me.id, { ...S.users.get(m.me.id), ...m.me });
         renderUserPanel();
         refreshSettingsLive();
@@ -845,7 +877,10 @@
     place(menu, () => {
       const r = anchor.getBoundingClientRect();
       const left = Math.min(Math.max(10, r.left), innerWidth - menu.offsetWidth - 10);
-      Object.assign(menu.style, { left: left + "px", top: r.bottom + 6 + "px" });
+      // open downwards if there's room, otherwise upwards; always stay on screen
+      const below = r.bottom + 6, above = r.top - menu.offsetHeight - 6;
+      const top = below + menu.offsetHeight <= innerHeight - 10 ? below : Math.max(10, above);
+      Object.assign(menu.style, { left: left + "px", top: top + "px" });
     });
   }
   /** checkbox list of friends */
@@ -891,6 +926,7 @@
 
   function serverMenu(sv, anchor) {
     const items = [{ icon: "👋", text: "Invite People", run: () => inviteDialog(sv) }];
+    if (!owns(sv) && isStaff(sv)) items.push({ icon: "🔨", text: "Moderation", run: () => serverSettingsDialog(sv) });
     if (owns(sv)) {
       items.push({ icon: "➕", text: "Create Channel", run: () => createChannelDialog(sv) },
         { icon: "⚙️", text: "Server Settings", run: () => serverSettingsDialog(sv) }, "-",
@@ -953,22 +989,45 @@
   }
 
   function serverSettingsDialog(sv) {
+    const owner = owns(sv);
     const name = h("input", { class: "input", maxlength: 50, value: sv.name });
+    const mine = roleIn(sv, S.me.id);
     const members = h("div", { class: "pick-list" }, ...sv.members.map((id) => {
       const u = userOf(id);
-      return h("div", { class: "pick-row" }, avatarEl(u, 32, u.presence), h("span", { class: "pick-name" }, nameOf(u), id === sv.ownerId ? " 👑" : ""),
-        id === S.me.id ? null : h("button", { class: "btn outline-danger", text: "Kick", onclick: (e) => {
-          send({ type: "server_kick", id: sv.id, userId: id });
-          e.currentTarget.closest(".pick-row").remove();
-        } }));
+      const theirs = roleIn(sv, id);
+      const canAct = id !== S.me.id && (mine === "owner" ? theirs !== "owner" : theirs === "member");
+      return h("div", { class: "pick-row" }, avatarEl(u, 32, u.presence),
+        h("span", { class: "pick-name" }, nameOf(u), theirs === "owner" ? " 👑" : theirs === "mod" ? " 🔨" : ""),
+        owner && theirs !== "owner" ? h("button", { class: "btn small-btn", text: theirs === "mod" ? "Remove Mod" : "Make Mod", onclick: () => {
+          send({ type: "server_role", id: sv.id, userId: id, role: theirs === "mod" ? "member" : "mod" });
+          setTimeout(() => serverSettingsDialog(S.servers.get(sv.id)), 300);
+        } }) : null,
+        canAct ? h("button", { class: "btn small-btn", text: "Kick", onclick: (e) => { send({ type: "server_kick", id: sv.id, userId: id }); e.currentTarget.closest(".pick-row").remove(); } }) : null,
+        canAct ? h("button", { class: "btn outline-danger small-btn", text: "Ban", onclick: () => banDialog(u, (reason, purge) => send({ type: "server_ban", id: sv.id, userId: id, reason, purge }), `They won't be able to rejoin ${sv.name}.`) }) : null);
     }));
-    modal("Server Settings", [
-      field("Server Name", name),
-      h("div", { class: "field" }, h("span", { class: "field-label", text: "Invite Link" }),
+    const bans = h("div", { class: "pick-list", id: "server-bans" }, h("p", { class: "hint", text: "loading…" }));
+    send({ type: "server_bans", id: sv.id });
+    modal(owner ? "Server Settings" : `${sv.name}: Moderation`, [
+      owner ? field("Server Name", name) : null,
+      owner ? h("div", { class: "field" }, h("span", { class: "field-label", text: "Invite Link" }),
         h("div", { class: "invite-box" }, h("input", { readonly: true, value: inviteLink(sv) }),
-          h("button", { class: "btn", text: "Reset", title: "Old links stop working", onclick: () => { send({ type: "server_update", id: sv.id, resetInvite: true }); toast("invite link reset 🔄"); } }))),
+          h("button", { class: "btn", text: "Reset", title: "Old links stop working", onclick: () => { send({ type: "server_update", id: sv.id, resetInvite: true }); toast("invite link reset 🔄"); } }))) : null,
       h("div", { class: "field-label", text: `Members — ${sv.members.length}` }), members,
-    ], [{ text: "Cancel" }, { text: "Save", cls: "brand", run: () => send({ type: "server_update", id: sv.id, name: name.value }) }]);
+      h("div", { class: "field-label", style: { marginTop: "14px" }, text: "Bans" }), bans,
+    ].filter(Boolean), owner
+      ? [{ text: "Cancel" }, { text: "Save", cls: "brand", run: () => send({ type: "server_update", id: sv.id, name: name.value }) }]
+      : [{ text: "Done", cls: "brand" }], { wide: true });
+  }
+
+  function renderServerBans(m) {
+    const box = $("#server-bans");
+    if (!box) return;
+    fill(box, ...m.bans.map((b) => {
+      const u = userOf(b.userId);
+      return h("div", { class: "pick-row" }, avatarEl(u, 32, null),
+        h("span", { class: "pick-name" }, nameOf(u), b.reason ? h("small", { class: "ban-reason", text: ` · ${b.reason}` }) : null),
+        h("button", { class: "btn small-btn", text: "Unban", onclick: () => send({ type: "server_unban", id: m.id, userId: b.userId }) }));
+    }), m.bans.length ? null : h("p", { class: "hint", text: "nobody's banned 😇" }));
   }
 
   let pendingInvite = null;
@@ -1045,6 +1104,7 @@
       h("span", { class: "ft-title", text: "👋 Friends" }),
       tab("online", "Online"), tab("all", "All"),
       tab("pending", "Pending", pending.some((f) => f.status === "incoming") ? h("span", { class: "badge", text: pending.filter((f) => f.status === "incoming").length }) : null),
+      S.me.blocked?.length ? tab("blocked", "Blocked") : null,
       tab("add", "Add Friend"));
 
     let body;
@@ -1063,6 +1123,16 @@
         h("div", { id: "add-friend-result", class: "add-friend-result" }));
     } else {
       let rows, label, empty;
+      if (S.friendsTab === "blocked") {
+        const list = (S.me.blocked || []).map(userOf);
+        fill(view, tabs, h("div", { class: "friends-body" },
+          h("div", { class: "friends-count", text: `Blocked — ${list.length}` }),
+          ...list.map((u) => h("div", { class: "friend-row" }, avatarEl(u, 36, null),
+            h("div", { class: "friend-info" }, h("div", { class: "friend-name" }, nameOf(u), h("small", { text: u.username })), h("div", { class: "friend-sub", text: "Blocked" })),
+            h("div", { class: "friend-actions" }, h("button", { class: "btn", text: "Unblock", onclick: () => send({ type: "unblock", userId: u.id }) })))),
+          list.length ? null : h("div", { class: "friends-empty" }, h("div", { class: "big", text: "😇" }), h("p", { text: "you haven't blocked anyone" }))));
+        return;
+      }
       if (S.friendsTab === "pending") {
         rows = pending.sort((a, b) => (a.status === "incoming" ? -1 : 1) - (b.status === "incoming" ? -1 : 1));
         label = `Pending — ${rows.length}`;
@@ -1109,6 +1179,45 @@
       { text: "Cancel" },
       { text: "Remove Friend", cls: "danger", run: () => send({ type: "friend_remove", userId: u.id }) },
     ]);
+  }
+
+  /** block / moderate someone */
+  function userMenu(u, anchor) {
+    const items = [];
+    const sv = isServerChannel(S.channel) ? serverOfChannel(S.channel) : null;
+    const mine = roleIn(sv, S.me.id), theirs = roleIn(sv, u.id);
+    const canAct = sv && theirs && (mine === "owner" ? theirs !== "owner" : mine === "mod" && theirs === "member");
+    if (canAct) {
+      items.push({ icon: "👢", text: `Kick from ${sv.name}`, run: () => confirmAction(`Kick ${nameOf(u)}?`, "They can rejoin if they get a new invite.", "Kick", () => send({ type: "server_kick", id: sv.id, userId: u.id })) },
+        { icon: "🔨", text: `Ban from ${sv.name}`, danger: true, run: () => banDialog(u, (reason, purge) => send({ type: "server_ban", id: sv.id, userId: u.id, reason, purge }), `They won't be able to rejoin ${sv.name}.`) });
+    }
+    if (sv && mine === "owner" && theirs && theirs !== "owner") {
+      items.push(theirs === "mod"
+        ? { icon: "⬇️", text: "Remove moderator", run: () => send({ type: "server_role", id: sv.id, userId: u.id, role: "member" }) }
+        : { icon: "🔨", text: "Make moderator", run: () => send({ type: "server_role", id: sv.id, userId: u.id, role: "mod" }) });
+    }
+    if (items.length) items.push("-");
+    items.push(isBlocked(u.id)
+      ? { icon: "✅", text: "Unblock", run: () => send({ type: "unblock", userId: u.id }) }
+      : { icon: "🚫", text: "Block", danger: true, run: () => confirmAction(`Block ${nameOf(u)}?`, "They won't be able to message you or send you friend requests, and you'll stop being friends. Their messages in shared chats get hidden.", "Block", () => send({ type: "block", userId: u.id })) });
+    if (amAdmin()) {
+      items.push("-", u.banned
+        ? { icon: "♻️", text: "Unban from TMC Chatz", run: () => send({ type: "admin_unban", userId: u.id }) }
+        : { icon: "🛡️", text: "Ban from TMC Chatz", danger: true, run: () => banDialog(u, (reason, purge) => send({ type: "admin_ban", userId: u.id, reason, purge }), "They'll be logged out everywhere and can't log back in.", "Also delete their messages in #globals") });
+    }
+    showMenu(anchor, items);
+  }
+
+  function confirmAction(title, text, button, run) {
+    modal(title, [h("p", { text })], [{ text: "Cancel" }, { text: button, cls: "danger", run }]);
+  }
+
+  function banDialog(u, run, text, purgeLabel = "Also delete their messages in this server") {
+    const reason = h("input", { class: "input", maxlength: 200, placeholder: "reason (optional)" });
+    const purge = h("input", { type: "checkbox" });
+    modal(`Ban ${nameOf(u)}?`, [h("p", { text }), field("Reason", reason),
+      h("label", { class: "check-row" }, purge, h("span", { text: purgeLabel }))],
+    [{ text: "Cancel" }, { text: "Ban", cls: "danger", run: () => run(reason.value, purge.checked) }]);
   }
 
   /** friend button for someone's profile card */
@@ -1202,6 +1311,11 @@
   function messageEl(m, grouped) {
     const u = userOf(m.userId);
     const mine = m.userId === S.me.id;
+    if (isBlocked(m.userId) && !revealed.has(m.id)) {
+      return h("div", { class: "msg blocked-msg", dataset: { id: m.id, user: m.userId } },
+        h("div", { class: "gutter-icon", text: "🚫" }),
+        h("div", { class: "msg-content" }, "Blocked message · ", h("a", { text: "show", onclick: () => { revealed.add(m.id); rerenderMessage(m.id); } })));
+    }
     const row = h("div", {
       class: ["msg", grouped && "grouped", m.kind === "action" && "action", !mine && mentionsMe(m.text) && "mentioned"].filter(Boolean).join(" "),
       dataset: { id: m.id, user: m.userId },
@@ -1258,7 +1372,7 @@
       },
     }));
     if (mine && m.kind === "text") actions.append(h("button", { title: "Edit", text: "✏️", onclick: () => startEdit(m.id) }));
-    if (mine) actions.append(h("button", { title: "Delete", text: "🗑️", onclick: (e) => confirmDelete(m, e.shiftKey) }));
+    if (canRemove(m)) actions.append(h("button", { title: mine ? "Delete" : "Delete (moderator)", text: "🗑️", onclick: (e) => confirmDelete(m, e.shiftKey) }));
     row.append(actions);
     // phones: long-press (Android fires "contextmenu" for it) opens the message sheet
     row.addEventListener("contextmenu", (e) => {
@@ -1290,7 +1404,7 @@
         ...(m.attachments || []).slice(0, 1).map((a) => item("🖼️", m.attachments.length > 1 ? "View Images" : "View Image", () => openLightbox(m.attachments, 0))),
         item("👤", "View Profile", () => showProfile(m.userId, document.body)),
         mine && m.kind === "text" ? item("✏️", "Edit Message", () => startEdit(m.id)) : null,
-        mine ? item("🗑️", "Delete Message", () => confirmDelete(m, false), true) : null)));
+        canRemove(m) ? item("🗑️", mine ? "Delete Message" : "Delete Message (moderator)", () => confirmDelete(m, false), true) : null)));
     pop.classList.remove("hidden");
     place(pop, () => {});
   }
@@ -1667,9 +1781,17 @@
   // =====================================================================
   // Members list & user panel
   // =====================================================================
+  function roleBadge(userId) {
+    const sv = isServerChannel(S.channel) ? serverOfChannel(S.channel) : null;
+    const r = roleIn(sv, userId);
+    if (r === "owner") return h("span", { class: "turbo-mini", title: "Server owner", text: "👑" });
+    if (r === "mod") return h("span", { class: "turbo-mini", title: "Moderator", text: "🔨" });
+    return userOf(userId).admin && S.channel === GLOBAL ? h("span", { class: "turbo-mini", title: "TMC Chatz admin", text: "🛡️" }) : null;
+  }
+
   function renderMembers() {
     if (!S.me) return;
-    let people = [...S.users.values()];
+    let people = [...S.users.values()].filter((u) => !u.banned || u.id === S.me.id);
     if (isDm(S.channel)) people = people.filter((u) => S.channel.split(":").includes(u.id));
     else if (S.channel === "friends") people = people.filter((u) => friendStatus(u.id) === "friends" || u.id === S.me.id);
     else if (isGroup(S.channel)) people = people.filter((u) => groupOfChannel(S.channel)?.members.includes(u.id));
@@ -1682,7 +1804,9 @@
       const el = h("div", { class: "member" + (u.presence === "offline" ? " offline" : "") },
         avatarEl(u, 32, u.presence),
         h("div", { class: "member-names" },
-          h("div", { class: "member-name" }, h("span", { text: nameOf(u) }), u.turbo ? h("span", { class: "turbo-mini", title: "TMC Turbo", text: "⚡" }) : null),
+          h("div", { class: "member-name" }, h("span", { text: nameOf(u) }),
+            roleBadge(u.id),
+            u.turbo ? h("span", { class: "turbo-mini", title: "TMC Turbo", text: "⚡" }) : null),
           u.customStatus ? h("div", { class: "member-status", text: u.customStatus }) : null));
       el.addEventListener("click", () => showProfile(u.id, el));
       return el;
@@ -1703,6 +1827,7 @@
         h("div", { class: "up-sub", text: me.customStatus || STATUS_INFO[me.status]?.label || me.username })));
     $(".user-panel").style.setProperty("--ring", "#232428");
     fill($("#header-me"), avatarEl(me, 30, myStatus()));
+    $("#admin-tab").classList.toggle("hidden", !me.admin);
     renderMembers();
   }
 
@@ -1823,7 +1948,7 @@
     $(".save-bar")?.remove();
     $$(".settings-nav button").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
     const body = $("#settings-body");
-    fill(body, ...{ account: accountTab, profile: profileTab, turbo: turboTab }[tab]());
+    fill(body, ...{ account: accountTab, profile: profileTab, turbo: turboTab, admin: adminTab }[tab]());
     if (tab === "profile") updatePreview();
     $(".settings-content").scrollTop = 0;
   }
@@ -1892,14 +2017,57 @@
     ];
   }
 
+  // ----- Admin (site admins only) -----
+  function adminTab() {
+    const search = h("input", { class: "input", id: "admin-search", placeholder: "search by username or name", autocomplete: "off" });
+    let t;
+    search.addEventListener("input", () => { clearTimeout(t); t = setTimeout(() => send({ type: "admin_users", query: search.value }), 250); });
+    setTimeout(() => send({ type: "admin_users", query: "" }), 0);
+    return [
+      h("h2", { text: "🛡️ Admin" }),
+      h("p", { class: "hint", text: "Site admins can ban accounts, delete any message they can see (including in #globals), and make other admins." }),
+      h("div", { class: "field" }, search),
+      h("div", { id: "admin-users", class: "admin-users" }, h("p", { class: "hint", text: "loading…" })),
+    ];
+  }
+
+  function renderAdminUsers(users) {
+    const box = $("#admin-users");
+    if (!box) return;
+    fill(box, ...users.map((u) => h("div", { class: "admin-row" + (u.banned ? " banned" : "") },
+      avatarEl(u, 36, u.presence),
+      h("div", { class: "friend-info" },
+        h("div", { class: "friend-name" }, nameOf(u), h("small", { text: u.username }), u.admin ? " 🛡️" : ""),
+        h("div", { class: "friend-sub", text: u.banned ? `Banned${u.banReason ? `: ${u.banReason}` : ""}` : `Joined ${shortDate.format(new Date(u.createdAt))}` })),
+      u.id === S.me.id || u.envAdmin ? h("span", { class: "hint", text: u.id === S.me.id ? "you" : "admin (set in settings)" }) : h("div", { class: "friend-actions" },
+        u.banned ? null : h("button", { class: "btn small-btn", text: u.admin ? "Remove Admin" : "Make Admin", onclick: () => send({ type: "admin_set_admin", userId: u.id, admin: !u.admin }) }),
+        u.banned
+          ? h("button", { class: "btn small-btn", text: "Unban", onclick: () => send({ type: "admin_unban", userId: u.id }) })
+          : h("button", { class: "btn outline-danger small-btn", text: "Ban", onclick: () => banDialog(u, (reason, purge) => send({ type: "admin_ban", userId: u.id, reason, purge }), "They'll be logged out everywhere and can't log back in.", "Also delete their messages in #globals") }))),
+    ), users.length ? null : h("p", { class: "hint", text: "no one matches" }));
+  }
+
   // ----- About: the two version tracks -----
   let featureVersion = null; // from /api/config
   const appBridge = () => (window.TMCApp && typeof TMCApp.version === "function" ? TMCApp : null);
+
+  let changelog = null;
+  fetch("/changelog.json").then((r) => r.json()).then((c) => (changelog = c)).catch(() => {});
+
+  function whatsNew() {
+    if (!changelog?.releases?.length) return [];
+    const [latest, ...older] = changelog.releases;
+    const rel = (r, open) => h("details", { class: "release", open },
+      h("summary", {}, h("b", { text: `${r.version} “${r.name}”` }), h("span", { class: "hint", text: ` · ${r.date}` })),
+      h("ul", {}, ...r.items.map((it) => h("li", { text: it }))));
+    return [h("h3", { text: "What's New" }), rel(latest, true), ...older.map((r) => rel(r, false))];
+  }
 
   function aboutSection() {
     const bridge = appBridge();
     const fv = featureVersion;
     return [
+      ...whatsNew(),
       h("h3", { text: "About" }),
       h("div", { class: "about-box" },
         h("div", { class: "about-row about-version" },

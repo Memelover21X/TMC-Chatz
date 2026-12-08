@@ -807,3 +807,29 @@ input, textarea, select { font: inherit; color: var(--text); }
   .ctrl { width: 48px; height: 48px; font-size: 20px; }
   .ring { left: 12px; right: 12px; width: auto; bottom: max(12px, env(safe-area-inset-bottom)); }
 }
+
+/* ---------- moderation ---------- */
+.pc-actions { display: flex; gap: 8px; margin-top: 12px; }
+.pc-actions .btn { margin-top: 0; }
+.pc-actions .btn:first-child { flex: 1; }
+.pc-body .pc-actions .more-btn { width: 44px; flex: none; padding: 0; font-size: 18px; }
+.pc-banned { color: #fa777c; font-size: 13px; font-weight: 600; margin: 10px 0 0; }
+.check-row { display: flex; align-items: center; gap: 10px; color: var(--text); font-size: 14px; text-transform: none; letter-spacing: 0; font-weight: 400; cursor: pointer; }
+.check-row input { width: 18px; height: 18px; accent-color: var(--red); }
+.btn.small-btn { min-height: 30px; padding: 4px 10px; font-size: 13px; }
+.ban-reason { color: var(--muted); font-weight: 400; }
+.blocked-msg { color: var(--muted); font-size: 13px; align-items: center; margin-top: 4px; }
+.blocked-msg .gutter-icon { width: 40px; text-align: center; flex-shrink: 0; }
+.blocked-msg a { cursor: pointer; }
+.admin-users { display: flex; flex-direction: column; gap: 2px; }
+.admin-row { display: flex; align-items: center; gap: 12px; padding: 8px; border-radius: 8px; }
+.admin-row:hover { background: var(--hover); }
+.admin-row .av { width: 36px; height: 36px; --ring: var(--bg-3); }
+.admin-row.banned .friend-name { text-decoration: line-through; opacity: .7; }
+.release { background: var(--bg-2); border-radius: 8px; padding: 10px 14px; margin-bottom: 8px; }
+.release summary { cursor: pointer; color: var(--text-strong); }
+.release ul { margin: 8px 0 2px; padding-left: 20px; color: var(--text); font-size: 14px; line-height: 1.5; }
+@media (max-width: 760px) {
+  .admin-row { flex-wrap: wrap; }
+  .admin-row .friend-actions { width: 100%; justify-content: flex-end; }
+}

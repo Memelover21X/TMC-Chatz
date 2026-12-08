@@ -107,6 +107,18 @@ The `android/` folder holds a small native Android app that wraps your live chat
 
 To build it yourself, you need Android Studio or the Android SDK: `cd android && ./gradlew assembleRelease`.
 
+## Site admins
+
+Admins can ban accounts, delete any message they can see (including in #globals) and make other admins from
+**Settings → Admin**. Set yourself as an admin by your username (several: separate them with commas):
+
+```bash
+npx wrangler secret put ADMIN_USERNAMES
+```
+
+Server owners can also make **moderators** in their own servers (from someone's profile → ⋯ → Make moderator), who
+can kick, ban and delete messages there.
+
 ## Calls: optional relay server (TURN)
 
 Calls connect people directly (WebRTC), so they don't cost anything to host. Some networks (often mobile data or

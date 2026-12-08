@@ -123,6 +123,18 @@ const SCHEMA = [
      mime TEXT NOT NULL,
      data BLOB NOT NULL,
      created INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS server_bans (
+     server_id TEXT NOT NULL,
+     user_id TEXT NOT NULL,
+     by_id TEXT NOT NULL,
+     reason TEXT NOT NULL DEFAULT '',
+     at INTEGER NOT NULL,
+     PRIMARY KEY (server_id, user_id))`,
+  `CREATE TABLE IF NOT EXISTS blocks (
+     blocker TEXT NOT NULL,
+     blocked TEXT NOT NULL,
+     at INTEGER NOT NULL,
+     PRIMARY KEY (blocker, blocked))`,
   `CREATE TABLE IF NOT EXISTS media_chunks (
      media_id TEXT NOT NULL,
      idx INTEGER NOT NULL,
@@ -138,6 +150,10 @@ const ADDED_COLUMNS = [
   ["media", "size", "INTEGER"],
   ["messages", "attachments", "TEXT"], // JSON list
   ["server_channels", "type", "TEXT NOT NULL DEFAULT 'text'"], // text | voice
+  ["users", "admin", "INTEGER NOT NULL DEFAULT 0"], // site admin
+  ["users", "banned_at", "INTEGER"],
+  ["users", "ban_reason", "TEXT"],
+  ["server_members", "role", "TEXT NOT NULL DEFAULT 'member'"], // member | mod (the owner is servers.owner_id)
 ];
 
 // ---------------------------------------------------------------------------
@@ -485,7 +501,7 @@ export class Hub extends DurableObject {
   canSend(u, channel) {
     if (!this.canRead(u, channel)) return false;
     const dm = Hub.dmMembers(channel);
-    return dm ? this.areFriends(dm[0], dm[1]) : true;
+    return dm ? this.areFriends(dm[0], dm[1]) && !this.blockedEitherWay(dm[0], dm[1]) : true;
   }
   /** send to everyone who can see this channel */
   sendTo(channel, msg, exclude) {
@@ -512,6 +528,7 @@ export class Hub extends DurableObject {
       channels: this.all("SELECT * FROM server_channels WHERE server_id = ? ORDER BY position, name", s.id)
         .map((c) => ({ key: `ch:${c.id}`, name: c.name, topic: c.topic, type: c.type || "text" })),
       members: this.all("SELECT user_id FROM server_members WHERE server_id = ? ORDER BY joined", s.id).map((r) => r.user_id),
+      mods: this.all("SELECT user_id FROM server_members WHERE server_id = ? AND role = 'mod'", s.id).map((r) => r.user_id),
     };
   }
   serversOf(userId) {
@@ -528,6 +545,10 @@ export class Hub extends DurableObject {
       for (const id of view.members) this.notify(id, { type: "server", server: view });
     }
     for (const id of removedUserIds) this.notify(id, { type: "server_removed", id: serverId });
+  }
+  serverBans(serverId) {
+    return this.all("SELECT user_id, by_id, reason, at FROM server_bans WHERE server_id = ? ORDER BY at DESC", serverId)
+      .map((b) => ({ userId: b.user_id, byId: b.by_id, reason: b.reason, at: b.at }));
   }
   ownedServer(u, serverId) {
     const s = this.one("SELECT * FROM servers WHERE id = ?", String(serverId ?? ""));
@@ -650,6 +671,8 @@ export class Hub extends DurableObject {
       banner: u.banner ? `/api/media/${u.banner}` : null,
       bannerColor: u.turbo_since ? u.banner_color : null,
       turbo: !!u.turbo_since,
+      admin: this.isAdmin(u),
+      banned: !!u.banned_at,
       createdAt: u.created_at,
       presence: this.presence(u, exclude),
     };
@@ -663,7 +686,46 @@ export class Hub extends DurableObject {
       twoFactor: !!u.totp_secret,
       turboSince: u.turbo_since,
       recoveryCodesLeft: u.recovery ? JSON.parse(u.recovery).length : 0,
+      blocked: this.all("SELECT blocked FROM blocks WHERE blocker = ?", u.id).map((r) => r.blocked),
     };
+  }
+
+  // ----- moderation -----
+  /** site admins: listed in the ADMIN_USERNAMES setting, or promoted by another admin */
+  adminNames() {
+    return String(this.env.ADMIN_USERNAMES || "").toLowerCase().split(/[\s,]+/).filter(Boolean);
+  }
+  isAdmin(u) {
+    return !!u && (u.admin === 1 || this.adminNames().includes(u.username));
+  }
+  /** "owner" | "mod" | "member" | null */
+  serverRole(serverId, userId) {
+    const s = this.one("SELECT owner_id FROM servers WHERE id = ?", serverId);
+    if (!s) return null;
+    if (s.owner_id === userId) return "owner";
+    return this.one("SELECT role FROM server_members WHERE server_id = ? AND user_id = ?", serverId, userId)?.role || null;
+  }
+  isServerStaff(serverId, userId) {
+    const r = this.serverRole(serverId, userId);
+    return r === "owner" || r === "mod";
+  }
+  channelServer(key) {
+    return key.startsWith("ch:") ? this.one("SELECT server_id FROM server_channels WHERE id = ?", key.slice(3))?.server_id || null : null;
+  }
+  blockedEitherWay(x, y) {
+    return !!this.one("SELECT 1 AS x FROM blocks WHERE (blocker = ? AND blocked = ?) OR (blocker = ? AND blocked = ?)", x, y, y, x);
+  }
+  /** can this person remove this message? its author, site admins, and the server's owner/mods */
+  canRemoveMessage(u, row) {
+    if (!this.canRead(u, row.channel)) return false;
+    if (row.user_id === u.id || this.isAdmin(u)) return true;
+    const sid = this.channelServer(row.channel);
+    return !!sid && this.isServerStaff(sid, u.id);
+  }
+  removeMessage(row) {
+    this.sql.exec("DELETE FROM messages WHERE id = ?", row.id);
+    for (const a of row.attachments ? JSON.parse(row.attachments) : []) this.deleteMedia(a.id);
+    this.sendTo(row.channel, { type: "message_delete", id: row.id, channel: row.channel });
   }
 
   channels() {
@@ -745,7 +807,8 @@ export class Hub extends DurableObject {
     const s = this.one("SELECT * FROM sessions WHERE token = ? AND expires > ?", hash, Date.now());
     if (!s) return null;
     const user = this.user(s.user_id);
-    return user ? { hash, user } : null;
+    if (!user || user.banned_at) return null;
+    return { hash, user };
   }
 
   // ----- HTTP -----
@@ -869,6 +932,7 @@ export class Hub extends DurableObject {
       fail(401, "wrong username or password");
     }
     this.loginFails.delete(username);
+    if (u.banned_at) fail(403, `this account has been banned${u.ban_reason ? `: ${u.ban_reason}` : ""}`);
 
     if (u.totp_secret) {
       const ticket = b64url(randomBytes(24));
@@ -1109,6 +1173,7 @@ export class Hub extends DurableObject {
     const live = this.one("SELECT user_id FROM sessions WHERE token = ? AND expires > ?", a.session, Date.now());
     const u = live && this.user(a.userId);
     if (!u) return ws.close(4001, "logged out");
+    if (u.banned_at) return ws.close(4003, "banned");
     const err = (text) => ws.send(JSON.stringify({ type: "error", text }));
 
     switch (d.type) {
@@ -1201,10 +1266,8 @@ export class Hub extends DurableObject {
 
       case "delete": {
         const row = this.one("SELECT * FROM messages WHERE id = ?", String(d.id ?? ""));
-        if (!row || row.user_id !== u.id || !this.canRead(u, row.channel)) return;
-        this.sql.exec("DELETE FROM messages WHERE id = ?", row.id);
-        for (const a of row.attachments ? JSON.parse(row.attachments) : []) this.deleteMedia(a.id);
-        this.sendTo(row.channel, { type: "message_delete", id: row.id, channel: row.channel });
+        if (!row || !this.canRemoveMessage(u, row)) return;
+        this.removeMessage(row);
         return;
       }
 
@@ -1308,6 +1371,7 @@ export class Hub extends DurableObject {
       case "server_join": {
         const s = this.one("SELECT * FROM servers WHERE invite = ?", String(d.code ?? "").trim().toLowerCase());
         if (!s) return err("that invite is invalid or has been reset 😕");
+        if (this.one("SELECT 1 AS x FROM server_bans WHERE server_id = ? AND user_id = ?", s.id, u.id)) return err(`you're banned from ${s.name} 🚫`);
         if (!this.one("SELECT 1 AS x FROM server_members WHERE server_id = ? AND user_id = ?", s.id, u.id)) {
           const joined = this.one("SELECT COUNT(*) AS n FROM server_members WHERE user_id = ?", u.id).n;
           if (joined >= MAX_SERVERS_JOINED) return err(`you're in ${MAX_SERVERS_JOINED} servers already`);
@@ -1331,13 +1395,106 @@ export class Hub extends DurableObject {
         return;
       }
 
-      case "server_kick": {
+      case "server_kick":
+      case "server_ban": {
+        const sid = String(d.id ?? "");
+        const who = String(d.userId ?? "");
+        const mine = this.serverRole(sid, u.id), theirs = this.serverRole(sid, who);
+        const allowed = who !== u.id && (mine === "owner" ? theirs !== "owner" : mine === "mod" && (theirs === "member" || theirs === null));
+        if (!allowed) return err("you can't do that to them");
+        const s = this.one("SELECT * FROM servers WHERE id = ?", sid);
+        if (d.type === "server_ban") {
+          this.sql.exec("INSERT OR REPLACE INTO server_bans (server_id, user_id, by_id, reason, at) VALUES (?, ?, ?, ?, ?)", sid, who, u.id, oneLine(d.reason, 200), Date.now());
+          if (d.purge) {
+            for (const row of this.all("SELECT m.* FROM messages m JOIN server_channels c ON m.channel = 'ch:' || c.id WHERE c.server_id = ? AND m.user_id = ?", sid, who)) this.removeMessage(row);
+          }
+        }
+        if (theirs) this.sql.exec("DELETE FROM server_members WHERE server_id = ? AND user_id = ?", sid, who);
+        this.pushServer(sid, theirs ? [who] : []);
+        // after "server_removed", so this is the message they end up seeing
+        if (theirs) this.notify(who, { type: "error", text: d.type === "server_ban" ? `you were banned from ${s.name} 🚫` : `you were kicked from ${s.name}` });
+        this.enforceVoiceAccess();
+        if (d.type === "server_ban") ws.send(JSON.stringify({ type: "server_bans", id: sid, bans: this.serverBans(sid) }));
+        return;
+      }
+
+      case "server_unban": {
+        const sid = String(d.id ?? "");
+        if (!this.isServerStaff(sid, u.id)) return;
+        this.sql.exec("DELETE FROM server_bans WHERE server_id = ? AND user_id = ?", sid, String(d.userId ?? ""));
+        ws.send(JSON.stringify({ type: "server_bans", id: sid, bans: this.serverBans(sid) }));
+        return;
+      }
+
+      case "server_bans": {
+        const sid = String(d.id ?? "");
+        if (!this.isServerStaff(sid, u.id)) return;
+        ws.send(JSON.stringify({ type: "server_bans", id: sid, bans: this.serverBans(sid) }));
+        return;
+      }
+
+      case "server_role": {
         const s = this.ownedServer(u, d.id);
         const who = String(d.userId ?? "");
-        if (!s || who === u.id) return;
-        this.sql.exec("DELETE FROM server_members WHERE server_id = ? AND user_id = ?", s.id, who);
-        this.pushServer(s.id, [who]);
-        this.enforceVoiceAccess();
+        if (!s || who === u.id || !this.one("SELECT 1 AS x FROM server_members WHERE server_id = ? AND user_id = ?", s.id, who)) return;
+        this.sql.exec("UPDATE server_members SET role = ? WHERE server_id = ? AND user_id = ?", d.role === "mod" ? "mod" : "member", s.id, who);
+        this.pushServer(s.id);
+        return;
+      }
+
+      // ----- blocking -----
+      case "block":
+      case "unblock": {
+        const who = String(d.userId ?? "");
+        if (!this.user(who) || who === u.id) return;
+        if (d.type === "block") {
+          this.sql.exec("INSERT OR IGNORE INTO blocks (blocker, blocked, at) VALUES (?, ?, ?)", u.id, who, Date.now());
+          const [x, y] = Hub.pair(u.id, who);
+          this.sql.exec("DELETE FROM friendships WHERE a = ? AND b = ?", x, y);
+          this.pushFriends(u.id, who);
+          this.enforceVoiceAccess();
+        } else {
+          this.sql.exec("DELETE FROM blocks WHERE blocker = ? AND blocked = ?", u.id, who);
+        }
+        this.notify(u.id, { type: "me", me: this.privateUser(this.user(u.id)) });
+        return;
+      }
+
+      // ----- site admin -----
+      case "admin_users": {
+        if (!this.isAdmin(u)) return;
+        const q = `%${String(d.query ?? "").trim().toLowerCase().replace(/[%_]/g, "")}%`;
+        const rows = this.all(
+          "SELECT * FROM users WHERE username LIKE ? OR lower(display_name) LIKE ? ORDER BY (banned_at IS NULL), created_at DESC LIMIT 100", q, q,
+        );
+        ws.send(JSON.stringify({
+          type: "admin_users",
+          users: rows.map((r) => ({ ...this.publicUser(r), banReason: r.ban_reason, bannedAt: r.banned_at, envAdmin: this.adminNames().includes(r.username) })),
+        }));
+        return;
+      }
+
+      case "admin_ban":
+      case "admin_unban":
+      case "admin_set_admin": {
+        if (!this.isAdmin(u)) return;
+        const t = this.user(String(d.userId ?? ""));
+        if (!t || t.id === u.id) return err("you can't do that to yourself");
+        if (d.type !== "admin_unban" && this.adminNames().includes(t.username)) return err("that admin is set in the server settings and can't be changed here");
+        if (d.type === "admin_ban") {
+          this.sql.exec("UPDATE users SET banned_at = ?, ban_reason = ?, admin = 0 WHERE id = ?", Date.now(), oneLine(d.reason, 200), t.id);
+          this.sql.exec("DELETE FROM sessions WHERE user_id = ?", t.id);
+          if (d.purge) for (const row of this.all("SELECT * FROM messages WHERE user_id = ? AND channel = ?", t.id, GLOBAL_CHANNEL)) this.removeMessage(row);
+          for (const s2 of this.ctx.getWebSockets(t.id)) {
+            try { s2.close(4003, "banned"); } catch { /* gone */ }
+          }
+        } else if (d.type === "admin_unban") {
+          this.sql.exec("UPDATE users SET banned_at = NULL, ban_reason = NULL WHERE id = ?", t.id);
+        } else {
+          this.sql.exec("UPDATE users SET admin = ? WHERE id = ?", d.admin ? 1 : 0, t.id);
+        }
+        this.pushUser(t.id);
+        ws.send(JSON.stringify({ type: "admin_done" }));
         return;
       }
 
@@ -1472,6 +1629,7 @@ export class Hub extends DurableObject {
         const reply = (ok, text) => ws.send(JSON.stringify({ type: "friend_result", ok, text }));
         if (!them) return reply(false, `there's no one called "${username.slice(0, 32)}" 🤔 check the spelling`);
         if (them.id === u.id) return reply(false, "you can't friend yourself (nice try) 😅");
+        if (this.blockedEitherWay(u.id, them.id)) return reply(false, `couldn't send a friend request to ${them.display_name}`);
         const f = this.friendship(u.id, them.id);
         if (f?.status === "accepted") return reply(false, `you're already friends with ${them.display_name} 🫶`);
         if (f && f.requester === u.id) return reply(false, `you already sent ${them.display_name} a request ⏳`);
