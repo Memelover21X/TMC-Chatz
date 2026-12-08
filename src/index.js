@@ -89,9 +89,51 @@ export default {
     if (url.pathname.startsWith("/api/")) {
       return env.HUB.get(env.HUB.idFromName("main")).fetch(request);
     }
+    if (url.pathname === "/download" || url.pathname === "/download/tmc-chatz.apk") {
+      return downloadApk(url);
+    }
     return env.ASSETS.fetch(request);
   },
 };
+
+// ---------------------------------------------------------------------------
+// Android APK download. Phone browsers often choke on GitHub's redirect chain
+// (two hops to a short-lived signed URL), so we fetch the release asset
+// ourselves and serve it as one plain download from this domain.
+//   /download                     -> latest release
+//   /download/tmc-chatz.apk?v=12  -> exactly release android-v12 (used by the in-app updater)
+// ---------------------------------------------------------------------------
+const APK_REPO = "Memelover21X/TMC-Chatz";
+
+async function downloadApk(url) {
+  const v = url.searchParams.get("v");
+  if (v !== null && !/^\d{1,6}$/.test(v)) return new Response("bad version", { status: 400 });
+  const source = v
+    ? `https://github.com/${APK_REPO}/releases/download/android-v${v}/tmc-chatz.apk`
+    : `https://github.com/${APK_REPO}/releases/latest/download/tmc-chatz.apk`;
+
+  const upstream = await fetch(source, {
+    redirect: "follow",
+    headers: { "User-Agent": "TMCChatz-Worker" },
+    // a specific version never changes; "latest" is re-checked every 5 minutes
+    cf: { cacheEverything: true, cacheTtl: v ? 86400 : 300 },
+  });
+  if (!upstream.ok) {
+    return new Response("The Android app isn't available right now, try again in a few minutes.", {
+      status: 502,
+      headers: { "content-type": "text/plain; charset=utf-8" },
+    });
+  }
+  const headers = new Headers({
+    "content-type": "application/vnd.android.package-archive",
+    "content-disposition": 'attachment; filename="tmc-chatz.apk"',
+    "cache-control": v ? "public, max-age=86400" : "no-cache",
+    "x-content-type-options": "nosniff",
+  });
+  const len = upstream.headers.get("content-length");
+  if (len) headers.set("content-length", len);
+  return new Response(upstream.body, { headers });
+}
 
 // ---------------------------------------------------------------------------
 // Small helpers

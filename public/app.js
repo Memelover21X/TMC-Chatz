@@ -1384,6 +1384,7 @@
   // Boot
   // =====================================================================
   (async () => {
+    if (inAndroidApp) $$(".android-link").forEach((e) => e.classList.add("hidden"));
     try {
       const cfg = await api("/api/config");
       $("#register-form .invite").classList.toggle("hidden", !cfg.inviteRequired);

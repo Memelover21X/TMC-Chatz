@@ -369,6 +369,8 @@ input, textarea, select { font: inherit; color: var(--text); }
 .settings-nav .turbo-tab { background: none; }
 .settings-nav .turbo-tab.active, .settings-nav .turbo-tab:hover { background: var(--turbo); color: #fff; }
 .settings-nav .danger:hover { color: var(--dnd); }
+.settings-nav .nav-link { padding: 6px 10px; border-radius: 4px; color: var(--muted); font-size: 16px; font-weight: 500; }
+.settings-nav .nav-link:hover { background: var(--hover); color: var(--text); text-decoration: none; }
 .nav-sep { height: 1px; background: var(--line); margin: 8px 10px; }
 .settings-content { flex: 1 1 800px; display: flex; overflow-y: auto; position: relative; }
 .settings-body { width: 100%; max-width: 740px; padding: 60px 40px 80px; }

@@ -66,6 +66,12 @@ final class Updater {
                     if (a.optString("name").endsWith(".apk")) apkUrl = a.optString("browser_download_url");
                 }
                 if (apkUrl == null) return;
+                // Prefer the chat server's /download route: one plain download that
+                // phone download managers handle better than GitHub's redirects.
+                String base = prefs.getString("url", BuildConfig.CHAT_URL);
+                if (base != null && base.startsWith("https://")) {
+                    apkUrl = (base.endsWith("/") ? base : base + "/") + "download/tmc-chatz.apk?v=" + latest;
+                }
                 String notes = release.optString("body", "").trim();
                 final String url = apkUrl;
                 main.post(() -> {
