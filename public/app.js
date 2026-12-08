@@ -1030,7 +1030,7 @@
     if (tab === "profile") updatePreview();
     $(".settings-content").scrollTop = 0;
   }
-  $$(".settings-nav button").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
+  $$(".settings-nav button[data-tab]").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
   $("#settings-close").addEventListener("click", closeSettings);
 
   /** called when the server pushes a new "me" — refresh what's safe to refresh */
@@ -1508,6 +1508,13 @@
   // =====================================================================
   (async () => {
     if (inAndroidApp) $$(".android-link").forEach((e) => e.classList.add("hidden"));
+    // the Android app exposes a small bridge for version + update checks (app 1.0.4+)
+    if (window.TMCApp && TMCApp.checkForUpdates) {
+      const btn = $("#app-update");
+      btn.classList.remove("hidden");
+      try { $("#app-version").textContent = "App version " + TMCApp.version(); } catch { /* older app */ }
+      btn.addEventListener("click", () => { toast("checking for updates…"); TMCApp.checkForUpdates(); });
+    }
     try {
       const cfg = await api("/api/config");
       $("#register-form .invite").classList.toggle("hidden", !cfg.inviteRequired);

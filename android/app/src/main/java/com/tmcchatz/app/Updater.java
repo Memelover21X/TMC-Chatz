@@ -34,7 +34,7 @@ import java.util.regex.Pattern;
  * offer to download the APK and hand it to Android's installer.
  */
 final class Updater {
-    private static final long CHECK_EVERY_MS = 3 * 60 * 60 * 1000L; // 3 hours
+    private static final long CHECK_EVERY_MS = 30 * 60 * 1000L; // 30 minutes
     private static final Pattern TAG = Pattern.compile("android-v(\\d+)");
     private static boolean busy = false;
 
@@ -42,6 +42,11 @@ final class Updater {
     }
 
     static void checkForUpdate(Activity activity, boolean force) {
+        checkForUpdate(activity, force, false);
+    }
+
+    /** manual = the user tapped "Check for updates": also say when there's nothing new */
+    static void checkForUpdate(Activity activity, boolean force, boolean manual) {
         if (busy || BuildConfig.UPDATE_REPO.isEmpty()) return;
         SharedPreferences prefs = activity.getSharedPreferences("tmc", Context.MODE_PRIVATE);
         long last = prefs.getLong("lastUpdateCheck", 0);
@@ -56,7 +61,11 @@ final class Updater {
                 Matcher m = TAG.matcher(release.optString("tag_name"));
                 if (!m.find()) return;
                 int latest = Integer.parseInt(m.group(1));
-                if (latest <= BuildConfig.VERSION_CODE) return;
+                if (latest <= BuildConfig.VERSION_CODE) {
+                    if (manual) main.post(() -> Toast.makeText(activity,
+                            "You're on the latest version (" + BuildConfig.VERSION_NAME + ") ✅", Toast.LENGTH_SHORT).show());
+                    return;
+                }
                 if (latest == prefs.getInt("skippedVersion", -1) && !force) return;
 
                 String apkUrl = null;
@@ -85,8 +94,9 @@ final class Updater {
                             .setNeutralButton("Skip this version", (d, w) -> prefs.edit().putInt("skippedVersion", latest).apply())
                             .show();
                 });
-            } catch (Exception ignored) {
+            } catch (Exception e) {
                 // offline or GitHub unreachable: try again next time
+                if (manual) main.post(() -> Toast.makeText(activity, "Couldn't check for updates, try again later", Toast.LENGTH_SHORT).show());
             } finally {
                 busy = false;
             }

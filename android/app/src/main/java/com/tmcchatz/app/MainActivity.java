@@ -16,6 +16,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
@@ -70,7 +71,20 @@ public class MainActivity extends Activity {
             web.loadUrl(baseUrl);
         }
 
-        Updater.checkForUpdate(this, false);
+        Updater.checkForUpdate(this, true); // always check on a fresh start
+    }
+
+    /** Small bridge so the web page's Settings can show the app version and check for updates. */
+    private class AppBridge {
+        @JavascriptInterface
+        public String version() {
+            return BuildConfig.VERSION_NAME;
+        }
+
+        @JavascriptInterface
+        public void checkForUpdates() {
+            runOnUiThread(() -> Updater.checkForUpdate(MainActivity.this, true, true));
+        }
     }
 
     /**
@@ -101,6 +115,8 @@ public class MainActivity extends Activity {
         CookieManager cookies = CookieManager.getInstance();
         cookies.setAcceptCookie(true);
         cookies.setAcceptThirdPartyCookies(web, false);
+
+        web.addJavascriptInterface(new AppBridge(), "TMCApp");
 
         web.setWebViewClient(new WebViewClient() {
             @Override
