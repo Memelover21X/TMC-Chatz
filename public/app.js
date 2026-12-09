@@ -943,6 +943,15 @@
       case "sound":
         playSound(m.sound, m.from);
         break;
+      case "wrapped": {
+        if (wrappedWaiting) { wrappedWaiting = false; loading.hide("wrapped"); showWrapped(m.year, m.stats); }
+        break;
+      }
+      case "wrapped_shared": {
+        toast("shared to #globals 🎁");
+        $("#wrapped .wr-share")?.setAttribute("disabled", "");
+        break;
+      }
       case "forum_posts": {
         S.forum.set(m.channel, m.posts);
         if (S.channel === m.channel) renderForum();
@@ -1388,7 +1397,9 @@
         h("ul", { class: "channel-list home-list" },
           h("li", { class: S.channel === "friends" ? "active" : "", onclick: () => openFriends() },
             h("span", { class: "ch-hash" }, ic("users")), h("span", { class: "ch-name", text: "Friends" }),
-            incoming ? h("span", { class: "badge", text: incoming }) : null)),
+            incoming ? h("span", { class: "badge", text: incoming }) : null),
+          wrappedYear() ? h("li", { class: "wrapped-row", onclick: () => openWrapped() },
+            h("span", { class: "ch-hash", text: "🎁" }), h("span", { class: "ch-name", text: `Your ${wrappedYear()} Wrapped` })) : null),
         h("div", { class: "category" }, h("span", { class: "cat-name" }, ic("chevron-down", "cat-chev"), "Direct Messages"),
           h("button", { class: "icon-btn small", title: "New Group Chat", onclick: () => newGroupDialog() }, ic("plus"))),
         h("ul", { class: "channel-list dm-list" },
@@ -2364,6 +2375,107 @@
       h("label", { class: "toggle-row", style: { margin: "10px 0" } }, h("div", {}, h("div", { class: "section-label", text: "✅ Solved" }),
         h("p", { text: "Mark it answered, so people know it's sorted." })), solved)],
     [{ text: "Cancel" }, { text: "Save", cls: "brand", run: () => send({ type: "forum_post_update", id: t.id, name: name.value, tags: tags.value(), solved: solved.checked }) }]);
+  }
+
+  // ---------- TMC Wrapped: your year in chat ----------
+  /** shown in December and January (for the year that just ended) */
+  function wrappedYear(d = new Date()) {
+    return d.getMonth() === 11 ? d.getFullYear() : d.getMonth() === 0 ? d.getFullYear() - 1 : null;
+  }
+  let wrappedWaiting = false;
+  function openWrapped(year = wrappedYear() || new Date().getFullYear()) {
+    wrappedWaiting = true;
+    loading.show("wrapped", "Wrapping up your year…", { delay: 400 });
+    send({ type: "wrapped", year, tz: new Date().getTimezoneOffset() });
+    setTimeout(() => { if (wrappedWaiting) { wrappedWaiting = false; loading.hide("wrapped"); toast("couldn't load your Wrapped right now, try again in a bit"); } }, 15000);
+  }
+  function showWrapped(year, w) {
+    $("#wrapped")?.remove();
+    const num = (n) => Number(n || 0).toLocaleString();
+    const hourName = (hr) => new Date(2000, 0, 1, hr).toLocaleTimeString([], { hour: "numeric" });
+    const big = (t) => h("div", { class: "wr-big", text: t });
+    const sub = (t) => h("p", { class: "wr-sub", text: t });
+    const kicker = (t) => h("div", { class: "wr-kicker", text: t });
+    const list = (rows) => h("ol", { class: "wr-list" }, ...rows.map(([lead, name, extra]) => h("li", {}, h("span", { class: "wr-lead" }, lead), h("span", { class: "wr-name" }, name), h("span", { class: "wr-n", text: extra }))));
+    // simple single-series columns (one colour, labelled peak): hours of the day, months of the year
+    const bars = (values, labels, peakText) => {
+      const max = Math.max(1, ...values), peak = values.indexOf(Math.max(...values));
+      return h("div", { class: "wr-bars viz-root", role: "img", "aria-label": peakText },
+        ...values.map((v, i) => h("div", { class: "wr-col" + (i === peak && v ? " peak" : "") },
+          i === peak && v ? h("span", { class: "wr-col-label", text: num(v) }) : null,
+          h("i", { style: { height: `${Math.max(v ? 4 : 0, (v / max) * 100)}%` } }),
+          h("span", { class: "wr-col-x", text: labels[i] || "" }))));
+    };
+    const slides = [];
+    slides.push({ theme: "a", body: [kicker(`TMC Chatz · ${year}`), avatarEl(S.me, 96, null), h("h1", { class: "wr-title", text: `${nameOf(S.me)}, this was your ${year}` }), sub("Tap to see it. Your stats are only shown to you unless you share them.")] });
+    if (!w.messages) {
+      slides.push({ theme: "b", body: [kicker("So far…"), big("👀"), h("h2", { text: "Pretty quiet this year" }), sub("Send a few messages and come back: your Wrapped fills up as you chat.")] });
+    } else {
+      slides.push({ theme: "b", body: [kicker("You sent"), big(num(w.messages)), h("h2", { text: `message${w.messages === 1 ? "" : "s"}` }),
+        sub(`That's about ${num(w.words)} words, across ${num(w.chats)} chat${w.chats === 1 ? "" : "s"} on ${num(w.activeDays)} different day${w.activeDays === 1 ? "" : "s"}.${w.files ? ` Plus ${num(w.files)} file${w.files === 1 ? "" : "s"} and pictures.` : ""}`)] });
+      if (w.topChats.length) slides.push({ theme: "c", body: [kicker("Where you hung out"), h("h2", { text: "Your top chats" }),
+        list(w.topChats.map((c, i) => [`${i + 1}`, h("span", {}, `${c.icon === "#" ? "" : c.icon + " "}${c.name}`, c.sub ? h("small", { text: ` · ${c.sub}` }) : null), num(c.n)])),
+        w.topServers[0] ? sub(`Your number one server: ${w.topServers[0].name} 🏆`) : null] });
+      if (w.people.length) slides.push({ theme: "d", body: [kicker("Your people"), h("h2", { text: "Who you talked to most" }),
+        h("div", { class: "wr-people" }, ...w.people.map((p, i) => { const u = userOf(p.userId); return h("div", { class: "wr-person" + (i === 0 ? " first" : "") }, avatarEl(u, i === 0 ? 84 : 60, null), h("b", { text: nameOf(u) }), h("small", { text: `${num(p.n)} messages` })); })),
+        sub("(Messages between you both, in DMs.)")] });
+      if (w.topEmoji.length) slides.push({ theme: "e", body: [kicker("In emoji"), h("div", { class: "wr-emoji-top", text: w.topEmoji[0].emoji }),
+        h("h2", { text: `Your ${year} emoji` }), sub(`Used ${num(w.topEmoji[0].n)} times in messages and reactions.`),
+        w.topEmoji.length > 1 ? h("div", { class: "wr-emoji-rest" }, ...w.topEmoji.slice(1).map((e) => h("span", { title: `${e.n}×` }, e.emoji, h("small", { text: num(e.n) })))) : null] });
+      slides.push({ theme: "f", body: [kicker("When you chat"), h("h2", { text: `Busiest at ${hourName(w.busiestHour)}` }),
+        bars(w.hourly, w.hourly.map((_, i) => (i % 6 === 0 ? hourName(i) : "")), `Messages by hour; busiest at ${hourName(w.busiestHour)}`),
+        sub([w.streak > 1 ? `🔥 Longest streak: ${w.streak} days in a row.` : null,
+          w.busiestDay ? `Biggest day: ${new Date(w.busiestDay.date + "T12:00:00").toLocaleDateString(undefined, { day: "numeric", month: "long" })}, with ${num(w.busiestDay.n)} messages.` : null].filter(Boolean).join(" "))] });
+      const months = Array.from({ length: 12 }, (_, i) => new Date(2000, i, 1).toLocaleDateString(undefined, { month: "narrow" }));
+      const topMonth = w.monthly.indexOf(Math.max(...w.monthly));
+      slides.push({ theme: "c", body: [kicker("Your year"), h("h2", { text: `${new Date(2000, topMonth, 1).toLocaleDateString(undefined, { month: "long" })} was your month` }),
+        bars(w.monthly, months, "Messages by month"),
+        sub([w.friendsMade ? `🤝 ${num(w.friendsMade)} new friend${w.friendsMade === 1 ? "" : "s"}` : null, w.serversJoined ? `🏠 ${num(w.serversJoined)} server${w.serversJoined === 1 ? "" : "s"} joined` : null,
+          w.reactionsGot ? `⭐ ${num(w.reactionsGot)} reactions on your messages` : null].filter(Boolean).join(" · "))] });
+      if (w.first) slides.push({ theme: "b", body: [kicker("Where it started"), h("h2", { text: "Your first message this year" }),
+        h("blockquote", { class: "wr-quote" }, h("p", {}, ...formatText(w.first.text, { noEmbeds: true })), h("small", { text: `${w.first.where} · ${new Date(w.first.ts).toLocaleDateString(undefined, { day: "numeric", month: "long" })}` }))] });
+    }
+    slides.push({ theme: "g", body: [kicker(`Your ${year} title`), h("div", { class: "wr-persona", text: w.persona.emoji }), h("h1", { class: "wr-title", text: w.persona.name }), sub(w.persona.why)] });
+    // the summary card, to share
+    const summary = h("div", { class: "wr-summary" },
+      h("div", { class: "wr-sum-head" }, avatarEl(S.me, 44, null), h("div", {}, h("b", { text: nameOf(S.me) }), h("small", { text: `TMC Wrapped ${year}` }))),
+      h("div", { class: "wr-sum-grid" },
+        ...[["Messages", num(w.messages)], ["Chats", num(w.chats)], ["Streak", `${w.streak || 0}d`], ["Top emoji", w.topEmoji[0]?.emoji || "—"]].map(([k, v]) => h("div", {}, h("b", { text: v }), h("small", { text: k })))),
+      h("div", { class: "wr-sum-persona", text: `${w.persona.emoji} ${w.persona.name}` }));
+    slides.push({ theme: "a", body: [kicker("That's a wrap 🎉"), summary,
+      h("div", { class: "wr-actions" },
+        w.messages ? h("button", { class: "btn brand wr-share", onclick: (e) => { e.stopPropagation(); send({ type: "wrapped_share", year, tz: new Date().getTimezoneOffset() }); } }, "Share to #globals") : null,
+        h("button", { class: "btn", onclick: (e) => { e.stopPropagation(); close(); } }, "Done"))] });
+
+    let i = 0, timer = 0;
+    const bar = h("div", { class: "wr-progress" }, ...slides.map(() => h("span", {}, h("i"))));
+    const stage = h("div", { class: "wr-stage" });
+    const root = h("div", { id: "wrapped", class: "wrapped", role: "dialog", "aria-label": `TMC Wrapped ${year}` }, bar,
+      h("button", { class: "wr-close", "aria-label": "Close", onclick: (e) => { e.stopPropagation(); close(); } }, ic("x")), stage);
+    const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    function show(n) {
+      i = Math.max(0, Math.min(slides.length - 1, n));
+      const sl = slides[i];
+      root.dataset.theme = sl.theme;
+      fill(stage, h("div", { class: "wr-slide" + (reduce ? "" : " enter") }, ...sl.body.filter(Boolean)));
+      [...bar.children].forEach((b, k) => { b.className = k < i ? "done" : k === i ? "now" : ""; });
+      clearTimeout(timer);
+      if (i < slides.length - 1 && !reduce) timer = setTimeout(() => show(i + 1), 7000);
+    }
+    function close() { clearTimeout(timer); root.remove(); document.removeEventListener("keydown", onKey); }
+    function onKey(e) {
+      if (e.key === "Escape") close();
+      else if (e.key === "ArrowRight" || e.key === " ") show(i + 1);
+      else if (e.key === "ArrowLeft") show(i - 1);
+    }
+    stage.addEventListener("click", (e) => {
+      if (e.target.closest("button, a")) return;
+      const r = stage.getBoundingClientRect();
+      show(e.clientX - r.left < r.width * 0.3 ? i - 1 : i + 1);
+    });
+    document.addEventListener("keydown", onKey);
+    document.body.append(root);
+    show(0);
   }
 
   // ---------- Server Boosts ----------
@@ -5184,6 +5296,8 @@ def tmc():
           h("div", { class: "you-sub" }, h("span", { text: me.username }), me.pronouns ? h("span", { text: ` • ${me.pronouns}` }) : null,
             badges.length ? h("span", { class: "you-badges" }, ...badges.map(([e, t]) => h("span", { title: t, text: e }))) : null)),
         h("button", { class: "btn brand you-edit", onclick: () => openSettings("profile") }, ic("pencil"), "Edit Profile")),
+      wrappedYear() ? h("button", { class: "you-wrapped", onclick: () => openWrapped() },
+        h("span", { class: "yw-gift", text: "🎁" }), h("span", {}, h("b", { text: `Your ${wrappedYear()} Wrapped is here` }), h("small", { text: "Your year on TMC Chatz, in a few taps" })), ic("chevron-right")) : null,
       h("div", { class: "you-tabs", role: "tablist" }, tab("main", "Main"), tab("activity", "Activity")),
       h("div", { class: "you-pane" }, ...(youTab === "main" ? main : activity)),
       // the floating bar: like Discord's Quests / Shop / Nitro / Settings
@@ -7850,7 +7964,7 @@ def tmc():
     const giftHash = c.match(/^gift\/([A-Za-z0-9]{8,24})$/);
     if (giftHash) { history.replaceState(null, "", "#" + encodeURIComponent(S.channel)); return showGift(giftHash[1]); }
     if (c === "reports") { history.replaceState(null, "", "#" + encodeURIComponent(S.channel)); return openSettings("reports"); }
-    const invite = c.match(/^invite\/([a-z0-9]{6,16})$/i);
+    const invite = c.match(/^invite\/([a-z0-9-]{3,24})$/i);
     if (invite) return send({ type: "invite_info", code: invite[1] });
     if (c && c !== S.channel && validChannel(c)) openChannel(c);
   });
@@ -7871,7 +7985,7 @@ def tmc():
       history.replaceState(null, "", "#globals");
       setTimeout(() => { toast("thanks! your gift link is ready in Settings → TMC Turbo 🎁"); openSettings("turbo"); }, 1500);
     }
-    const inv = decodeURIComponent(location.hash.slice(1)).match(/^invite\/([a-z0-9]{6,16})$/i);
+    const inv = decodeURIComponent(location.hash.slice(1)).match(/^invite\/([a-z0-9-]{3,24})$/i);
     if (inv) pendingInvite = inv[1];
     if (inAndroidApp || inDesktopApp) $$(".android-link").forEach((e) => e.classList.add("hidden"));
     try {

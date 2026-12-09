@@ -1,6 +1,17 @@
 {
   "releases": [
     {
+      "id": "2026-12-09-wrapped",
+      "name": "Wrapped",
+      "date": "9 December 2026",
+      "items": [
+        "TMC Wrapped 2026: your year on TMC Chatz as a swipeable story: messages, top chats, your people, favourite emoji, busiest hour and month, streaks and your first message of the year",
+        "Get a title for your year (Night Owl, Socialite, Emoji Artist…) and share a summary card to #globals",
+        "Find it in Home (🎁 Your 2026 Wrapped) or at the top of the You tab, through January",
+        "Custom invite links from Server Boosts now open properly from links"
+      ]
+    },
+    {
       "id": "2026-12-09-boosts",
       "name": "Boosts",
       "date": "9 December 2026",

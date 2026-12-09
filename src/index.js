@@ -1077,6 +1077,97 @@ export class Hub extends DurableObject {
     const now = Date.now();
     return this.all("SELECT * FROM server_events WHERE server_id = ? AND (COALESCE(ends_at, starts_at + 21600000) > ?) ORDER BY starts_at LIMIT 25", serverId, now).map((e) => this.eventView(e));
   }
+  /** TMC Wrapped: one person's year, from what's still stored */
+  wrappedFor(u, year, tz = 0) {
+    const from = Date.UTC(year, 0, 1) + tz * 60e3, to = Date.UTC(year + 1, 0, 1) + tz * 60e3;
+    const mine = "user_id = ? AND ts >= ? AND ts < ? AND kind IN ('text', 'poll')";
+    const messages = this.one(`SELECT COUNT(*) AS n FROM messages WHERE ${mine}`, u.id, from, to).n;
+    const byChat = this.all(`SELECT channel, COUNT(*) AS n FROM messages WHERE ${mine} GROUP BY channel ORDER BY n DESC`, u.id, from, to);
+    const label = (key) => {
+      if (key === GLOBAL_CHANNEL) return { name: "#globals", icon: "🌍" };
+      if (key.startsWith("t:")) return null;
+      const dm = Hub.dmMembers(key);
+      if (dm) { const o = this.user(dm[0] === u.id ? dm[1] : dm[0]); return o ? { name: o.display_name, icon: "💌", userId: o.id } : null; }
+      if (key.startsWith("g:")) { const g = this.one("SELECT name FROM group_chats WHERE id = ?", key.slice(2)); return { name: g?.name || "a group chat", icon: "👥" }; }
+      if (key.startsWith("ch:")) {
+        const c = this.one("SELECT c.name, s.name AS sname, s.id AS sid FROM server_channels c JOIN servers s ON s.id = c.server_id WHERE c.id = ?", key.slice(3));
+        return c ? { name: `#${c.name}`, sub: c.sname, icon: "#", serverId: c.sid } : null;
+      }
+      return null;
+    };
+    const topChats = byChat.map((r) => ({ ...label(r.channel), n: r.n })).filter((x) => x.name).slice(0, 5);
+    const servers = new Map();
+    for (const r of byChat) {
+      const sid = this.channelServer(r.channel);
+      if (sid) servers.set(sid, (servers.get(sid) || 0) + r.n);
+    }
+    const topServers = [...servers].sort((a, b) => b[1] - a[1]).slice(0, 3)
+      .map(([id, n]) => ({ id, name: this.one("SELECT name FROM servers WHERE id = ?", id)?.name || "a server", n }));
+    // people: who you talked to most in DMs (both sides of the chat)
+    const people = this.all(
+      "SELECT channel, COUNT(*) AS n FROM messages WHERE channel LIKE 'dm:%' AND instr(channel, ?) > 0 AND ts >= ? AND ts < ? GROUP BY channel ORDER BY n DESC LIMIT 10",
+      u.id, from, to,
+    ).map((r) => { const dm = Hub.dmMembers(r.channel); return dm && dm.includes(u.id) ? { userId: dm[0] === u.id ? dm[1] : dm[0], n: r.n } : null; })
+      .filter((x) => x && this.user(x.userId)).slice(0, 3);
+    // emoji: in what you wrote, and the reactions you gave
+    const emoji = new Map();
+    const add = (e, k = 1) => emoji.set(e, (emoji.get(e) || 0) + k);
+    const EMO = /\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic}|[\u{1F3FB}-\u{1F3FF}])*/gu;
+    for (const r of this.all(`SELECT text FROM messages WHERE ${mine} AND text != '' ORDER BY ts DESC LIMIT 20000`, u.id, from, to)) {
+      for (const m of r.text.replace(CUSTOM_EMOJI_RE, "").matchAll(EMO)) add(m[0]);
+    }
+    let reactionsGiven = 0, reactionsGot = 0;
+    for (const r of this.all("SELECT user_id, reactions FROM messages WHERE ts >= ? AND ts < ? AND reactions != '{}' AND (user_id = ? OR instr(reactions, ?) > 0) LIMIT 20000", from, to, u.id, `"${u.id}"`)) {
+      let rx;
+      try { rx = JSON.parse(r.reactions); } catch { continue; }
+      for (const [e, who] of Object.entries(rx)) {
+        if (!Array.isArray(who)) continue;
+        if (who.includes(u.id)) { reactionsGiven++; if (!/^<:/.test(e)) add(e); }
+        if (r.user_id === u.id) reactionsGot += who.filter((x) => x !== u.id).length;
+      }
+    }
+    const topEmoji = [...emoji].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([e, n]) => ({ emoji: e, n }));
+    // when: in your own time zone
+    const local = `((ts - ${tz * 60000}) / 1000)`;
+    const hours = this.all(`SELECT CAST(strftime('%H', ${local}, 'unixepoch') AS INTEGER) AS h, COUNT(*) AS n FROM messages WHERE ${mine} GROUP BY h`, u.id, from, to);
+    const busiestHour = hours.length ? hours.sort((a, b) => b.n - a.n)[0].h : null;
+    const hourly = Array.from({ length: 24 }, (_, h) => hours.find((x) => x.h === h)?.n || 0);
+    const days = this.all(`SELECT strftime('%Y-%m-%d', ${local}, 'unixepoch') AS d, COUNT(*) AS n FROM messages WHERE ${mine} GROUP BY d ORDER BY d`, u.id, from, to);
+    const busiestDay = days.length ? [...days].sort((a, b) => b.n - a.n)[0] : null;
+    let streak = 0, run = 0, prev = null;
+    for (const r of days) {
+      const t = Date.parse(`${r.d}T00:00:00Z`);
+      run = prev != null && t - prev === 86400e3 ? run + 1 : 1;
+      streak = Math.max(streak, run);
+      prev = t;
+    }
+    const monthly = Array(12).fill(0);
+    for (const r of days) monthly[+r.d.slice(5, 7) - 1] += r.n;
+    const first = this.one(`SELECT text, channel, ts FROM messages WHERE ${mine} AND kind = 'text' AND text != '' ORDER BY ts LIMIT 1`, u.id, from, to);
+    const files = this.one(`SELECT COUNT(*) AS n FROM messages WHERE ${mine} AND attachments IS NOT NULL`, u.id, from, to).n;
+    const words = this.one(`SELECT SUM(LENGTH(text) - LENGTH(REPLACE(text, ' ', '')) + 1) AS n FROM messages WHERE ${mine} AND text != ''`, u.id, from, to).n || 0;
+    const friendsMade = this.one("SELECT COUNT(*) AS n FROM friendships WHERE status = 'accepted' AND (a = ? OR b = ?) AND created >= ? AND created < ?", u.id, u.id, from, to).n;
+    const serversJoined = this.one("SELECT COUNT(*) AS n FROM server_members WHERE user_id = ? AND joined >= ? AND joined < ?", u.id, from, to).n;
+    // a title for your year
+    const night = [22, 23, 0, 1, 2, 3, 4].reduce((n, h) => n + hourly[h], 0), morning = [5, 6, 7, 8, 9].reduce((n, h) => n + hourly[h], 0);
+    const emojiCount = topEmoji.reduce((n, e) => n + e.n, 0);
+    const persona = messages < 10 ? { name: "The Lurker", emoji: "👀", why: "You read more than you wrote. Mysterious." }
+      : night > messages * 0.35 ? { name: "The Night Owl", emoji: "🦉", why: "Most of your messages came after dark." }
+      : morning > messages * 0.3 ? { name: "The Early Bird", emoji: "🐦", why: "You were chatting before most people woke up." }
+      : emojiCount > messages * 0.6 ? { name: "The Emoji Artist", emoji: "🎨", why: "Why use words when emoji say it better?" }
+      : byChat.length >= 12 ? { name: "The Socialite", emoji: "🦋", why: "You were everywhere: so many chats." }
+      : streak >= 14 ? { name: "The Regular", emoji: "📅", why: `You showed up ${streak} days in a row.` }
+      : reactionsGot > messages ? { name: "The Crowd Pleaser", emoji: "🌟", why: "Your messages got loads of reactions." }
+      : people[0] && people[0].n > messages * 0.4 ? { name: "The Best Friend", emoji: "🤝", why: "One chat had your heart this year." }
+      : { name: "The Chatterbox", emoji: "💬", why: "You kept the conversation going." };
+    return {
+      messages, words, files, chats: byChat.filter((r) => !r.channel.startsWith("t:")).length, topChats, topServers, people, topEmoji,
+      reactionsGiven, reactionsGot, busiestHour, hourly, monthly, streak, activeDays: days.length,
+      busiestDay: busiestDay ? { date: busiestDay.d, n: busiestDay.n } : null,
+      first: first ? { text: first.text.slice(0, 200), ts: first.ts, where: label(first.channel)?.name || "a thread" } : null,
+      friendsMade, serversJoined, persona, memberSince: u.created_at,
+    };
+  }
   /** boosts that count: from members who still have Turbo */
   activeBoosts(serverId) {
     return this.all(
@@ -1492,7 +1583,7 @@ export class Hub extends DurableObject {
         if (am.links.mode === "all") return { rule: "links" };
         if (isInvite) {
           // invites to this same server are fine
-          const code = (l.match(/#invite\/([a-z0-9]+)/i) || [])[1];
+          const code = (l.match(/#invite\/([a-z0-9-]+)/i) || [])[1];
           if (code && (this.one("SELECT 1 AS x FROM servers WHERE id = ? AND invite = ?", sid, code.toLowerCase()) || this.one("SELECT 1 AS x FROM server_invites WHERE server_id = ? AND code = ?", sid, code.toLowerCase()))) continue;
           return { rule: "invites" };
         }
@@ -4744,6 +4835,37 @@ export class Hub extends DurableObject {
           "SELECT a.server_id FROM server_members a JOIN server_members b ON a.server_id = b.server_id WHERE a.user_id = ? AND b.user_id = ?", u.id, other.id,
         ).map((r) => r.server_id);
         ws.send(JSON.stringify({ type: "mutuals", userId: other.id, friends, servers }));
+        return;
+      }
+      // ----- TMC Wrapped: your year in chat -----
+      case "wrapped": {
+        const year = Number(d.year) || new Date().getUTCFullYear();
+        const tz = Math.max(-840, Math.min(840, Number(d.tz) || 0)); // minutes, from getTimezoneOffset()
+        ws.send(JSON.stringify({ type: "wrapped", year, stats: this.wrappedFor(u, year, tz) }));
+        return;
+      }
+      case "wrapped_share": {
+        const year = Number(d.year) || new Date().getUTCFullYear();
+        const key = `wrapped_shared:${u.id}:${year}`;
+        if (this.setting(key)) return err("you've already shared your Wrapped this year 🎁");
+        if (!this.canSend(u, GLOBAL_CHANNEL)) return err("you can't post in #globals right now");
+        const w = this.wrappedFor(u, year, Math.max(-840, Math.min(840, Number(d.tz) || 0)));
+        if (!w.messages) return err("send a few messages first: there's nothing to share yet");
+        this.setSetting(key, String(Date.now()));
+        const lines = [
+          `💬 **${w.messages.toLocaleString("en-GB")}** messages in **${w.chats}** chats`,
+          w.topEmoji[0] ? `😀 Favourite emoji: ${w.topEmoji.slice(0, 3).map((e) => e.emoji).join(" ")}` : null,
+          w.busiestHour != null ? `🕒 Busiest hour: **${String(w.busiestHour).padStart(2, "0")}:00**` : null,
+          w.streak > 1 ? `🔥 Longest streak: **${w.streak} days**` : null,
+          w.friendsMade ? `🤝 **${w.friendsMade}** new friend${w.friendsMade === 1 ? "" : "s"}` : null,
+          `🏷️ This year I was **${w.persona.name}** ${w.persona.emoji}`,
+        ].filter(Boolean);
+        const card = { site: "TMC Wrapped", title: `🎁 ${u.display_name}'s ${year} on TMC Chatz`, description: lines.join("\n"), color: "#f47fb0", card: true };
+        const ts = Date.now();
+        const id = `${ts.toString(36)}${b64url(randomBytes(6))}`;
+        this.sql.exec("INSERT INTO messages (id, channel, user_id, kind, text, ts, embed) VALUES (?, ?, ?, 'text', '', ?, ?)", id, GLOBAL_CHANNEL, u.id, ts, JSON.stringify(card));
+        this.sendTo(GLOBAL_CHANNEL, { type: "message", message: this.message(this.one("SELECT * FROM messages WHERE id = ?", id)) });
+        ws.send(JSON.stringify({ type: "wrapped_shared", year }));
         return;
       }
       // ----- Server Boosts -----
