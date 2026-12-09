@@ -1,6 +1,17 @@
 {
   "releases": [
     {
+      "version": "2.8.0",
+      "name": "Threads",
+      "date": "December 2026",
+      "items": [
+        "Threads: start one from any message (hover → the speech bubble, or long-press on a phone) to keep a side conversation going",
+        "Messages with a thread show a pill with its name, how many replies and when; tap it to jump in",
+        "Active threads show under their channel in the server list, and the thread header links back to the channel",
+        "Threads follow their channel's rules: who can see it, roles, slowmode-free, word filter and mentions"
+      ]
+    },
+    {
       "version": "2.7.0",
       "name": "Ballot",
       "date": "December 2026",

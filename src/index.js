@@ -129,6 +129,15 @@ const SCHEMA = [
      user_id TEXT NOT NULL,
      option_id TEXT NOT NULL,
      PRIMARY KEY (message_id, user_id, option_id))`,
+  `CREATE TABLE IF NOT EXISTS threads (
+     id TEXT PRIMARY KEY,
+     channel TEXT NOT NULL,
+     parent_id TEXT NOT NULL UNIQUE,
+     name TEXT NOT NULL,
+     owner_id TEXT NOT NULL,
+     created INTEGER NOT NULL,
+     last_ts INTEGER NOT NULL,
+     count INTEGER NOT NULL DEFAULT 0)`,
   `CREATE TABLE IF NOT EXISTS group_chats (
      id TEXT PRIMARY KEY,
      name TEXT NOT NULL DEFAULT '',
@@ -698,6 +707,10 @@ export class Hub extends DurableObject {
    */
   /** who can see a chat: null = everyone, [] = nobody */
   membersOf(channel) {
+    if (channel.startsWith("t:")) {
+      const base = this.baseOf(channel);
+      return base ? this.membersOf(base) : [];
+    }
     if (channel === GLOBAL_CHANNEL) return null;
     const dm = Hub.dmMembers(channel);
     if (dm) return dm;
@@ -737,19 +750,29 @@ export class Hub extends DurableObject {
       .filter((r) => new RegExp(`(^|[^\\w])@${r.name.toLowerCase().replace(/\./g, "\\.")}(?![\\w.])`).test(lowered)).map((r) => r.id);
   }
   /** owner/mods of the server, or site admins in #globals */
+  /** a thread ("t:<id>") follows the rules of the channel it's in */
+  baseOf(channel) {
+    return channel.startsWith("t:") ? this.one("SELECT channel FROM threads WHERE id = ?", channel.slice(2))?.channel || "" : channel;
+  }
+  threadView(t) {
+    return { id: t.id, key: `t:${t.id}`, channel: t.channel, parentId: t.parent_id, name: t.name, ownerId: t.owner_id, count: t.count, lastTs: t.last_ts };
+  }
   staffHere(u, channel) {
+    channel = this.baseOf(channel);
     if (channel === GLOBAL_CHANNEL) return this.isAdmin(u);
     const sid = this.channelServer(channel);
     return !!sid && this.isServerStaff(sid, u.id);
   }
   /** who may @everyone / @here: server owner & mods, site admins in #globals, anyone in a group chat */
   canPingAll(userId, channel) {
+    channel = this.baseOf(channel);
     if (channel.startsWith("g:")) return true;
     if (channel === GLOBAL_CHANNEL) return this.isAdmin(this.user(userId));
     const sid = this.channelServer(channel);
     return !!sid && this.isServerStaff(sid, userId);
   }
   wordFilterFor(channel) {
+    channel = this.baseOf(channel);
     try {
       if (channel === GLOBAL_CHANNEL) return JSON.parse(this.setting("globals_filter") || "[]");
       const sid = this.channelServer(channel);
@@ -777,6 +800,7 @@ export class Hub extends DurableObject {
   }
   /** like canRead, except DMs also need you to still be friends */
   canSend(u, channel) {
+    if (channel.startsWith("t:")) return !!this.baseOf(channel) && this.canSend(u, this.baseOf(channel));
     if (!this.canRead(u, channel)) return false;
     const dm = Hub.dmMembers(channel);
     if (channel.startsWith("ch:")) {
@@ -828,6 +852,10 @@ export class Hub extends DurableObject {
       roles,
       memberRoles,
       wordFilter: forUser === s.owner_id ? JSON.parse(s.word_filter || "[]") : undefined,
+      threads: this.all(
+        `SELECT t.* FROM threads t JOIN server_channels c ON t.channel = 'ch:' || c.id WHERE c.server_id = ? AND t.last_ts > ? ORDER BY t.last_ts DESC LIMIT 40`,
+        s.id, Date.now() - 7 * 86400e3,
+      ).map((t) => this.threadView(t)).filter((t) => !forUser || this.canRead({ id: forUser }, t.channel)),
       emoji: this.all("SELECT id, name FROM server_emoji WHERE server_id = ? AND kind = 'emoji' ORDER BY created", s.id),
       stickers: this.all("SELECT id, name FROM server_emoji WHERE server_id = ? AND kind = 'sticker' ORDER BY created", s.id),
       members: this.all("SELECT user_id FROM server_members WHERE server_id = ? ORDER BY joined", s.id).map((r) => r.user_id),
@@ -1023,6 +1051,7 @@ export class Hub extends DurableObject {
     return r === "owner" || r === "mod";
   }
   channelServer(key) {
+    if (key.startsWith("t:")) key = this.baseOf(key);
     return key.startsWith("ch:") ? this.one("SELECT server_id FROM server_channels WHERE id = ?", key.slice(3))?.server_id || null : null;
   }
   blockedEitherWay(x, y) {
@@ -1038,6 +1067,11 @@ export class Hub extends DurableObject {
   removeMessage(row) {
     this.sql.exec("DELETE FROM messages WHERE id = ?", row.id);
     if (row.poll) this.sql.exec("DELETE FROM poll_votes WHERE message_id = ?", row.id);
+    const t = this.one("SELECT id FROM threads WHERE parent_id = ?", row.id);
+    if (t) {
+      this.deleteChat(`t:${t.id}`);
+      this.sql.exec("DELETE FROM threads WHERE id = ?", t.id);
+    }
     for (const a of row.attachments ? JSON.parse(row.attachments) : []) this.deleteMedia(a.id);
     this.sendTo(row.channel, { type: "message_delete", id: row.id, channel: row.channel });
   }
@@ -1062,9 +1096,19 @@ export class Hub extends DurableObject {
       embed: row.embed ? JSON.parse(row.embed) : null,
       sticker: row.sticker ? JSON.parse(row.sticker) : null,
       poll: row.poll ? this.pollView(row) : null,
+      thread: this.threadOf(row.id),
     };
   }
 
+  bumpThread(id, ts) {
+    this.sql.exec("UPDATE threads SET count = count + 1, last_ts = ? WHERE id = ?", ts, id);
+    const t = this.one("SELECT * FROM threads WHERE id = ?", id);
+    if (t) this.sendTo(t.channel, { type: "thread", thread: this.threadView(t) });
+  }
+  threadOf(messageId) {
+    const t = this.one("SELECT * FROM threads WHERE parent_id = ?", messageId);
+    return t ? this.threadView(t) : null;
+  }
   /** a poll with everyone's votes: { ..., votes: { optionId: [userIds] }, ended } */
   pollView(row) {
     const p = JSON.parse(row.poll);
@@ -1099,6 +1143,7 @@ export class Hub extends DurableObject {
   /** who can pin: anyone in a DM/group, owners/mods in servers, admins in #globals */
   canPin(u, channel) {
     if (!this.canRead(u, channel)) return false;
+    channel = this.baseOf(channel);
     if (channel === GLOBAL_CHANNEL) return this.isAdmin(u);
     const sid = this.channelServer(channel);
     if (sid) return this.isServerStaff(sid, u.id) || this.isAdmin(u);
@@ -1658,6 +1703,10 @@ export class Hub extends DurableObject {
 
   /** delete every message in a chat, and the images sent in it */
   deleteChat(channel) {
+    for (const t of this.all("SELECT id FROM threads WHERE channel = ?", channel)) {
+      this.deleteChat(`t:${t.id}`);
+      this.sql.exec("DELETE FROM threads WHERE id = ?", t.id);
+    }
     for (const m of this.all("SELECT id FROM media WHERE kind = 'attachment' AND channel = ?", channel)) this.deleteMedia(m.id);
     this.sql.exec("DELETE FROM poll_votes WHERE message_id IN (SELECT id FROM messages WHERE channel = ? AND poll IS NOT NULL)", channel);
     this.sql.exec("DELETE FROM messages WHERE channel = ?", channel);
@@ -1982,6 +2031,7 @@ export class Hub extends DurableObject {
         if (kind === "text" && /https?:\/\//.test(text)) this.ctx.waitUntil(this.addPreview(id, channel, text));
         this.pushForMessage(u, { channel, text: sticker ? `sent a sticker: ${sticker.name}` : text.replace(CUSTOM_EMOJI_RE, ":$1:"), kind, attachments, replyTo: replyTo ? this.replyPreview(replyTo) : null });
         this.sendTo(channel, { type: "message", message: { id, channel, userId: u.id, kind, text, ts, edited: null, reactions: {}, attachments, replyTo: replyTo ? this.replyPreview(replyTo) : null, pinned: false, sticker } });
+        if (channel.startsWith("t:")) this.bumpThread(channel.slice(2), ts);
         if (++this.inserts % 200 === 0) this.prune(channel);
         return;
       }
@@ -2024,6 +2074,30 @@ export class Hub extends DurableObject {
         if (Object.keys(reactions).length > 20) return err("that's enough reactions on one message 😅");
         this.sql.exec("UPDATE messages SET reactions = ? WHERE id = ?", JSON.stringify(reactions), row.id);
         this.sendTo(row.channel, { type: "reactions", id: row.id, channel: row.channel, reactions });
+        return;
+      }
+
+      case "thread_create": {
+        const row = this.one("SELECT * FROM messages WHERE id = ?", String(d.messageId ?? ""));
+        if (!row || row.channel.startsWith("t:") || row.channel.startsWith("dm:")) return err("you can't start a thread there");
+        if (!this.canSend(u, row.channel)) return err("you can't post in that chat");
+        const existing = this.one("SELECT * FROM threads WHERE parent_id = ?", row.id);
+        if (existing) return ws.send(JSON.stringify({ type: "open", channel: `t:${existing.id}`, thread: this.threadView(existing) }));
+        const name = oneLine(d.name, 60) || oneLine(row.text.replace(CUSTOM_EMOJI_RE, ":$1:"), 40) || "Thread";
+        const id = randomId(), now = Date.now();
+        this.sql.exec("INSERT INTO threads (id, channel, parent_id, name, owner_id, created, last_ts, count) VALUES (?, ?, ?, ?, ?, ?, ?, 0)", id, row.channel, row.id, name, u.id, now, now);
+        const t = this.threadView(this.one("SELECT * FROM threads WHERE id = ?", id));
+        this.sendTo(row.channel, { type: "thread", thread: t });
+        ws.send(JSON.stringify({ type: "open", channel: t.key, thread: t }));
+        return;
+      }
+      case "thread_rename": {
+        const t = this.one("SELECT * FROM threads WHERE id = ?", String(d.id ?? ""));
+        if (!t || (t.owner_id !== u.id && !this.staffHere(u, t.channel))) return;
+        const name = oneLine(d.name, 60);
+        if (!name) return;
+        this.sql.exec("UPDATE threads SET name = ? WHERE id = ?", name, t.id);
+        this.sendTo(t.channel, { type: "thread", thread: this.threadView({ ...t, name }) });
         return;
       }
 
@@ -2963,6 +3037,7 @@ export class Hub extends DurableObject {
     if (msg.channel.startsWith("dm:")) title = u.display_name;
     else if (msg.channel.startsWith("g:")) title = this.one("SELECT name FROM group_chats WHERE id = ?", msg.channel.slice(2))?.name || "Group chat";
     else if (msg.channel === GLOBAL_CHANNEL) title = "#globals";
+    else if (msg.channel.startsWith("t:")) title = `🧵 ${this.one("SELECT name FROM threads WHERE id = ?", msg.channel.slice(2))?.name || "Thread"}`;
     else {
       const c = this.one("SELECT c.name, s.name AS server FROM server_channels c JOIN servers s ON s.id = c.server_id WHERE c.id = ?", msg.channel.slice(3));
       title = c ? `#${c.name} (${c.server})` : "New message";

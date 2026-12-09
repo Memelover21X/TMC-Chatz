@@ -184,7 +184,8 @@
     return isDm(channel) || isGroup(channel);
   }
   const validChannel = (c) => c === GLOBAL || c === "friends" || (isDm(c) && c.split(":").includes(S.me?.id)) ||
-    (typeof c === "string" && ((c.startsWith("g:") && S.groups.has(c.slice(2))) || (c.startsWith("ch:") && !!serverOfChannel(c))));
+    (typeof c === "string" && ((c.startsWith("g:") && S.groups.has(c.slice(2))) || (c.startsWith("ch:") && !!serverOfChannel(c)) ||
+      (c.startsWith("t:") && S.threads.has(c) && validChannel(threadBase(c)))));
 
   // =====================================================================
   // Avatars & profile cards (shared by everything)
@@ -526,7 +527,16 @@
   const send = (obj) => S.ws && S.ws.readyState === 1 && S.ws.send(JSON.stringify(obj));
   const setConn = (t) => ($("#conn").textContent = t);
 
+  function noteThread(t) {
+    if (!t) return;
+    S.threads.set(t.key, t);
+  }
   function handle(m) {
+    for (const msg of m.messages || []) noteThread(msg.thread);
+    noteThread(m.message?.thread);
+    noteThread(m.thread);
+    if (m.server?.threads) m.server.threads.forEach(noteThread);
+    for (const sv of m.servers || []) (sv.threads || []).forEach(noteThread);
     switch (m.type) {
       case "ready": {
         S.retry = 0;
@@ -606,6 +616,19 @@
       }
       case "open": {
         openChannel(m.channel);
+        break;
+      }
+      case "thread": {
+        // a thread was started or got a new message: update the message it hangs off
+        const list = S.msgs.get(m.thread.channel);
+        const parent = list?.find((x) => x.id === m.thread.parentId);
+        if (parent) { parent.thread = m.thread; if (m.thread.channel === S.channel) rerenderMessage(parent.id); }
+        if (isServerChannel(m.thread.channel)) {
+          const sv = serverOfChannel(m.thread.channel);
+          if (sv) sv.threads = [m.thread, ...(sv.threads || []).filter((t) => t.id !== m.thread.id)];
+          renderChannels();
+        }
+        if (S.channel === m.thread.key) renderHeader();
         break;
       }
       case "server_bans":
@@ -829,13 +852,20 @@
   // Spaces: Home (friends, DMs, groups), Globals, and servers
   // =====================================================================
   const isGroup = (c) => typeof c === "string" && c.startsWith("g:");
-  const isServerChannel = (c) => typeof c === "string" && c.startsWith("ch:");
+  // threads ("t:<id>") belong to a channel and follow its rules
+  S.threads = new Map(); // key -> { id, key, channel, parentId, name, ownerId, count, lastTs }
+  const isThread = (c) => typeof c === "string" && c.startsWith("t:");
+  const threadBase = (c) => S.threads.get(c)?.channel || "";
+  const baseKey = (c) => (isThread(c) ? threadBase(c) : c);
+  const isServerChannel = (c) => typeof c === "string" && baseKey(c).startsWith("ch:");
   function serverOfChannel(key) {
+    key = baseKey(key);
     for (const sv of S.servers.values()) if (sv.channels.some((c) => c.key === key)) return sv;
     return null;
   }
   const groupOfChannel = (key) => (isGroup(key) ? S.groups.get(key.slice(2)) || null : null);
   function spaceOf(key) {
+    if (isThread(key)) return spaceOf(threadBase(key));
     if (key === GLOBAL) return "globals";
     if (isServerChannel(key)) return serverOfChannel(key)?.id || "home";
     return "home";
@@ -922,8 +952,12 @@
       fill(body,
         h("div", { class: "category" }, h("span", { class: "cat-name" }, ic("chevron-down", "cat-chev"), "Text Channels"),
           owns(sv) ? h("button", { class: "icon-btn small", title: "Create Channel", onclick: () => createChannelDialog(sv, "text") }, ic("plus")) : null),
-        h("ul", { class: "channel-list" }, ...text.map((c) =>
-          channelRow(c.key, c.name, { topic: c.topic, gear: owns(sv) ? () => channelEditDialog(sv, c) : null }))),
+        h("ul", { class: "channel-list" }, ...text.flatMap((c) => [
+          channelRow(c.key, c.name, { topic: c.topic, gear: owns(sv) ? () => channelEditDialog(sv, c) : null }),
+          ...(sv.threads || []).filter((t) => t.channel === c.key).slice(0, 5).map((t) =>
+            h("li", { class: "thread-row" + (t.key === S.channel ? " active" : "") + (isUnread(t.key) ? " unread" : ""), title: t.name, onclick: () => openChannel(t.key) },
+              h("span", { class: "thread-elbow" }), h("span", { class: "ch-name", text: t.name }))),
+        ])),
         voice.length || owns(sv) ? h("div", { class: "category" }, h("span", { class: "cat-name" }, ic("chevron-down", "cat-chev"), "Voice Channels"),
           owns(sv) ? h("button", { class: "icon-btn small", title: "Create Voice Channel", onclick: () => createChannelDialog(sv, "voice") }, ic("plus")) : null) : null,
         h("ul", { class: "channel-list voice-list" }, ...voice.map((c) => voiceChannelRow(sv, c))));
@@ -968,6 +1002,7 @@
   }
 
   function channelTitle(c = S.channel) {
+    if (isThread(c)) return S.threads.get(c)?.name || "Thread";
     if (c === "friends") return "Friends";
     if (isDm(c)) return nameOf(userOf(dmPartner(c)));
     if (isGroup(c)) return groupOfChannel(c) ? groupName(groupOfChannel(c)) : "Group";
@@ -982,7 +1017,24 @@
     menuBtn.classList.add("hidden");
     menuBtn.onclick = null;
     let topic = "";
-    if (isDm(c)) {
+    const topicEl = $("#channel-topic");
+    topicEl.onclick = null;
+    topicEl.classList.toggle("link-topic", isThread(c));
+    if (isThread(c)) {
+      const t = S.threads.get(c);
+      topicEl.onclick = () => openChannel(baseKey(c));
+      fill(icon, ic("message"));
+      topic = t ? `in ${baseKey(c) === GLOBAL ? "#globals" : isGroup(baseKey(c)) ? channelTitle(baseKey(c)) : "#" + channelTitle(baseKey(c))} · ${t.count} message${t.count === 1 ? "" : "s"}` : "";
+      const sv = serverOfChannel(c);
+      if (t && (t.ownerId === S.me.id || (sv && isStaff(sv)))) {
+        menuBtn.classList.remove("hidden");
+        menuBtn.title = "Rename Thread";
+        menuBtn.onclick = () => {
+          const name = h("input", { class: "input", maxlength: 60, value: t.name });
+          modal("Rename Thread", [field("Thread Name", name)], [{ text: "Cancel" }, { text: "Save", cls: "brand", run: () => send({ type: "thread_rename", id: t.id, name: name.value }) }]);
+        };
+      }
+    } else if (isDm(c)) {
       const u = userOf(dmPartner(c));
       fill(icon, avatarEl(u, 24, u.presence));
       icon.firstChild.classList.add("dm-av");
@@ -1020,7 +1072,7 @@
     $("#composer").classList.toggle("locked", locked);
     $("#input").placeholder = readOnly ? "You can't send messages in this channel"
       : locked ? `you're not friends with ${channelTitle()} right now`
-      : isDm(c) ? `Message @${channelTitle()}` : isGroup(c) ? `Message ${channelTitle()}` : `Message #${channelTitle()}`;
+      : isDm(c) ? `Message @${channelTitle()}` : isGroup(c) || isThread(c) ? `Message ${isThread(c) ? "🧵 " : ""}${channelTitle()}` : `Message #${channelTitle()}`;
     renderVoiceButtons();
     renderSlowmode();
     const textChat = c !== "friends" && !isVoiceChannel(c) && validChannel(c);
@@ -1762,6 +1814,12 @@
       }, CUSTOM_EMOJI_ONE.test(emoji) ? customEmojiEl(emoji, "cemoji react") : h("span", { text: emoji }), h("span", { text: who.length })));
     }
     if (reactions.childElementCount) content.append(reactions);
+    if (m.thread) {
+      const t = S.threads.get(m.thread.key) || m.thread;
+      content.append(h("button", { class: "thread-pill", onclick: () => openChannel(t.key) },
+        ic("message"), h("b", { text: t.name }),
+        h("span", { text: t.count ? `${t.count} message${t.count === 1 ? "" : "s"} · ${timeAgo(t.lastTs)}` : "no replies yet" }), ic("chevron-right")));
+    }
     row.append(content);
 
     const actions = h("div", { class: "msg-actions" });
@@ -1776,6 +1834,7 @@
       },
     }, ic("smile-plus")));
     actions.append(h("button", { title: "Reply", onclick: () => startReply(m) }, ic("reply")));
+    if (canThread(m)) actions.append(h("button", { title: m.thread ? "Open Thread" : "Create Thread", onclick: () => threadFrom(m) }, ic("message")));
     if (canPinHere(m.channel)) actions.append(h("button", { title: m.pinned ? "Unpin" : "Pin", onclick: () => send({ type: m.pinned ? "unpin" : "pin", id: m.id }) }, ic("pin")));
     if (mine && m.kind === "text" && !m.poll) actions.append(h("button", { title: "Edit", onclick: () => startEdit(m.id) }, ic("pencil")));
     if (canRemove(m)) actions.append(h("button", { title: mine ? "Delete" : "Delete (moderator)", onclick: (e) => confirmDelete(m, e.shiftKey) }, ic("trash")));
@@ -1788,6 +1847,23 @@
       openMessageSheet(m, row);
     });
     return row;
+  }
+
+  // ---------- threads ----------
+  const canThread = (m) => !isThread(m.channel) && !isDm(m.channel) && m.kind !== "action" && !$("#input").disabled;
+  function threadFrom(m) {
+    if (m.thread) return openChannel(m.thread.key);
+    const name = h("input", { class: "input", maxlength: 60, value: plainEmoji(m.text || "").slice(0, 40), placeholder: "Thread name" });
+    modal("Create Thread", [h("p", { class: "hint", text: "Keep a side conversation going without filling up the chat." }), field("Thread Name", name)],
+      [{ text: "Cancel" }, { text: "Create", cls: "brand", run: () => send({ type: "thread_create", messageId: m.id, name: name.value }) }]);
+    if (innerWidth > 760) setTimeout(() => name.select(), 50);
+  }
+  function timeAgo(ts) {
+    const s = Math.max(0, (Date.now() - ts) / 1000);
+    if (s < 60) return "just now";
+    if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+    if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
+    return `${Math.floor(s / 86400)}d ago`;
   }
 
   /** phones: long-press a message for reactions, copy, edit and delete */
@@ -1813,6 +1889,7 @@
         })(),
         item("user", "View Profile", () => showProfile(m.userId, document.body)),
         item("reply", "Reply", () => startReply(m)),
+        canThread(m) ? item("message", m.thread ? "Open Thread" : "Create Thread", () => threadFrom(m)) : null,
         canPinHere(m.channel) ? item("pin", m.pinned ? "Unpin Message" : "Pin Message", () => send({ type: m.pinned ? "unpin" : "pin", id: m.id })) : null,
         mine && m.kind === "text" ? item("pencil", "Edit Message", () => startEdit(m.id)) : null,
         canRemove(m) ? item("trash", mine ? "Delete Message" : "Delete Message (moderator)", () => confirmDelete(m, false), true) : null)));
@@ -2613,7 +2690,9 @@
   function renderMembers() {
     if (!S.me) return;
     let people = [...S.users.values()].filter((u) => !u.banned || u.id === S.me.id);
-    if (isDm(S.channel)) people = people.filter((u) => S.channel.split(":").includes(u.id));
+    const where = baseKey(S.channel);
+    if (isGroup(where)) people = people.filter((u) => groupOfChannel(where)?.members.includes(u.id));
+    else if (isDm(S.channel)) people = people.filter((u) => S.channel.split(":").includes(u.id));
     else if (S.channel === "friends") people = people.filter((u) => friendStatus(u.id) === "friends" || u.id === S.me.id);
     else if (isGroup(S.channel)) people = people.filter((u) => groupOfChannel(S.channel)?.members.includes(u.id));
     else if (isServerChannel(S.channel)) people = people.filter((u) => serverOfChannel(S.channel)?.members.includes(u.id));
