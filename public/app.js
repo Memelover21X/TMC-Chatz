@@ -533,6 +533,11 @@
   async function addPasskey() {
     try {
       const o = await api("/api/passkeys/register/options", { method: "POST", body: {} });
+      // on a phone, save it on the phone itself (fingerprint / face / PIN), not on a USB or NFC security key
+      if (nativePasskeys() || isTouch) {
+        o.authenticatorSelection = { ...o.authenticatorSelection, authenticatorAttachment: "platform" };
+        o.hints = ["client-device"];
+      }
       if (nativePasskeys()) {
         const c = await nativePasskey("create", o);
         await api("/api/passkeys/register", { method: "POST", body: {
