@@ -1,6 +1,17 @@
 {
   "releases": [
     {
+      "version": "3.3.0",
+      "name": "Calendar",
+      "date": "December 2026",
+      "items": [
+        "Server events: owners and mods plan things like movie nights or game sessions, with a time, a place (a channel or anywhere) and a description",
+        "RSVP with Going or Interested, and see who's coming",
+        "Everyone who RSVP'd gets a notification when the event starts, and it shows LIVE in the server",
+        "Add to Calendar downloads the event for Google, Apple or Outlook calendars"
+      ]
+    },
+    {
       "version": "3.2.0",
       "name": "Welcome Mat",
       "date": "December 2026",

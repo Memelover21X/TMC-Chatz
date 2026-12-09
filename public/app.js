@@ -658,6 +658,7 @@
       }
       case "server": {
         S.servers.set(m.server.id, m.server);
+        setTimeout(() => renderEvents(m.server), 0);
         setTimeout(renderReportsTab, 0);
         // the channel you're in was deleted: go to the server's first channel
         if (isServerChannel(S.channel) && !validChannel(S.channel) && m.server.channels[0]) openChannel(m.server.channels[0].key);
@@ -704,6 +705,13 @@
         toast("your Turbo gift is ready to send 🎁");
         if (settingsTab === "turbo" && shown("#settings")) renderMyGifts();
         break;
+      case "event_starting": {
+        const sv = S.servers.get(m.serverId);
+        toast(`📅 ${m.event.title} is starting${sv ? ` in ${sv.name}` : ""}!`);
+        desktopNotify(`📅 ${m.event.title} is starting`, sv ? `in ${sv.name}` : "", m.event.channel ? "#" + encodeURIComponent(m.event.channel) : "", true);
+        renderChannels();
+        break;
+      }
       case "audit_log":
         renderAudit(m);
         break;
@@ -1149,13 +1157,20 @@
   }
   function serverChannelList(sv, channelRow) {
     const owner = owns(sv);
+    const upcoming = (sv.events || []).length;
+    const live = (sv.events || []).some((e) => e.startsAt <= Date.now());
+    const eventsRow = upcoming || isStaff(sv)
+      ? h("ul", { class: "channel-list top-list" }, h("li", { class: "events-row" + (live ? " live" : ""), onclick: () => eventsDialog(sv) },
+          h("span", { class: "ch-hash" }, ic("calendar")), h("span", { class: "ch-name", text: upcoming ? `${upcoming} Event${upcoming === 1 ? "" : "s"}` : "Events" }),
+          live ? h("span", { class: "badge live-badge", text: "LIVE" }) : null))
+      : null;
     const rowFor = (c) => (c.type === "voice"
       ? [dragHandlers(voiceChannelRow(sv, c), sv, { kind: "channel", key: c.key }, { key: c.key })]
       : [dragHandlers(channelRow(c.key, c.name, { topic: c.topic, gear: owner ? () => channelEditDialog(sv, c) : null }), sv, { kind: "channel", key: c.key }, { key: c.key }),
           ...(sv.threads || []).filter((t) => t.channel === c.key).slice(0, 5).map((t) =>
             h("li", { class: "thread-row" + (t.key === S.channel ? " active" : "") + (isUnread(t.key) ? " unread" : ""), title: t.name, onclick: () => openChannel(t.key) },
               h("span", { class: "thread-elbow" }), h("span", { class: "ch-name", text: t.name })))]);
-    const out = [];
+    const out = eventsRow ? [eventsRow] : [];
     for (const { cat, channels } of channelGroups(sv)) {
       if (!cat) {
         if (channels.length) out.push(h("ul", { class: "channel-list voice-list top-list" }, ...channels.flatMap(rowFor)));
@@ -1956,6 +1971,96 @@
 
   function confirmAction(title, text, button, run) {
     modal(title, [h("p", { text })], [{ text: "Cancel" }, { text: button, cls: "danger", run }]);
+  }
+
+  // ---------- server events ----------
+  const dayFmt = new Intl.DateTimeFormat([], { weekday: "long", day: "numeric", month: "long" });
+  const monthFmt = new Intl.DateTimeFormat([], { month: "short" });
+  function eventsDialog(sv) {
+    modal(`📅 Events in ${sv.name}`, [h("div", { id: "events-list", dataset: { server: sv.id } })],
+      [{ text: "Close", cls: "brand" }], { wide: true });
+    renderEvents(sv);
+  }
+  function renderEvents(sv) {
+    const box = $("#events-list");
+    if (!box || box.dataset.server !== sv.id) return;
+    const staff = isStaff(sv);
+    const card = (e) => {
+      const start = new Date(e.startsAt);
+      const liveNow = e.startsAt <= Date.now();
+      const mine = e.going.includes(S.me.id) ? "going" : e.interested.includes(S.me.id) ? "interested" : null;
+      const ch = e.channel ? sv.channels.find((c) => c.key === e.channel) : null;
+      const rsvp = (status) => send({ type: "event_rsvp", id: e.id, status: mine === status ? "none" : status });
+      return h("div", { class: "event-card" + (liveNow ? " live" : "") },
+        h("div", { class: "event-date" }, h("span", { text: monthFmt.format(start).toUpperCase() }), h("b", { text: start.getDate() })),
+        h("div", { class: "event-body" },
+          h("div", { class: "event-when" }, liveNow ? h("span", { class: "badge live-badge", text: "HAPPENING NOW" }) : null,
+            `${dayFmt.format(start)} · ${timeFmt.format(start)}${e.endsAt ? ` – ${timeFmt.format(new Date(e.endsAt))}` : ""}`),
+          h("div", { class: "event-title", text: e.title }),
+          ch || e.location ? h("div", { class: "event-where" }, ic(ch?.type === "voice" ? "volume" : ch ? "hash" : "pin"),
+            ch ? h("a", { href: "#", text: ch.name, onclick: (ev) => { ev.preventDefault(); $("#modal-backdrop").click(); ch.type === "voice" ? joinCall(ch.key) : openChannel(ch.key); } }) : e.location) : null,
+          e.description ? h("p", { class: "event-desc" }, ...formatText(e.description, { noEmbeds: true })) : null,
+          h("div", { class: "event-people" },
+            h("span", { class: "event-avs" }, ...e.going.slice(0, 5).map((id) => avatarEl(userOf(id), 22, null))),
+            h("span", { class: "hint", text: `${e.going.length} going${e.interested.length ? ` · ${e.interested.length} interested` : ""}` })),
+          h("div", { class: "btn-row" },
+            h("button", { class: "btn small-btn" + (mine === "going" ? " brand" : ""), onclick: () => rsvp("going") }, ic("check"), "Going"),
+            h("button", { class: "btn small-btn" + (mine === "interested" ? " brand" : ""), onclick: () => rsvp("interested") }, ic("sparkles"), "Interested"),
+            h("button", { class: "btn small-btn", title: "Download a calendar file", onclick: () => icsFor(sv, e) }, ic("download"), "Add to Calendar"),
+            staff ? h("button", { class: "btn small-btn", onclick: () => eventEditor(sv, e) }, ic("pencil"), "Edit") : null,
+            staff ? h("button", { class: "btn small-btn outline-danger", onclick: () => confirmAction(`Cancel ${e.title}?`, "It disappears for everyone.", "Cancel Event", () => send({ type: "event_delete", serverId: sv.id, id: e.id })) }, "Cancel") : null)));
+    };
+    fill(box,
+      staff ? h("div", { class: "btn-row", style: { marginBottom: "12px" } }, h("button", { class: "btn brand", onclick: () => eventEditor(sv) }, ic("plus"), "Create Event")) : null,
+      ...(sv.events || []).map(card),
+      (sv.events || []).length ? null : h("div", { class: "friends-empty" }, h("div", { class: "big", text: "📅" }), h("p", { text: staff ? "No events yet. Plan a movie night, a game session, anything!" : "No events planned yet." })));
+  }
+  function eventEditor(sv, e = null) {
+    const pad = (n) => String(n).padStart(2, "0");
+    const start = e ? new Date(e.startsAt) : new Date(Date.now() + 86400e3);
+    if (!e) start.setHours(19, 0, 0, 0);
+    const title = h("input", { class: "input", maxlength: 100, value: e?.title || "", placeholder: "Movie night 🍿" });
+    const date = h("input", { class: "input", type: "date", value: `${start.getFullYear()}-${pad(start.getMonth() + 1)}-${pad(start.getDate())}` });
+    const time = h("input", { class: "input", type: "time", value: `${pad(start.getHours())}:${pad(start.getMinutes())}` });
+    const lengths = [[0, "No end time"], [30, "30 minutes"], [60, "1 hour"], [120, "2 hours"], [180, "3 hours"], [360, "6 hours"]];
+    const was = e?.endsAt ? Math.round((e.endsAt - e.startsAt) / 60000) : 120;
+    const length = h("select", { class: "input" }, ...lengths.map(([m, t]) => h("option", { value: m, text: t, selected: m === was })));
+    const where = h("select", { class: "input" }, h("option", { value: "", text: "Somewhere else" }),
+      ...sv.channels.map((c) => h("option", { value: c.key, text: `${c.type === "voice" ? "🔊" : "#"} ${c.name}`, selected: e?.channel === c.key })));
+    const place = h("input", { class: "input", maxlength: 100, value: e?.location || "", placeholder: "e.g. Minecraft server, Bean's house" });
+    const desc = h("textarea", { class: "input", rows: 3, maxlength: 1000, placeholder: "what's the plan? (optional)" });
+    desc.value = e?.description || "";
+    const sync = () => place.classList.toggle("hidden", !!where.value);
+    where.addEventListener("change", sync);
+    sync();
+    modal(e ? "Edit Event" : "Create Event", [
+      field("Event Name", title),
+      h("div", { class: "field event-time-row" }, h("span", { class: "field-label", text: "Starts" }), h("div", { class: "row" }, date, time)),
+      field("How long", length),
+      h("div", { class: "field" }, h("span", { class: "field-label", text: "Where" }), where, place),
+      field("Description", desc),
+    ], [{ text: "Cancel" }, { text: e ? "Save" : "Create Event", cls: "brand", run: () => {
+      const startsAt = new Date(`${date.value}T${time.value || "19:00"}`).getTime();
+      if (!title.value.trim()) { toast("give the event a name"); return false; }
+      if (!Number.isFinite(startsAt)) { toast("pick a date and time"); return false; }
+      const mins = Number(length.value);
+      send({ type: "event_save", serverId: sv.id, id: e?.id, title: title.value, startsAt, endsAt: mins ? startsAt + mins * 60000 : null,
+        channel: where.value || null, location: where.value ? "" : place.value, description: desc.value });
+      setTimeout(() => eventsDialog(S.servers.get(sv.id)), 300);
+    } }], { wide: true });
+  }
+  /** an .ics file, for Google/Apple/Outlook calendars */
+  function icsFor(sv, e) {
+    const t = (ms) => new Date(ms).toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
+    const esc = (x) => String(x || "").replace(/[\\;,]/g, (c) => "\\" + c).replace(/\n/g, "\\n");
+    const ics = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//TMC Chatz//Events//EN", "BEGIN:VEVENT", `UID:${e.id}@tmc-chatz`, `DTSTAMP:${t(Date.now())}`,
+      `DTSTART:${t(e.startsAt)}`, `DTEND:${t(e.endsAt || e.startsAt + 3600e3)}`, `SUMMARY:${esc(e.title)}`,
+      `DESCRIPTION:${esc(`${e.description ? e.description + "\n\n" : ""}${sv.name} on TMC Chatz: ${location.origin}`)}`,
+      `LOCATION:${esc(e.location || (e.channel ? `#${sv.channels.find((c) => c.key === e.channel)?.name || ""} in ${sv.name}` : sv.name))}`,
+      "END:VEVENT", "END:VCALENDAR"].join("\r\n");
+    const a = h("a", { href: URL.createObjectURL(new Blob([ics], { type: "text/calendar" })), download: `${e.title.replace(/[^\w -]+/g, "").trim() || "event"}.ics` });
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   }
 
   // ---------- welcome screen & self-assign roles ----------

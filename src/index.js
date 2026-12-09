@@ -189,6 +189,23 @@ const SCHEMA = [
      target_id TEXT,
      details TEXT,
      at INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS server_events (
+     id TEXT PRIMARY KEY,
+     server_id TEXT NOT NULL,
+     creator_id TEXT NOT NULL,
+     title TEXT NOT NULL,
+     description TEXT NOT NULL DEFAULT '',
+     starts_at INTEGER NOT NULL,
+     ends_at INTEGER,
+     channel TEXT,
+     location TEXT NOT NULL DEFAULT '',
+     created INTEGER NOT NULL,
+     reminded INTEGER NOT NULL DEFAULT 0)`,
+  `CREATE TABLE IF NOT EXISTS event_rsvps (
+     event_id TEXT NOT NULL,
+     user_id TEXT NOT NULL,
+     status TEXT NOT NULL,
+     PRIMARY KEY (event_id, user_id))`,
   `CREATE TABLE IF NOT EXISTS group_chats (
      id TEXT PRIMARY KEY,
      name TEXT NOT NULL DEFAULT '',
@@ -846,6 +863,41 @@ export class Hub extends DurableObject {
     if (this.isServerStaff(serverId, userId)) return false;
     return !this.one("SELECT accepted_at FROM server_members WHERE server_id = ? AND user_id = ?", serverId, userId)?.accepted_at;
   }
+  // ----- server events -----
+  eventView(e) {
+    const r = this.all("SELECT user_id, status FROM event_rsvps WHERE event_id = ?", e.id);
+    return {
+      id: e.id, title: e.title, description: e.description, startsAt: e.starts_at, endsAt: e.ends_at, channel: e.channel, location: e.location,
+      creatorId: e.creator_id, going: r.filter((x) => x.status === "going").map((x) => x.user_id), interested: r.filter((x) => x.status === "interested").map((x) => x.user_id),
+    };
+  }
+  eventsOf(serverId) {
+    // upcoming ones, and ones still going on (or that started in the last 6 hours if they have no end)
+    const now = Date.now();
+    return this.all("SELECT * FROM server_events WHERE server_id = ? AND (COALESCE(ends_at, starts_at + 21600000) > ?) ORDER BY starts_at LIMIT 25", serverId, now).map((e) => this.eventView(e));
+  }
+  /** one timer for everything that has to happen later (event reminders, scheduled messages) */
+  async scheduleAlarm() {
+    const next = this.one("SELECT MIN(starts_at) AS t FROM server_events WHERE reminded = 0")?.t;
+    const more = this.nextScheduled ? this.nextScheduled() : null;
+    const when = [next, more].filter((t) => t != null).sort((a, b) => a - b)[0];
+    if (when == null) return;
+    const current = await this.ctx.storage.getAlarm();
+    if (!current || current > when) await this.ctx.storage.setAlarm(Math.max(Date.now() + 1000, when));
+  }
+  async alarm() {
+    const now = Date.now();
+    for (const e of this.all("SELECT * FROM server_events WHERE reminded = 0 AND starts_at <= ?", now + 30_000)) {
+      this.sql.exec("UPDATE server_events SET reminded = 1 WHERE id = ?", e.id);
+      const people = this.all("SELECT user_id FROM event_rsvps WHERE event_id = ?", e.id).map((r) => r.user_id)
+        .filter((id) => this.one("SELECT 1 AS x FROM server_members WHERE server_id = ? AND user_id = ?", e.server_id, id));
+      const sv = this.one("SELECT name FROM servers WHERE id = ?", e.server_id);
+      for (const id of people) this.notify(id, { type: "event_starting", serverId: e.server_id, event: this.eventView(e) });
+      if (people.length) await this.pushTo(people, { kind: "event", title: `📅 ${e.title} is starting`, body: `in ${sv?.name || "your server"}${e.location ? ` · ${e.location}` : ""}`, tag: `event:${e.id}`, url: e.channel ? `/#${encodeURIComponent(e.channel)}` : "/" });
+    }
+    if (this.runScheduled) await this.runScheduled(now);
+    await this.scheduleAlarm();
+  }
   timedOutUntil(serverId, userId) {
     const t = this.one("SELECT timeout_until FROM server_members WHERE server_id = ? AND user_id = ?", serverId, userId)?.timeout_until;
     return t && t > Date.now() ? t : null;
@@ -952,6 +1004,7 @@ export class Hub extends DurableObject {
         }),
       categories: this.all("SELECT id, name FROM server_categories WHERE server_id = ? ORDER BY position", s.id),
       welcome: this.welcomeOf(s.id),
+      events: this.eventsOf(s.id),
       acceptedRules: forUser ? !this.mustAccept(s.id, forUser) : true,
       timeouts: Object.fromEntries(this.all("SELECT user_id, timeout_until FROM server_members WHERE server_id = ? AND timeout_until > ?", s.id, Date.now()).map((r) => [r.user_id, r.timeout_until])),
       roles,
@@ -2738,6 +2791,50 @@ export class Hub extends DurableObject {
         return;
       }
 
+      // ----- events (owner & mods plan them, members RSVP) -----
+      case "event_save":
+      case "event_delete": {
+        const sid = String(d.serverId ?? "");
+        if (!this.isServerStaff(sid, u.id)) return err("only the owner and mods can plan events");
+        if (d.type === "event_delete") {
+          const ev = this.one("SELECT * FROM server_events WHERE id = ? AND server_id = ?", String(d.id ?? ""), sid);
+          if (!ev) return;
+          this.sql.exec("DELETE FROM server_events WHERE id = ?", ev.id);
+          this.sql.exec("DELETE FROM event_rsvps WHERE event_id = ?", ev.id);
+          this.audit(sid, u.id, "event_delete", null, { event: ev.title });
+        } else {
+          const title = oneLine(d.title, 100);
+          const startsAt = Number(d.startsAt), endsAt = d.endsAt ? Number(d.endsAt) : null;
+          if (!title) return err("give the event a name");
+          if (!Number.isFinite(startsAt) || startsAt < Date.now() - 3600e3 || startsAt > Date.now() + 366 * 86400e3) return err("pick a start time in the next year");
+          if (endsAt && (!Number.isFinite(endsAt) || endsAt <= startsAt)) return err("the end has to be after the start");
+          const sc = d.channel ? this.one("SELECT id FROM server_channels WHERE id = ? AND server_id = ?", String(d.channel).replace(/^ch:/, ""), sid) : null;
+          const fields = [title, clean(d.description, 1000), startsAt, endsAt, sc ? `ch:${sc.id}` : null, oneLine(d.location, 100)];
+          const existing = d.id && this.one("SELECT * FROM server_events WHERE id = ? AND server_id = ?", String(d.id), sid);
+          if (existing) {
+            this.sql.exec("UPDATE server_events SET title = ?, description = ?, starts_at = ?, ends_at = ?, channel = ?, location = ?, reminded = CASE WHEN ? > ? THEN 0 ELSE reminded END WHERE id = ?",
+              ...fields, startsAt, Date.now(), existing.id);
+          } else {
+            if (this.one("SELECT COUNT(*) AS n FROM server_events WHERE server_id = ? AND starts_at > ?", sid, Date.now()).n >= 25) return err("that's a lot of events already");
+            const id = randomId();
+            this.sql.exec("INSERT INTO server_events (id, server_id, creator_id, title, description, starts_at, ends_at, channel, location, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", id, sid, u.id, ...fields, Date.now());
+            this.sql.exec("INSERT INTO event_rsvps (event_id, user_id, status) VALUES (?, ?, 'going')", id, u.id);
+          }
+          this.audit(sid, u.id, existing ? "event_update" : "event_create", null, { event: title });
+          this.ctx.waitUntil(this.scheduleAlarm());
+        }
+        this.pushServer(sid);
+        return;
+      }
+      case "event_rsvp": {
+        const ev = this.one("SELECT * FROM server_events WHERE id = ?", String(d.id ?? ""));
+        if (!ev || !this.serverRole(ev.server_id, u.id)) return;
+        if (["going", "interested"].includes(d.status)) this.sql.exec("INSERT OR REPLACE INTO event_rsvps (event_id, user_id, status) VALUES (?, ?, ?)", ev.id, u.id, d.status);
+        else this.sql.exec("DELETE FROM event_rsvps WHERE event_id = ? AND user_id = ?", ev.id, u.id);
+        this.pushServer(ev.server_id);
+        return;
+      }
+
       case "server_welcome": {
         const s = this.ownedServer(u, d.id);
         if (!s) return err("only the server owner can change the welcome screen");
@@ -3028,6 +3125,8 @@ export class Hub extends DurableObject {
         this.sql.exec("DELETE FROM member_roles WHERE server_id = ?", s.id);
         this.sql.exec("DELETE FROM server_roles WHERE server_id = ?", s.id);
         this.sql.exec("DELETE FROM server_categories WHERE server_id = ?", s.id);
+        this.sql.exec("DELETE FROM event_rsvps WHERE event_id IN (SELECT id FROM server_events WHERE server_id = ?)", s.id);
+        this.sql.exec("DELETE FROM server_events WHERE server_id = ?", s.id);
         for (const e of this.all("SELECT id FROM server_emoji WHERE server_id = ?", s.id)) this.deleteMedia(e.id);
         this.sql.exec("DELETE FROM server_emoji WHERE server_id = ?", s.id);
         if (s.icon) this.deleteMedia(s.icon);
