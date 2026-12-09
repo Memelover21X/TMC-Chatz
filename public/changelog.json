@@ -1,6 +1,17 @@
 {
   "releases": [
     {
+      "version": "3.8.0",
+      "name": "Relay",
+      "date": "December 2026",
+      "items": [
+        "Forward a message (with its files) to up to five chats, with an optional note",
+        "Schedule a message from the ＋ menu; it posts even if you close the app",
+        "See, send now or cancel scheduled messages from the bar above the message box",
+        "New TMC logo on the Android and Windows app icons"
+      ]
+    },
+    {
       "version": "3.7.0",
       "name": "Cargo",
       "date": "December 2026",

@@ -216,6 +216,13 @@ const SCHEMA = [
      position REAL NOT NULL,
      at INTEGER NOT NULL,
      by_id TEXT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS scheduled_messages (
+     id TEXT PRIMARY KEY,
+     user_id TEXT NOT NULL,
+     channel TEXT NOT NULL,
+     text TEXT NOT NULL,
+     send_at INTEGER NOT NULL,
+     created INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS group_chats (
      id TEXT PRIMARY KEY,
      name TEXT NOT NULL DEFAULT '',
@@ -310,6 +317,7 @@ const ADDED_COLUMNS = [
   ["messages", "sticker", "TEXT"], // {id, name} of a server sticker
   ["server_channels", "category_id", "TEXT"],
   ["server_members", "timeout_until", "INTEGER"], // timed out: can read but not post, react or talk
+  ["messages", "forwarded", "TEXT"], // {userId, ts, from} for a forwarded message
   ["media", "name", "TEXT"], // the file's name, for files that aren't pictures or sounds
   ["users", "activity", "TEXT"], // {type: playing | listening | watching, name, details, since, auto}
   ["servers", "welcome", "TEXT"], // {enabled, message, rules: [], requireAccept}
@@ -1288,6 +1296,7 @@ export class Hub extends DurableObject {
       sticker: row.sticker ? JSON.parse(row.sticker) : null,
       poll: row.poll ? this.pollView(row) : null,
       thread: this.threadOf(row.id),
+      forwarded: row.forwarded ? JSON.parse(row.forwarded) : null,
     };
   }
 
@@ -1295,6 +1304,49 @@ export class Hub extends DurableObject {
     this.sql.exec("UPDATE threads SET count = count + 1, last_ts = ? WHERE id = ?", ts, id);
     const t = this.one("SELECT * FROM threads WHERE id = ?", id);
     if (t) this.sendTo(t.channel, { type: "thread", thread: this.threadView(t) });
+  }
+  /** post a plain message for someone (forwarding, scheduled messages); returns false if they can't post there */
+  postMessage(u, channel, { text = "", attachments = [], forwarded = null } = {}) {
+    if (!this.canSend(u, channel)) return false;
+    text = this.gateEmoji(u, clean(text, u.turbo_since ? MAX_TEXT_TURBO : MAX_TEXT), channel);
+    if (!this.staffHere(u, channel) && findBlockedWord(text, this.wordFilterFor(channel))) return false;
+    const ts = Date.now();
+    const id = `${ts.toString(36)}${b64url(randomBytes(6))}`;
+    this.sql.exec("INSERT INTO messages (id, channel, user_id, kind, text, ts, attachments, forwarded) VALUES (?, ?, ?, 'text', ?, ?, ?, ?)",
+      id, channel, u.id, text, ts, attachments.length ? JSON.stringify(attachments) : null, forwarded ? JSON.stringify(forwarded) : null);
+    for (const a of attachments) this.sql.exec("UPDATE media SET channel = ? WHERE id = ?", channel, a.id);
+    this.markRead(u, channel, ts);
+    if (text && /https?:\/\//.test(text) && !forwarded) this.ctx.waitUntil(this.addPreview(id, channel, text));
+    this.pushForMessage(u, { channel, text: text.replace(CUSTOM_EMOJI_RE, ":$1:") || (attachments.length ? "📎 file" : ""), kind: "text", attachments, replyTo: null });
+    this.sendTo(channel, { type: "message", message: this.message(this.one("SELECT * FROM messages WHERE id = ?", id)) });
+    if (channel.startsWith("t:")) this.bumpThread(channel.slice(2), ts);
+    return true;
+  }
+  /** a copy of an attachment for another chat (people there might not be able to see the original chat) */
+  copyMedia(a, userId) {
+    const m = this.one("SELECT * FROM media WHERE id = ?", a.id);
+    if (!m) return null;
+    const id = randomId();
+    this.sql.exec("INSERT INTO media (id, user_id, mime, data, created, kind, w, h, size, duration, name) VALUES (?, ?, ?, ?, ?, 'attachment', ?, ?, ?, ?, ?)",
+      id, userId, m.mime, m.data, Date.now(), m.w, m.h, m.size, m.duration, m.name);
+    for (const c of this.all("SELECT idx, data FROM media_chunks WHERE media_id = ? ORDER BY idx", m.id)) this.sql.exec("INSERT INTO media_chunks (media_id, idx, data) VALUES (?, ?, ?)", id, c.idx, c.data);
+    return { ...a, id, url: `/api/media/${id}` };
+  }
+  // scheduled messages: sent by the alarm
+  nextScheduled() {
+    return this.one("SELECT MIN(send_at) AS t FROM scheduled_messages")?.t ?? null;
+  }
+  async runScheduled(now) {
+    for (const m of this.all("SELECT * FROM scheduled_messages WHERE send_at <= ? ORDER BY send_at LIMIT 50", now + 30_000)) {
+      this.sql.exec("DELETE FROM scheduled_messages WHERE id = ?", m.id);
+      const u = this.user(m.user_id);
+      if (!u || u.banned_at) continue;
+      if (!this.postMessage(u, m.channel, { text: m.text })) this.notify(u.id, { type: "error", text: "a scheduled message couldn't be sent (you can't post in that chat any more)" });
+      this.notify(u.id, { type: "scheduled", list: this.scheduledOf(u.id) });
+    }
+  }
+  scheduledOf(userId) {
+    return this.all("SELECT id, channel, text, send_at FROM scheduled_messages WHERE user_id = ? ORDER BY send_at", userId).map((m) => ({ id: m.id, channel: m.channel, text: m.text, sendAt: m.send_at }));
   }
   threadOf(messageId) {
     const t = this.one("SELECT * FROM threads WHERE parent_id = ?", messageId);
@@ -2350,6 +2402,7 @@ export class Hub extends DurableObject {
             mutes: this.mutesOf(u.id),
             quickReactions: QUICK_REACTIONS,
             openReports: this.reportsFor(u).filter((r) => r.status === "open").length,
+            scheduled: this.scheduledOf(u.id),
           }),
         );
         if (!wasOnline) this.pushUser(u.id);
@@ -2512,6 +2565,53 @@ export class Hub extends DurableObject {
         if (Object.keys(reactions).length > 20) return err("that's enough reactions on one message 😅");
         this.sql.exec("UPDATE messages SET reactions = ? WHERE id = ?", JSON.stringify(reactions), row.id);
         this.sendTo(row.channel, { type: "reactions", id: row.id, channel: row.channel, reactions });
+        return;
+      }
+
+      // ----- forward a message to other chats -----
+      case "forward": {
+        const row = this.one("SELECT * FROM messages WHERE id = ?", String(d.id ?? ""));
+        if (!row || !this.canRead(u, row.channel) || row.kind === "action" || row.poll) return err("that message can't be forwarded");
+        const targets = [...new Set((Array.isArray(d.to) ? d.to : []).map(String))].slice(0, 5);
+        if (!targets.length) return;
+        if (this.tooFast(u.id)) return err("whoa, slow down there speedy 🐢");
+        const atts = row.attachments ? JSON.parse(row.attachments) : [];
+        if (atts.reduce((n, a) => n + (a.size || 0), 0) * targets.length > 120 * 1024 * 1024) return err("those files are too big to forward to that many chats");
+        const original = row.forwarded ? JSON.parse(row.forwarded) : { userId: row.user_id, ts: row.ts };
+        let sent = 0;
+        for (const to of targets) {
+          if (!this.canSend(u, to)) continue;
+          const copies = atts.map((a) => this.copyMedia(a, u.id)).filter(Boolean);
+          if (this.postMessage(u, to, { text: row.text, attachments: copies, forwarded: original })) sent++;
+          if (d.note && sent) this.postMessage(u, to, { text: oneLine(d.note, 500) });
+        }
+        ws.send(JSON.stringify({ type: "forwarded", sent }));
+        return;
+      }
+      // ----- scheduled messages -----
+      case "schedule": {
+        const channel = String(d.channel ?? ""), text = clean(d.text, u.turbo_since ? MAX_TEXT_TURBO : MAX_TEXT);
+        const at = Number(d.sendAt);
+        if (!this.canSend(u, channel)) return err("you can't post in that chat");
+        if (!text) return err("write something to send");
+        if (!Number.isFinite(at) || at < Date.now() + 50_000 || at > Date.now() + 31 * 86400e3) return err("pick a time from a minute to a month from now");
+        if (this.one("SELECT COUNT(*) AS n FROM scheduled_messages WHERE user_id = ?", u.id).n >= 25) return err("you can have up to 25 scheduled messages");
+        this.sql.exec("INSERT INTO scheduled_messages (id, user_id, channel, text, send_at, created) VALUES (?, ?, ?, ?, ?, ?)", randomId(), u.id, channel, text, at, Date.now());
+        this.ctx.waitUntil(this.scheduleAlarm());
+        ws.send(JSON.stringify({ type: "scheduled", list: this.scheduledOf(u.id), added: true }));
+        return;
+      }
+      case "schedule_cancel": {
+        this.sql.exec("DELETE FROM scheduled_messages WHERE id = ? AND user_id = ?", String(d.id ?? ""), u.id);
+        ws.send(JSON.stringify({ type: "scheduled", list: this.scheduledOf(u.id) }));
+        return;
+      }
+      case "schedule_send_now": {
+        const m = this.one("SELECT * FROM scheduled_messages WHERE id = ? AND user_id = ?", String(d.id ?? ""), u.id);
+        if (!m) return;
+        this.sql.exec("DELETE FROM scheduled_messages WHERE id = ?", m.id);
+        if (!this.postMessage(u, m.channel, { text: m.text })) err("that couldn't be sent");
+        ws.send(JSON.stringify({ type: "scheduled", list: this.scheduledOf(u.id) }));
         return;
       }
 

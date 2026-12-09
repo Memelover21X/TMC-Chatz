@@ -622,6 +622,7 @@
     switch (m.type) {
       case "ready": {
         S.openReports = m.openReports || 0;
+        S.scheduled = m.scheduled || [];
         setTimeout(renderReportsTab, 0);
         S.retry = 0;
         setConn("");
@@ -732,6 +733,17 @@
       case "reports":
         renderReports(m.reports);
         break;
+      case "forwarded":
+        toast(m.sent ? `forwarded to ${m.sent} chat${m.sent === 1 ? "" : "s"} ↪` : "couldn't forward it there");
+        break;
+      case "scheduled": {
+        S.scheduled = m.list || [];
+        if (m.added) toast("scheduled 🕒 it'll send even if you're offline");
+        renderScheduledBar();
+        const box = $("#scheduled-list");
+        if (box) { $("#modal-backdrop").click(); if (S.scheduled.length) scheduledDialog(); }
+        break;
+      }
       case "mentions":
         renderInbox(m);
         break;
@@ -1337,6 +1349,7 @@
       : isDm(c) ? `Message @${channelTitle()}` : isGroup(c) || isThread(c) ? `Message ${isThread(c) ? "🧵 " : ""}${channelTitle()}` : `Message #${channelTitle()}`;
     renderVoiceButtons();
     renderSlowmode();
+    renderScheduledBar();
     const textChat = c !== "friends" && !isVoiceChannel(c) && validChannel(c);
     for (const id of ["#search-btn", "#pins-btn", "#mute-chat-btn"]) $(id).classList.toggle("hidden", !textChat);
     fill($("#mute-chat-btn"), ic(isMuted(c) ? "bell-off" : "bell"));
@@ -2405,6 +2418,11 @@
     if (S.editing === m.id) {
       content.append(editBox(m));
     } else {
+      if (m.forwarded) {
+        const f = m.forwarded;
+        content.append(h("div", { class: "fwd-head" }, ic("forward"), "Forwarded",
+          f.userId ? h("span", { text: ` from ${nameOf(userOf(f.userId))}` }) : null, f.ts ? h("span", { class: "msg-time", text: ` · ${stamp(f.ts)}` }) : null));
+      }
       if (m.poll) content.append(pollEl(m));
       else if (m.text || m.kind === "action") {
         const text = h("div", { class: "msg-text" + (m.kind === "text" && isJumbo(m.text) ? " jumbo" : "") });
@@ -2451,6 +2469,7 @@
       },
     }, ic("smile-plus")));
     actions.append(h("button", { title: "Reply", onclick: () => startReply(m) }, ic("reply")));
+    if (canForward(m)) actions.append(h("button", { title: "Forward", onclick: () => forwardDialog(m) }, ic("forward")));
     if (canThread(m)) actions.append(h("button", { title: m.thread ? "Open Thread" : "Create Thread", onclick: () => threadFrom(m) }, ic("message")));
     if (canPinHere(m.channel)) actions.append(h("button", { title: m.pinned ? "Unpin" : "Pin", onclick: () => send({ type: m.pinned ? "unpin" : "pin", id: m.id }) }, ic("pin")));
     if (mine && m.kind === "text" && !m.poll) actions.append(h("button", { title: "Edit", onclick: () => startEdit(m.id) }, ic("pencil")));
@@ -2507,6 +2526,7 @@
         })(),
         item("user", "View Profile", () => showProfile(m.userId, document.body)),
         item("reply", "Reply", () => startReply(m)),
+        canForward(m) ? item("forward", "Forward", () => forwardDialog(m)) : null,
         canThread(m) ? item("message", m.thread ? "Open Thread" : "Create Thread", () => threadFrom(m)) : null,
         canPinHere(m.channel) ? item("pin", m.pinned ? "Unpin Message" : "Pin Message", () => send({ type: m.pinned ? "unpin" : "pin", id: m.id })) : null,
         mine && m.kind === "text" ? item("pencil", "Edit Message", () => startEdit(m.id)) : null,
@@ -3010,6 +3030,7 @@
     { icon: "image", text: "Upload Images", run: pickChatFiles },
     { icon: "file", text: "Upload a File", run: () => pickChatFiles(true) },
     { icon: "bar-chart", text: "Create Poll", run: pollDialog },
+    { icon: "calendar", text: "Schedule a Message", run: scheduleDialog },
   ]));
   function pickChatFiles(anyFile = false) {
     $("#chat-file")?.remove();
@@ -3278,6 +3299,96 @@
         !ended && mine.size ? h("button", { class: "btn link", text: "Remove vote", onclick: () => send({ type: "poll_vote", id: m.id, options: [] }) }) : null,
         !ended && (m.userId === S.me.id || canRemove(m)) ? h("button", { class: "btn link", text: "End poll", onclick: () => confirmAction("End this poll now?", "Nobody can vote after it ends.", "End Poll", () => send({ type: "poll_end", id: m.id })) }) : null));
     return card;
+  }
+
+  // ---------- forwarding ----------
+  const canForward = (m) => m.kind !== "action" && !m.poll && (m.text || m.attachments?.length || m.sticker);
+  /** every chat you can post in, most recently used first */
+  function sendableChats() {
+    const out = [];
+    for (const [key] of [...S.dms.entries()].sort((a, b) => b[1] - a[1])) {
+      if (isDm(key) && friendStatus(dmPartner(key)) === "friends") out.push({ key, label: `@${channelTitle(key)}`, icon: "at" });
+      if (isGroup(key) && S.groups.has(key.slice(2))) out.push({ key, label: channelTitle(key), icon: "users" });
+    }
+    for (const [id, f] of S.friends) if (f.status === "friends" && !out.some((c) => c.key === dmWith(id))) out.push({ key: dmWith(id), label: `@${nameOf(userOf(id))}`, icon: "at" });
+    out.push({ key: GLOBAL, label: "#globals", icon: "globe" });
+    for (const sv of S.servers.values()) {
+      if (sv.acceptedRules === false || sv.timeouts?.[S.me.id] > Date.now()) continue;
+      for (const c of sv.channels) if (c.type !== "voice" && c.canSend !== false) out.push({ key: c.key, label: `#${c.name}`, sub: sv.name, icon: "hash" });
+    }
+    return out;
+  }
+  function forwardDialog(m) {
+    const chosen = new Set();
+    const search = h("input", { class: "input", placeholder: "search chats", autocomplete: "off" });
+    const list = h("div", { class: "pick-list fwd-list" });
+    const chats = sendableChats();
+    const draw = () => {
+      const q = search.value.trim().toLowerCase();
+      fill(list, ...chats.filter((c) => !q || `${c.label} ${c.sub || ""}`.toLowerCase().includes(q)).slice(0, 60).map((c) => {
+        const box = h("input", { type: "checkbox", checked: chosen.has(c.key) });
+        box.addEventListener("change", () => {
+          if (box.checked && chosen.size >= 5) { box.checked = false; return toast("you can forward to up to 5 chats at once"); }
+          box.checked ? chosen.add(c.key) : chosen.delete(c.key);
+        });
+        return h("label", { class: "pick-row" }, h("span", { class: "sl-icon" }, ic(c.icon)),
+          h("span", { class: "pick-name" }, c.label, c.sub ? h("small", { class: "hint", text: ` ${c.sub}` }) : null), box);
+      }));
+    };
+    search.addEventListener("input", draw);
+    draw();
+    const note = h("input", { class: "input", maxlength: 500, placeholder: "add a message (optional)" });
+    modal("Forward To", [
+      h("div", { class: "fwd-preview" }, h("b", { text: nameOf(userOf(m.forwarded?.userId || m.userId)) }),
+        h("span", { text: plainEmoji(m.text).slice(0, 140) || (m.attachments?.length ? `📎 ${m.attachments.length} file${m.attachments.length === 1 ? "" : "s"}` : m.sticker ? "sticker" : "") })),
+      search, list, note,
+    ], [{ text: "Cancel" }, { text: "Forward", cls: "brand", run: () => {
+      if (!chosen.size) { toast("pick a chat"); return false; }
+      send({ type: "forward", id: m.id, to: [...chosen], note: note.value });
+    } }], { wide: true });
+  }
+
+  // ---------- scheduled messages ----------
+  S.scheduled = [];
+  function scheduleDialog() {
+    const text = h("textarea", { class: "input", rows: 3, maxlength: S.me.turbo ? 4000 : 2000, placeholder: "your message" });
+    text.value = $("#input").value;
+    const pad = (n) => String(n).padStart(2, "0");
+    const at = new Date(Date.now() + 3600e3);
+    const date = h("input", { class: "input", type: "date" }), time = h("input", { class: "input", type: "time" });
+    const set = (d) => { date.value = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; time.value = `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+    set(at);
+    const quick = (label, make) => h("button", { type: "button", class: "search-chip", text: label, onclick: () => set(make()) });
+    const at8 = () => { const d = new Date(); d.setHours(20, 0, 0, 0); if (d < Date.now() + 60e3) d.setDate(d.getDate() + 1); return d; };
+    const at9 = () => { const d = new Date(); d.setDate(d.getDate() + 1); d.setHours(9, 0, 0, 0); return d; };
+    modal(`Schedule a message in ${isDm(S.channel) ? "@" : isServerChannel(S.channel) && !isThread(S.channel) ? "#" : ""}${channelTitle()}`, [
+      text,
+      h("div", { class: "search-chips" }, quick("In 1 hour", () => new Date(Date.now() + 3600e3)), quick("Tonight at 8", at8), quick("Tomorrow at 9am", at9)),
+      h("div", { class: "field event-time-row" }, h("span", { class: "field-label", text: "Send at" }), h("div", { class: "row" }, date, time)),
+    ], [{ text: "Cancel" }, { text: "Schedule", cls: "brand", run: () => {
+      const when = new Date(`${date.value}T${time.value}`).getTime();
+      if (!text.value.trim()) { toast("write something to send"); return false; }
+      if (!Number.isFinite(when) || when < Date.now() + 55e3) { toast("pick a time at least a minute from now"); return false; }
+      send({ type: "schedule", channel: S.channel, text: withCustomEmoji(text.value), sendAt: when });
+      if (text.value === $("#input").value) { $("#input").value = ""; autosize(); }
+    } }]);
+  }
+  function renderScheduledBar() {
+    const bar = $("#scheduled-bar");
+    const here = S.scheduled.filter((m) => m.channel === S.channel);
+    bar.classList.toggle("hidden", !here.length);
+    if (!here.length) return;
+    fill(bar, ic("calendar"), h("span", { text: `${here.length} scheduled message${here.length === 1 ? "" : "s"} · next ${stamp(here[0].sendAt)}` }),
+      h("button", { class: "btn link", text: "View", onclick: scheduledDialog }));
+  }
+  function scheduledDialog() {
+    const list = () => h("div", { class: "result-list", id: "scheduled-list" }, ...S.scheduled.map((m) => h("div", { class: "result-row sched-row" },
+      h("div", { class: "result-body" }, h("div", { class: "result-head" }, h("b", { text: stamp(m.sendAt) }), h("span", { class: "result-chat", text: ` in ${isDm(m.channel) ? "@" : isGroup(m.channel) ? "" : "#"}${channelTitle(m.channel)}` })),
+        h("div", { class: "result-text", text: plainEmoji(m.text) })),
+      h("button", { class: "btn small-btn", text: "Send Now", onclick: () => send({ type: "schedule_send_now", id: m.id }) }),
+      h("button", { class: "btn small-btn outline-danger", text: "Cancel", onclick: () => send({ type: "schedule_cancel", id: m.id }) }))),
+      S.scheduled.length ? null : h("p", { class: "hint", text: "nothing scheduled" }));
+    modal("Scheduled Messages", [list()], [{ text: "Close", cls: "brand" }], { wide: true });
   }
 
   // ---------- slowmode ----------
