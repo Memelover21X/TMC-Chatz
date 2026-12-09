@@ -1,6 +1,17 @@
 {
   "releases": [
     {
+      "version": "3.0.0",
+      "name": "Blueprint",
+      "date": "December 2026",
+      "items": [
+        "Channel categories: server owners create, rename and delete their own categories (like Gaming or School)",
+        "Tap a category to collapse it; it remembers on each device and still shows the channel you're in",
+        "Owners can drag channels and categories into any order on a computer, or use Arrange Channels on any device",
+        "Every existing server gets Text Channels and Voice Channels categories to start with"
+      ]
+    },
+    {
       "version": "2.13.0",
       "name": "Present",
       "date": "December 2026",

@@ -176,6 +176,11 @@ const SCHEMA = [
      stripe_session TEXT UNIQUE,
      redeemed_by TEXT,
      redeemed_at INTEGER)`,
+  `CREATE TABLE IF NOT EXISTS server_categories (
+     id TEXT PRIMARY KEY,
+     server_id TEXT NOT NULL,
+     name TEXT NOT NULL,
+     position INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS group_chats (
      id TEXT PRIMARY KEY,
      name TEXT NOT NULL DEFAULT '',
@@ -268,6 +273,7 @@ const ADDED_COLUMNS = [
   ["server_channels", "slowmode", "INTEGER NOT NULL DEFAULT 0"], // seconds between messages (staff are exempt)
   ["servers", "word_filter", "TEXT"], // JSON list of blocked words
   ["messages", "sticker", "TEXT"], // {id, name} of a server sticker
+  ["server_channels", "category_id", "TEXT"], // null = above the categories
   ["users", "turbo_gift_until", "INTEGER"], // Turbo from a gift runs out at this time (unless you also subscribe)
   ["messages", "poll", "TEXT"], // {question, options: [{id, text}], multi, endsAt, endedAt}
 ];
@@ -298,6 +304,7 @@ function findBlockedWord(text, words) {
   return null;
 }
 const MAX_ROLES_PER_SERVER = 25;
+const MAX_CATEGORIES_PER_SERVER = 20;
 const ROLE_NAME_RE = /^[A-Za-z0-9_.]{2,24}$/;
 const RESERVED_ROLE_NAMES = ["everyone", "here"];
 
@@ -722,6 +729,14 @@ export class Hub extends DurableObject {
       this.sql.exec("INSERT INTO channels (name, topic, position) VALUES (?, ?, 0)", GLOBAL_CHANNEL, GLOBAL_TOPIC);
     }
     this.sql.exec("DELETE FROM channels WHERE name != ?", GLOBAL_CHANNEL);
+    for (const sv of this.all("SELECT id FROM servers WHERE id NOT IN (SELECT server_id FROM server_categories)")) this.defaultCategories(sv.id);
+  }
+  /** "Text Channels" and "Voice Channels", with the server's channels sorted into them */
+  defaultCategories(serverId) {
+    const text = randomId(), voice = randomId();
+    this.sql.exec("INSERT INTO server_categories (id, server_id, name, position) VALUES (?, ?, 'Text Channels', 1), (?, ?, 'Voice Channels', 2)", text, serverId, voice, serverId);
+    this.sql.exec("UPDATE server_channels SET category_id = CASE WHEN type = 'voice' THEN ? ELSE ? END WHERE server_id = ? AND category_id IS NULL", voice, text, serverId);
+    return { text, voice };
   }
 
   // ----- friends & direct messages -----
@@ -893,8 +908,9 @@ export class Hub extends DurableObject {
         .filter((c) => !forUser || allowed(Hub.perms(c).view))
         .map((c) => {
           const p = Hub.perms(c);
-          return { key: `ch:${c.id}`, name: c.name, topic: c.topic, type: c.type || "text", perms: p, canSend: !forUser || allowed(p.send), slowmode: c.slowmode || 0 };
+          return { key: `ch:${c.id}`, name: c.name, topic: c.topic, type: c.type || "text", perms: p, canSend: !forUser || allowed(p.send), slowmode: c.slowmode || 0, categoryId: c.category_id || null };
         }),
+      categories: this.all("SELECT id, name FROM server_categories WHERE server_id = ? ORDER BY position", s.id),
       roles,
       memberRoles,
       wordFilter: forUser === s.owner_id ? JSON.parse(s.word_filter || "[]") : undefined,
@@ -1693,6 +1709,7 @@ export class Hub extends DurableObject {
         for (const c of this.all("SELECT id FROM server_channels WHERE server_id = ?", sv.id)) this.deleteChat(`ch:${c.id}`);
         this.sql.exec("DELETE FROM server_channels WHERE server_id = ?", sv.id);
         if (sv.icon) this.deleteMedia(sv.icon);
+        this.sql.exec("DELETE FROM server_categories WHERE server_id = ?", sv.id);
         this.sql.exec("DELETE FROM servers WHERE id = ?", sv.id);
       }
     }
@@ -2636,6 +2653,7 @@ export class Hub extends DurableObject {
         this.sql.exec("INSERT INTO servers (id, name, owner_id, invite, created) VALUES (?, ?, ?, ?, ?)", id, name, u.id, this.newInvite(), now);
         this.sql.exec("INSERT INTO server_members (server_id, user_id, joined) VALUES (?, ?, ?)", id, u.id, now);
         this.sql.exec("INSERT INTO server_channels (id, server_id, name, topic, position) VALUES (?, ?, 'general', '', 0)", chan, id);
+        this.defaultCategories(id);
         this.pushServer(id);
         ws.send(JSON.stringify({ type: "open", channel: `ch:${chan}` }));
         return;
@@ -2896,6 +2914,7 @@ export class Hub extends DurableObject {
         this.sql.exec("DELETE FROM server_members WHERE server_id = ?", s.id);
         this.sql.exec("DELETE FROM member_roles WHERE server_id = ?", s.id);
         this.sql.exec("DELETE FROM server_roles WHERE server_id = ?", s.id);
+        this.sql.exec("DELETE FROM server_categories WHERE server_id = ?", s.id);
         for (const e of this.all("SELECT id FROM server_emoji WHERE server_id = ?", s.id)) this.deleteMedia(e.id);
         this.sql.exec("DELETE FROM server_emoji WHERE server_id = ?", s.id);
         if (s.icon) this.deleteMedia(s.icon);
@@ -2915,9 +2934,54 @@ export class Hub extends DurableObject {
         if (count.n >= MAX_CHANNELS_PER_SERVER) return err("that's a lot of channels already 😅");
         const id = randomId();
         const type = d.channelType === "voice" ? "voice" : "text";
-        this.sql.exec("INSERT INTO server_channels (id, server_id, name, topic, position, type) VALUES (?, ?, ?, ?, ?, ?)", id, s.id, name, oneLine(d.topic, 120), count.p + 1, type);
+        const cat = d.categoryId && this.one("SELECT id FROM server_categories WHERE id = ? AND server_id = ?", String(d.categoryId), s.id);
+        this.sql.exec("INSERT INTO server_channels (id, server_id, name, topic, position, type, category_id) VALUES (?, ?, ?, ?, ?, ?, ?)", id, s.id, name, oneLine(d.topic, 120), count.p + 1, type, cat ? cat.id : null);
         this.pushServer(s.id);
         ws.send(JSON.stringify({ type: "open", channel: `ch:${id}` }));
+        return;
+      }
+
+      case "category_create":
+      case "category_update":
+      case "category_delete": {
+        const s = this.ownedServer(u, d.serverId);
+        if (!s) return err("only the server owner can change categories");
+        const name = oneLine(d.name, 32);
+        if (d.type === "category_create") {
+          if (!name) return err("give the category a name");
+          const n = this.one("SELECT COUNT(*) AS n, COALESCE(MAX(position), 0) AS p FROM server_categories WHERE server_id = ?", s.id);
+          if (n.n >= MAX_CATEGORIES_PER_SERVER) return err(`servers can have up to ${MAX_CATEGORIES_PER_SERVER} categories`);
+          this.sql.exec("INSERT INTO server_categories (id, server_id, name, position) VALUES (?, ?, ?, ?)", randomId(), s.id, name, n.p + 1);
+        } else {
+          const c = this.one("SELECT * FROM server_categories WHERE id = ? AND server_id = ?", String(d.id ?? ""), s.id);
+          if (!c) return;
+          if (d.type === "category_update") {
+            if (!name) return err("give the category a name");
+            this.sql.exec("UPDATE server_categories SET name = ? WHERE id = ?", name, c.id);
+          } else {
+            // its channels stay, above the categories
+            this.sql.exec("UPDATE server_channels SET category_id = NULL WHERE category_id = ?", c.id);
+            this.sql.exec("DELETE FROM server_categories WHERE id = ?", c.id);
+          }
+        }
+        this.pushServer(s.id);
+        return;
+      }
+      // the owner rearranged things: the full order of categories, and of channels (with their category)
+      case "server_layout": {
+        const s = this.ownedServer(u, d.serverId);
+        if (!s) return err("only the server owner can rearrange channels");
+        const cats = new Set(this.all("SELECT id FROM server_categories WHERE server_id = ?", s.id).map((r) => r.id));
+        const chans = new Set(this.all("SELECT id FROM server_channels WHERE server_id = ?", s.id).map((r) => r.id));
+        (Array.isArray(d.categories) ? d.categories : []).map(String).filter((id) => cats.has(id))
+          .forEach((id, i) => this.sql.exec("UPDATE server_categories SET position = ? WHERE id = ?", i + 1, id));
+        (Array.isArray(d.channels) ? d.channels : []).forEach((c, i) => {
+          const id = String(c?.key ?? "").replace(/^ch:/, "");
+          if (!chans.has(id)) return;
+          const cat = c.categoryId && cats.has(String(c.categoryId)) ? String(c.categoryId) : null;
+          this.sql.exec("UPDATE server_channels SET position = ?, category_id = ? WHERE id = ?", i + 1, cat, id);
+        });
+        this.pushServer(s.id);
         return;
       }
 

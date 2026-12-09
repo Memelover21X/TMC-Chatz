@@ -1051,19 +1051,7 @@
       fill(header, h("span", { class: "sh-name", text: sv.name }), h("span", { class: "chev" }, ic("chevron-down")));
       header.classList.add("clickable");
       header.onclick = (e) => { e.stopPropagation(); serverMenu(sv, header); };
-      const text = sv.channels.filter((c) => c.type !== "voice"), voice = sv.channels.filter((c) => c.type === "voice");
-      fill(body,
-        h("div", { class: "category" }, h("span", { class: "cat-name" }, ic("chevron-down", "cat-chev"), "Text Channels"),
-          owns(sv) ? h("button", { class: "icon-btn small", title: "Create Channel", onclick: () => createChannelDialog(sv, "text") }, ic("plus")) : null),
-        h("ul", { class: "channel-list" }, ...text.flatMap((c) => [
-          channelRow(c.key, c.name, { topic: c.topic, gear: owns(sv) ? () => channelEditDialog(sv, c) : null }),
-          ...(sv.threads || []).filter((t) => t.channel === c.key).slice(0, 5).map((t) =>
-            h("li", { class: "thread-row" + (t.key === S.channel ? " active" : "") + (isUnread(t.key) ? " unread" : ""), title: t.name, onclick: () => openChannel(t.key) },
-              h("span", { class: "thread-elbow" }), h("span", { class: "ch-name", text: t.name }))),
-        ])),
-        voice.length || owns(sv) ? h("div", { class: "category" }, h("span", { class: "cat-name" }, ic("chevron-down", "cat-chev"), "Voice Channels"),
-          owns(sv) ? h("button", { class: "icon-btn small", title: "Create Voice Channel", onclick: () => createChannelDialog(sv, "voice") }, ic("plus")) : null) : null,
-        h("ul", { class: "channel-list voice-list" }, ...voice.map((c) => voiceChannelRow(sv, c))));
+      fill(body, ...serverChannelList(sv, channelRow));
     } else {
       fill(header, h("span", { class: "sh-name", text: "Direct Messages" }));
       const incoming = [...S.friends.values()].filter((f) => f.status === "incoming").length;
@@ -1102,6 +1090,136 @@
           list.length ? null : h("li", { class: "dm-empty", text: "no friends yet: open Friends to add some 👋" })));
     }
     renderHeader();
+  }
+
+  // ---------- channel categories (collapsible; the owner can drag things around) ----------
+  const collapsed = new Set(JSON.parse(localStorage.getItem("tmc-collapsed") || "[]"));
+  const saveCollapsed = () => localStorage.setItem("tmc-collapsed", JSON.stringify([...collapsed]));
+  /** the server's channels grouped: [{ cat: null | {id,name}, channels }] in order */
+  function channelGroups(sv) {
+    const cats = sv.categories || [];
+    const known = new Set(cats.map((c) => c.id));
+    const groups = [{ cat: null, channels: sv.channels.filter((c) => !c.categoryId || !known.has(c.categoryId)) }];
+    for (const cat of cats) groups.push({ cat, channels: sv.channels.filter((c) => c.categoryId === cat.id) });
+    return groups;
+  }
+  let dragging = null; // { kind: "channel", key } | { kind: "cat", id }
+  function moveInLayout(sv, drop) {
+    const groups = channelGroups(sv);
+    let cats = (sv.categories || []).map((c) => c.id);
+    let chans = groups.flatMap((g) => g.channels.map((c) => ({ key: c.key, categoryId: g.cat?.id || null })));
+    if (dragging?.kind === "channel") {
+      const moving = chans.find((c) => c.key === dragging.key);
+      if (!moving || moving.key === drop.key) return;
+      chans = chans.filter((c) => c !== moving);
+      if (drop.key) {
+        const at = chans.findIndex((c) => c.key === drop.key);
+        moving.categoryId = chans[at].categoryId;
+        chans.splice(at, 0, moving);
+      } else {
+        // dropped on a category: first in it
+        moving.categoryId = drop.cat || null;
+        const at = chans.findIndex((c) => c.categoryId === moving.categoryId);
+        chans.splice(at < 0 ? chans.length : at, 0, moving);
+      }
+    } else if (dragging?.kind === "cat" && drop.cat && drop.cat !== dragging.id) {
+      cats = cats.filter((id) => id !== dragging.id);
+      cats.splice(cats.indexOf(drop.cat), 0, dragging.id);
+    } else return;
+    send({ type: "server_layout", serverId: sv.id, categories: cats, channels: chans });
+  }
+  /** drag-and-drop for the owner (mouse); on phones use Arrange Channels */
+  function dragHandlers(el, sv, me, drop) {
+    if (!owns(sv) || isTouch) return el;
+    el.draggable = true;
+    el.addEventListener("dragstart", (e) => { dragging = me; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", "tmc"); el.classList.add("dragging"); });
+    el.addEventListener("dragend", () => { dragging = null; el.classList.remove("dragging"); $$(".drop-before").forEach((x) => x.classList.remove("drop-before")); });
+    el.addEventListener("dragover", (e) => {
+      if (!dragging || (dragging.kind === "cat" && !drop.cat)) return;
+      e.preventDefault();
+      el.classList.add("drop-before");
+    });
+    el.addEventListener("dragleave", () => el.classList.remove("drop-before"));
+    el.addEventListener("drop", (e) => { e.preventDefault(); el.classList.remove("drop-before"); moveInLayout(sv, drop); });
+    return el;
+  }
+  function serverChannelList(sv, channelRow) {
+    const owner = owns(sv);
+    const rowFor = (c) => (c.type === "voice"
+      ? [dragHandlers(voiceChannelRow(sv, c), sv, { kind: "channel", key: c.key }, { key: c.key })]
+      : [dragHandlers(channelRow(c.key, c.name, { topic: c.topic, gear: owner ? () => channelEditDialog(sv, c) : null }), sv, { kind: "channel", key: c.key }, { key: c.key }),
+          ...(sv.threads || []).filter((t) => t.channel === c.key).slice(0, 5).map((t) =>
+            h("li", { class: "thread-row" + (t.key === S.channel ? " active" : "") + (isUnread(t.key) ? " unread" : ""), title: t.name, onclick: () => openChannel(t.key) },
+              h("span", { class: "thread-elbow" }), h("span", { class: "ch-name", text: t.name })))]);
+    const out = [];
+    for (const { cat, channels } of channelGroups(sv)) {
+      if (!cat) {
+        if (channels.length) out.push(h("ul", { class: "channel-list voice-list top-list" }, ...channels.flatMap(rowFor)));
+        continue;
+      }
+      const shut = collapsed.has(cat.id);
+      const head = h("div", { class: "category" + (shut ? " shut" : ""), onclick: () => { shut ? collapsed.delete(cat.id) : collapsed.add(cat.id); saveCollapsed(); renderChannels(); } },
+        h("span", { class: "cat-name" }, ic("chevron-down", "cat-chev"), cat.name),
+        owner ? h("span", { class: "cat-tools" },
+          h("button", { class: "icon-btn small", title: "Category Settings", onclick: (e) => { e.stopPropagation(); categoryMenu(sv, cat, e.currentTarget); } }, ic("settings")),
+          h("button", { class: "icon-btn small", title: "Create Channel", onclick: (e) => { e.stopPropagation(); createChannelDialog(sv, /voice/i.test(cat.name) ? "voice" : "text", cat.id); } }, ic("plus"))) : null);
+      out.push(dragHandlers(head, sv, { kind: "cat", id: cat.id }, { cat: cat.id }));
+      // a closed category still shows the channel you're in
+      const shown = shut ? channels.filter((c) => c.key === S.channel || isThread(S.channel) && threadBase(S.channel) === c.key) : channels;
+      out.push(h("ul", { class: "channel-list voice-list" }, ...shown.flatMap(rowFor)));
+    }
+    if (!sv.channels.length) out.push(h("p", { class: "hint", style: { padding: "8px" }, text: "No channels yet." }));
+    return out;
+  }
+  function categoryMenu(sv, cat, anchor) {
+    showMenu(anchor, [
+      { icon: "plus-circle", text: "Create Channel", run: () => createChannelDialog(sv, "text", cat.id) },
+      { icon: "pencil", text: "Rename Category", run: () => {
+        const name = h("input", { class: "input", maxlength: 32, value: cat.name });
+        modal("Rename Category", [field("Category Name", name)], [{ text: "Cancel" }, { text: "Save", cls: "brand", run: () => send({ type: "category_update", serverId: sv.id, id: cat.id, name: name.value }) }]);
+      } },
+      { icon: "grid", text: "Arrange Channels", run: () => arrangeDialog(sv) },
+      "-",
+      { icon: "trash", text: "Delete Category", danger: true, run: () => confirmAction(`Delete ${cat.name}?`, "Its channels stay: they move to the top of the list.", "Delete Category", () => send({ type: "category_delete", serverId: sv.id, id: cat.id })) },
+    ]);
+  }
+  function newCategoryDialog(sv) {
+    const name = h("input", { class: "input", maxlength: 32, placeholder: "e.g. Gaming" });
+    modal("Create Category", [field("Category Name", name)], [{ text: "Cancel" }, { text: "Create", cls: "brand", run: () => send({ type: "category_create", serverId: sv.id, name: name.value }) }]);
+    if (innerWidth > 760) setTimeout(() => name.focus(), 50);
+  }
+  /** move channels and categories with buttons (works on phones too) */
+  function arrangeDialog(sv) {
+    let cats = (sv.categories || []).map((c) => ({ ...c }));
+    let chans = channelGroups(sv).flatMap((g) => g.channels.map((c) => ({ key: c.key, name: c.name, type: c.type, categoryId: g.cat?.id || null })));
+    const box = h("div", { class: "arrange" });
+    const swap = (list, i, j) => { if (j < 0 || j >= list.length) return list; const l = [...list]; [l[i], l[j]] = [l[j], l[i]]; return l; };
+    const draw = () => {
+      const section = (cat) => {
+        const mine = chans.filter((c) => c.categoryId === (cat?.id || null));
+        return h("div", { class: "arrange-group" },
+          cat ? h("div", { class: "arrange-cat" }, h("b", { text: cat.name }),
+            h("button", { class: "icon-btn small", title: "Move category up", onclick: () => { const i = cats.indexOf(cat); cats = swap(cats, i, i - 1); draw(); } }, ic("chevron-left", "up")),
+            h("button", { class: "icon-btn small", title: "Move category down", onclick: () => { const i = cats.indexOf(cat); cats = swap(cats, i, i + 1); draw(); } }, ic("chevron-right", "down")))
+            : h("div", { class: "arrange-cat" }, h("b", { class: "hint", text: "Above the categories" })),
+          ...mine.map((c) => {
+            const pick = h("select", { class: "input arrange-pick", "aria-label": "Category" },
+              h("option", { value: "", text: "No category", selected: !c.categoryId }),
+              ...cats.map((k) => h("option", { value: k.id, text: k.name, selected: c.categoryId === k.id })));
+            pick.addEventListener("change", () => { c.categoryId = pick.value || null; chans = [...chans.filter((x) => x !== c), c]; draw(); });
+            const at = () => chans.indexOf(c);
+            const neighbour = (dir) => { let j = at() + dir; while (j >= 0 && j < chans.length && chans[j].categoryId !== c.categoryId) j += dir; return j; };
+            return h("div", { class: "arrange-row" }, h("span", { class: "arrange-ic" }, ic(c.type === "voice" ? "volume" : "hash")), h("span", { class: "arrange-name", text: c.name }), pick,
+              h("button", { class: "icon-btn small", title: "Move up", onclick: () => { chans = swap(chans, at(), neighbour(-1)); draw(); } }, ic("chevron-left", "up")),
+              h("button", { class: "icon-btn small", title: "Move down", onclick: () => { chans = swap(chans, at(), neighbour(1)); draw(); } }, ic("chevron-right", "down")));
+          }),
+          mine.length ? null : h("p", { class: "hint arrange-empty", text: "empty" }));
+      };
+      fill(box, section(null), ...cats.map(section));
+    };
+    draw();
+    modal("Arrange Channels", [h("p", { class: "hint", text: owns(sv) && !isTouch ? "Tip: you can also drag channels and categories in the sidebar." : "Move channels up and down, or into another category." }), box],
+      [{ text: "Cancel" }, { text: "Save", cls: "brand", run: () => send({ type: "server_layout", serverId: sv.id, categories: cats.map((c) => c.id), channels: chans.map((c) => ({ key: c.key, categoryId: c.categoryId })) }) }], { wide: true });
   }
 
   function channelTitle(c = S.channel) {
@@ -1305,6 +1423,8 @@
     if (!owns(sv) && isStaff(sv)) items.push({ icon: "shield", text: "Moderation", run: () => serverSettingsDialog(sv) });
     if (owns(sv)) {
       items.push({ icon: "plus-circle", text: "Create Channel", run: () => createChannelDialog(sv) },
+        { icon: "grid", text: "Create Category", run: () => newCategoryDialog(sv) },
+        { icon: "menu", text: "Arrange Channels", run: () => arrangeDialog(sv) },
         { icon: "settings", text: "Server Settings", run: () => serverSettingsDialog(sv) }, "-",
         { icon: "trash", text: "Delete Server", danger: true, run: () => modal(`Delete ${sv.name}?`,
           [h("p", { text: `This deletes ${sv.name}, all its channels and every message in them, for everyone. It can't be undone.` })],
@@ -1334,7 +1454,8 @@
     ], [{ text: "Done", cls: "brand" }]);
   }
 
-  function createChannelDialog(sv, type = "text") {
+  function createChannelDialog(sv, type = "text", categoryId = null) {
+    if (!categoryId) categoryId = (sv.categories || []).find((c) => c.name.toLowerCase().startsWith(type === "voice" ? "voice" : "text"))?.id || null;
     const name = h("input", { class: "input", maxlength: 24, placeholder: type === "voice" ? "hangout" : "new-channel" });
     const topic = h("input", { class: "input", maxlength: 120, placeholder: "what's it about? (optional)" });
     const choice = (value, icon, title, sub) => {
@@ -1343,7 +1464,7 @@
       radio.addEventListener("change", () => { type = value; name.placeholder = value === "voice" ? "hangout" : "new-channel"; });
       return h("label", { class: "type-choice" }, h("span", { class: "tc-icon", text: icon }), h("span", { class: "tc-text" }, h("b", { text: title }), h("small", { text: sub })), radio);
     };
-    const go = () => send({ type: "channel_create", serverId: sv.id, name: name.value, topic: topic.value, channelType: type });
+    const go = () => send({ type: "channel_create", serverId: sv.id, name: name.value, topic: topic.value, channelType: type, categoryId });
     const close = modal("Create Channel", [
       h("div", { class: "field" }, h("span", { class: "field-label", text: "Channel Type" }),
         choice("text", "#", "Text", "Send messages, images, GIFs and emoji"),
