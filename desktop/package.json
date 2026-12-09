@@ -1,0 +1,41 @@
+{
+  "name": "tmc-chatz-desktop",
+  "productName": "TMC Chatz",
+  "version": "1.0.0",
+  "codename": "Window Seat",
+  "description": "TMC Chatz for Windows",
+  "main": "main.js",
+  "private": true,
+  "author": "TMC Chatz",
+  "license": "UNLICENSED",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win nsis --publish never"
+  },
+  "devDependencies": {
+    "electron": "^45.6.2",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "uk.co.tmclauncher.chatz",
+    "productName": "TMC Chatz",
+    "copyright": "TMC Chatz",
+    "files": ["main.js", "preload.js", "config.json", "offline.html", "assets/**"],
+    "directories": { "output": "dist", "buildResources": "build" },
+    "win": {
+      "target": "nsis",
+      "icon": "build/icon.ico",
+      "artifactName": "TMC-Chatz-Setup.exe"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "runAfterFinish": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "TMC Chatz",
+      "deleteAppDataOnUninstall": false
+    },
+    "publish": null
+  }
+}

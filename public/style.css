@@ -1231,3 +1231,17 @@ img.server-big { object-fit: cover; }
   .pe-hover span { display: none; }
   .pe-hover .ic { width: 16px; height: 16px; }
 }
+
+/* ---------- on/off switches (Windows app settings) ---------- */
+.toggle-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; cursor: pointer; }
+.toggle-row p { margin: 4px 0 0; color: var(--muted); font-size: 14px; max-width: 520px; }
+input.switch {
+  appearance: none; -webkit-appearance: none; flex-shrink: 0; width: 40px; height: 24px; border-radius: 12px; margin: 0;
+  background: var(--faint); position: relative; cursor: pointer; transition: background .15s;
+}
+input.switch::after {
+  content: ""; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%; background: #fff; transition: transform .15s;
+}
+input.switch:checked { background: var(--green); }
+input.switch:checked::after { transform: translateX(16px); }
+input.switch:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }

@@ -107,6 +107,25 @@ The `android/` folder holds a small native Android app that wraps your live chat
 
 To build it yourself, you need Android Studio or the Android SDK: `cd android && ./gradlew assembleRelease`.
 
+## Windows app
+
+`desktop/` is the Windows app: a small [Electron](https://www.electronjs.org/) window around the site, with a
+tray icon (closing the window keeps it running), Windows notifications for DMs, @mentions, friend requests and
+calls, a red dot on the taskbar for unread messages, "Start with Windows", screen sharing, and self-updates.
+
+- GitHub Actions (`.github/workflows/windows.yml`) builds `TMC-Chatz-Setup.exe` on a Windows machine whenever
+  `desktop/` changes on `main`, and publishes it as a release tagged `windows-v<version>`. These releases are never
+  marked "latest", so the Android updater keeps finding the Android release.
+- **To ship a new version, bump `"version"` in `desktop/package.json`** (a version that's already released is only
+  built as a check, not published). The app checks for a newer `windows-v*` release when it opens and every 6 hours.
+- People download it from `/app` (the button uses `/download/windows`, which always points at the newest installer).
+- The chat address comes from `desktop/config.json`, or the `CHAT_URL` repository variable if you set one (same as
+  the Android app).
+- The installer isn't code-signed, so Windows SmartScreen says "Windows protected your PC" the first time:
+  **More info → Run anyway**. (Signing needs a paid certificate; electron-builder supports it if you get one.)
+- Try it locally: `cd desktop && npm install && npm start` (set `TMC_CHAT_URL=http://localhost:8787/` to use
+  `wrangler dev`).
+
 ## Site admins
 
 Admins can ban accounts, delete any message they can see (including in #globals) and make other admins from

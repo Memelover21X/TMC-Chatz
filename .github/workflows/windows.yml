@@ -1,0 +1,81 @@
+name: Windows app
+
+# Builds the Windows installer (TMC-Chatz-Setup.exe) and publishes it as a
+# GitHub Release tagged "windows-v<version>" (version from desktop/package.json).
+# Installed copies look for the newest windows-v* release and offer to update.
+# Bump "version" in desktop/package.json to ship a new version.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "desktop/**"
+      - ".github/workflows/windows.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Read version
+        id: v
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          CODENAME=$(node -p "require('./package.json').codename || ''")
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "codename=$CODENAME" >> "$GITHUB_OUTPUT"
+          if gh release view "windows-v$VERSION" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "::warning::windows-v$VERSION is already released. Bump \"version\" in desktop/package.json to publish a new one (building anyway as a check)."
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Point the app at the chat
+        if: vars.CHAT_URL != ''
+        env:
+          CHAT_URL: ${{ vars.CHAT_URL }}
+        run: node -e "const f='config.json',c=require('./'+f);c.chatUrl=process.env.CHAT_URL;require('fs').writeFileSync(f,JSON.stringify(c,null,2))"
+
+      - name: Build installer
+        run: |
+          npm ci
+          npm run dist
+
+      - name: Publish release
+        if: steps.v.outputs.exists != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.v.outputs.version }}
+          CODENAME: ${{ steps.v.outputs.codename }}
+        run: |
+          NOTES=$(git log -1 --pretty=%s)
+          # --latest=false: the repo's "latest" release stays the Android one (its updater uses it)
+          gh release create "windows-v$VERSION" "dist/TMC-Chatz-Setup.exe" \
+            --title "TMC Chatz for Windows $VERSION${CODENAME:+ “$CODENAME”}" \
+            --notes "$NOTES" \
+            --latest=false
+
+      - name: Keep the installer from this run
+        uses: actions/upload-artifact@v4
+        with:
+          name: TMC-Chatz-Setup-${{ steps.v.outputs.version }}
+          path: desktop/dist/TMC-Chatz-Setup.exe

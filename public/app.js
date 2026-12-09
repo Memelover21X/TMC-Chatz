@@ -580,6 +580,7 @@
       case "friend_event": {
         const u = userOf(m.userId);
         if (m.kind === "request") toast(`${nameOf(u)} sent you a friend request 👋`);
+        if (m.kind === "request") desktopNotify(nameOf(u), "sent you a friend request", "#friends");
         if (m.kind === "accepted") toast(`${nameOf(u)} accepted your friend request 🎉`);
         break;
       }
@@ -623,6 +624,7 @@
       case "message": {
         const msg = m.message;
         clearTyping(msg.channel, msg.userId);
+        desktopMessageNotice(msg);
         if (S.msgs.has(msg.channel) && !S.detached.has(msg.channel)) S.msgs.get(msg.channel).push(msg);
         if (S.detached.has(msg.channel) && msg.channel === S.channel) { S.unread.add(msg.channel); renderJumpBar(); }
         const personal = isDm(msg.channel) || isGroup(msg.channel);
@@ -772,6 +774,8 @@
         homeKeys.some(isUnread), sum(homeKeys) + incoming, () => openChannel(S.lastIn.get("home") || "friends")),
       item("Globals: everyone's here", h("div", { class: "rail-icon globals" }, ic("globe")), space === "globals",
         isUnread(GLOBAL), S.mentions.get(GLOBAL) || 0, () => openChannel(GLOBAL)));
+    if (inDesktopApp) safe(() => TMCApp.setBadge(awayPings + sum(homeKeys) + incoming + (S.mentions.get(GLOBAL) || 0) +
+      [...S.servers.values()].reduce((n, sv) => n + sum(sv.channels.map((c) => c.key)), 0)));
     renderTabs({ home: sum(homeKeys) + incoming, homeUnread: homeKeys.some(isUnread) || incoming > 0, globals: S.mentions.get(GLOBAL) || 0,
       servers: [...S.servers.values()].reduce((n, sv) => n + sum(sv.channels.map((c) => c.key)), 0),
       serversUnread: [...S.servers.values()].some((sv) => sv.channels.some((c) => isUnread(c.key))) });
@@ -2788,7 +2792,7 @@
               h("div", {},
                 h("div", { class: "section-label", text: "App Version" }),
                 h("div", { class: "val", text: safe(() => TMCApp.version(), "unknown") }),
-                h("p", { class: "hint", text: "The Android app itself. New versions are offered when you open the app." })),
+                h("p", { class: "hint", text: `The ${TMCApp.platform === "windows" ? "Windows" : "Android"} app itself. New versions are offered when you open the app.` })),
               typeof TMCApp.checkForUpdates === "function"
                 ? h("button", { class: "btn", onclick: () => { toast("checking for updates…"); TMCApp.checkForUpdates(); } }, ic("refresh"), "Check for Updates")
                 : null)
@@ -2797,8 +2801,8 @@
             : h("div", { class: "about-row" },
                 h("div", {},
                   h("div", { class: "section-label", text: "App Version" }),
-                  h("p", { class: "hint", text: "You're using the website. Get the Android app to have TMC Chatz on your home screen." })),
-                h("a", { class: "btn", href: "/app" }, ic("smartphone"), "Get the App"))),
+                  h("p", { class: "hint", text: "You're using the website. Get the Android or Windows app to keep TMC Chatz on your phone or PC, with notifications." })),
+                h("a", { class: "btn", href: "/app" }, ic("download"), "Get the Apps"))),
     ];
   }
   /** e.g. "v1.0.4-2" in the app, "web-2" on the website */
@@ -3394,7 +3398,40 @@
   // =====================================================================
   const pushInfo = { publicKey: null, fcm: false };
   const appPush = () => (window.TMCApp && typeof TMCApp.pushToken === "function" ? TMCApp : null);
-  const webPushSupported = () => !inAndroidApp && "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+  const webPushSupported = () => !inAndroidApp && !inDesktopApp && "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+  // ---------- Windows app: notifications while it's running (it stays in the tray) ----------
+  let awayPings = 0; // notifications since you last looked (they count on the taskbar dot too)
+  for (const ev of ["focus", "tmc-looking"]) window.addEventListener(ev, () => { if (awayPings) { awayPings = 0; renderRail(); } });
+  const appLooking = () => safe(() => TMCApp.isLooking(), !document.hidden && document.hasFocus());
+  function desktopNotify(title, body, hash, always = false) {
+    if (!inDesktopApp || (!always && appLooking())) return;
+    if (!always && myStatus() === "dnd") return;
+    safe(() => TMCApp.notify(title, body, hash));
+  }
+  function desktopMessageNotice(msg) {
+    if (!inDesktopApp || msg.userId === S.me.id || appLooking() || msg.kind === "action") return;
+    if (S.me.blocked?.includes(msg.userId)) return;
+    const personal = isDm(msg.channel) || isGroup(msg.channel);
+    const pingsMe = mentionsMe(msg.text) || msg.replyTo?.userId === S.me.id;
+    if (!((personal && !isMuted(msg.channel)) || pingsMe)) return;
+    const who = nameOf(userOf(msg.userId));
+    const where = isDm(msg.channel) ? "" : isGroup(msg.channel) ? ` in ${channelTitle(msg.channel)}` : ` in #${channelTitle(msg.channel)}`;
+    const body = msg.text ? msg.text.slice(0, 200) : msg.attachments?.some((x) => x.mime?.startsWith("audio/")) ? "sent a voice message" : msg.attachments?.length ? "sent an image" : "";
+    desktopNotify(who + where, body, "#" + encodeURIComponent(msg.channel));
+    if (msg.channel === S.channel) { awayPings++; setTimeout(renderRail, 0); }
+  }
+  function desktopSection() {
+    const notify = safe(() => TMCApp.notificationsEnabled(), true), auto = safe(() => TMCApp.startsWithWindows(), false);
+    const toggle = (label, sub, on, set) => h("label", { class: "toggle-row" },
+      h("div", {}, h("div", { class: "section-label", text: label }), h("p", { text: sub })),
+      h("input", { type: "checkbox", class: "switch", checked: on, onchange: (e) => { set(e.target.checked); toast(e.target.checked ? `${label}: on` : `${label}: off`); } }));
+    return [
+      toggle("Windows notifications", "DMs, group chats, @mentions, replies, friend requests and calls, while TMC Chatz is running. Closing the window keeps it running in the system tray. Muted chats stay quiet, and Do Not Disturb silences everything but calls.",
+        notify, (v) => TMCApp.setNotificationsEnabled(v)),
+      h("div", { class: "pc-sep" }),
+      toggle("Start with Windows", "Open TMC Chatz in the tray when you sign in to Windows, so you never miss a message.", auto, (v) => TMCApp.setStartsWithWindows(v)),
+    ];
+  }
   const pushPref = () => localStorage.getItem("tmc-push"); // "on" | "off" | null (never asked)
   const b64ToBytes = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4)), (c) => c.charCodeAt(0));
   const pushPossible = () => webPushSupported() || !!appPush()?.pushAvailable?.();
@@ -3460,6 +3497,7 @@
 
   function notificationsTab() {
     const on = pushPref() === "on";
+    if (inDesktopApp) return [h("h2", { text: "Notifications" }), ...desktopSection(), ...mutedNote()];
     return [
       h("h2", { text: "Notifications" }),
       h("div", { class: "section-box" },
@@ -3474,6 +3512,12 @@
           } }) : null,
           on ? h("button", { class: "btn outline-danger", text: "Turn Off", onclick: async () => { await disablePush(); showTab("notifications"); } })
             : h("button", { class: "btn brand", text: "Turn On", onclick: async () => { if (await enablePush()) { toast("notifications on 🔔"); showTab("notifications"); } } })) : null),
+      ...mutedNote(),
+    ];
+  }
+
+  function mutedNote() {
+    return [
       h("div", { class: "pc-sep" }),
       h("div", { class: "section-box" },
         h("div", {},
@@ -3753,6 +3797,7 @@
   function showRing(room, from, video) {
     if (S.call?.room === room) return;
     const u = userOf(from);
+    desktopNotify(nameOf(u), `is calling you${isGroup(room) ? ` in ${channelTitle(room)}` : ""} (${video ? "video" : "voice"})`, "#" + encodeURIComponent(room), true);
     const box = $("#ring");
     fill(box,
       avatarEl(u, 56, null),
@@ -4093,6 +4138,7 @@
     return false;
   };
   const inAndroidApp = navigator.userAgent.includes("TMCChatzApp");
+  const inDesktopApp = navigator.userAgent.includes("TMCChatzDesktop") && typeof window.TMCApp?.notify === "function";
 
   window.addEventListener("hashchange", () => {
     const c = decodeURIComponent(location.hash.slice(1));
@@ -4113,7 +4159,7 @@
     }
     const inv = decodeURIComponent(location.hash.slice(1)).match(/^invite\/([a-z0-9]{6,16})$/i);
     if (inv) pendingInvite = inv[1];
-    if (inAndroidApp) $$(".android-link").forEach((e) => e.classList.add("hidden"));
+    if (inAndroidApp || inDesktopApp) $$(".android-link").forEach((e) => e.classList.add("hidden"));
     try {
       const cfg = await api("/api/config");
       featureVersion = cfg.featureVersion || null;

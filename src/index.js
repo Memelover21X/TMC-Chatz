@@ -206,6 +206,9 @@ export default {
     if (url.pathname === "/download/tmc-chatz.zip") {
       return downloadApkZip();
     }
+    if (url.pathname === "/download/windows") {
+      return downloadWindows();
+    }
     return env.ASSETS.fetch(request);
   },
 
@@ -259,6 +262,24 @@ async function downloadApk(url) {
   const len = upstream.headers.get("content-length");
   if (len) headers.set("content-length", len);
   return new Response(upstream.body, { headers });
+}
+
+// Windows app: send the browser to the newest "windows-v*" release's installer.
+// (Android releases are the repo's "latest" release, so this looks through the list.)
+async function downloadWindows() {
+  const fail = () => new Response("The Windows app isn't available yet, try again in a few minutes.", {
+    status: 502, headers: { "content-type": "text/plain; charset=utf-8" },
+  });
+  const res = await fetch(`https://api.github.com/repos/${APK_REPO}/releases?per_page=30`, {
+    headers: { "User-Agent": "TMCChatz-Worker", Accept: "application/vnd.github+json" },
+    cf: { cacheEverything: true, cacheTtl: 300 },
+  });
+  if (!res.ok) return fail();
+  const releases = await res.json().catch(() => []);
+  const release = Array.isArray(releases) && releases.find((r) => !r.draft && !r.prerelease && /^windows-v\d+\.\d+\.\d+$/.test(r.tag_name));
+  const exe = release?.assets?.find((a) => a.name.toLowerCase().endsWith(".exe"));
+  if (!exe) return fail();
+  return Response.redirect(exe.browser_download_url, 302);
 }
 
 // Some phone browsers hang on ".apk" downloads (their "dangerous file" check).

@@ -1,0 +1,32 @@
+// The bridge between the TMC Chatz website and the Windows app.
+// It's the same shape as the Android app's bridge (window.TMCApp), so the
+// website's "App Version" / "Check for Updates" in Settings work here too.
+const { contextBridge, ipcRenderer } = require("electron");
+
+let looking = null;
+ipcRenderer.on("tmc:looking", (_e, on) => {
+  looking = !!on;
+  if (looking) window.dispatchEvent(new Event("tmc-looking")); // the page clears its "while you were away" count
+});
+
+contextBridge.exposeInMainWorld("TMCApp", {
+  /** is the window open and in front? (false when it's in the tray, minimised or behind other windows) */
+  isLooking: () => (looking === null ? ipcRenderer.sendSync("tmc:looking") : looking),
+  platform: "windows",
+  version: () => ipcRenderer.sendSync("tmc:version"),
+  checkForUpdates: () => ipcRenderer.send("tmc:check-updates"),
+  setTheme: (theme) => ipcRenderer.send("tmc:theme", String(theme)),
+  /** a Windows notification; clicking it opens the app at `hash` (e.g. "#dm:abc") */
+  notify: (title, body, hash) => ipcRenderer.send("tmc:notify", { title: String(title), body: String(body || ""), hash: String(hash || "") }),
+  /** unread count: a red dot on the taskbar icon */
+  setBadge: (count) => ipcRenderer.send("tmc:badge", Number(count) || 0),
+  notificationsEnabled: () => ipcRenderer.sendSync("tmc:notify-enabled"),
+  setNotificationsEnabled: (on) => ipcRenderer.send("tmc:notify-enabled", !!on),
+  startsWithWindows: () => ipcRenderer.sendSync("tmc:autostart"),
+  setStartsWithWindows: (on) => ipcRenderer.send("tmc:autostart", !!on),
+});
+
+// a notification was clicked: go to that chat
+ipcRenderer.on("tmc:open", (_e, hash) => {
+  if (typeof hash === "string" && hash.startsWith("#")) location.hash = hash;
+});

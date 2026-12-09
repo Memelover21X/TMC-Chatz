@@ -1,0 +1,343 @@
+// TMC Chatz for Windows: a window around the TMC Chatz website, plus the
+// things a website can't do on its own: a tray icon so it keeps running
+// (and notifying) when you close the window, Windows notifications, a red
+// dot on the taskbar for unread messages, start with Windows, screen share,
+// and updating itself from GitHub Releases.
+const {
+  app, BrowserWindow, Tray, Menu, Notification, shell, ipcMain, session,
+  desktopCapturer, dialog, nativeImage, nativeTheme, net,
+} = require("electron");
+const path = require("path");
+const fs = require("fs");
+const os = require("os");
+const { spawn } = require("child_process");
+const config = require("./config.json");
+
+const CHAT_URL = (process.env.TMC_CHAT_URL || config.chatUrl).replace(/\/?$/, "/");
+const CHAT_ORIGIN = new URL(CHAT_URL).origin;
+const UPDATE_REPO = config.updateRepo;
+const asset = (name) => path.join(__dirname, "assets", name);
+
+// Windows shows notifications under this ID; it matches the installer's appId
+app.setAppUserModelId("uk.co.tmclauncher.chatz");
+
+// one copy at a time: opening it again just shows the window
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+  process.exit(0);
+}
+
+// ---------------------------------------------------------------------------
+// Settings saved between runs
+// ---------------------------------------------------------------------------
+const settingsFile = path.join(app.getPath("userData"), "settings.json");
+let settings = { notify: true, bounds: null, maximized: false, trayTipShown: false, skippedVersion: null };
+try { settings = { ...settings, ...JSON.parse(fs.readFileSync(settingsFile, "utf8")) }; } catch {}
+let saveTimer;
+const saveSettings = () => {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => { try { fs.writeFileSync(settingsFile, JSON.stringify(settings, null, 2)); } catch {} }, 300);
+};
+
+let win = null;
+let tray = null;
+let quitting = false;
+let unread = 0;
+
+const fromChat = (url) => { try { return new URL(url).origin === CHAT_ORIGIN; } catch { return false; } };
+const isWebLink = (url) => /^https?:\/\//i.test(url) || /^mailto:/i.test(url);
+
+function showWindow() {
+  if (!win) return createWindow();
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+}
+
+function createWindow() {
+  const b = settings.bounds || {};
+  win = new BrowserWindow({
+    width: b.width || 1280, height: b.height || 800, x: b.x, y: b.y,
+    minWidth: 400, minHeight: 500,
+    title: "TMC Chatz",
+    icon: asset("icon.png"),
+    backgroundColor: nativeTheme.shouldUseDarkColors ? "#313338" : "#ffffff",
+    autoHideMenuBar: true,
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, "preload.js"),
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+      spellcheck: true,
+      // background throttling stays on: it's what tells the page it's hidden in the
+      // tray (so messages stay unread and notify). The connection keeps running.
+    },
+  });
+  win.setMenu(null);
+  if (settings.maximized) win.maximize();
+  win.webContents.setUserAgent(`${win.webContents.getUserAgent()} TMCChatzDesktop/${app.getVersion()}`);
+  win.loadURL(CHAT_URL);
+
+  win.once("ready-to-show", () => {
+    if (!process.argv.includes("--hidden")) win.show();
+  });
+
+  // remember the window's size and place
+  const remember = () => {
+    if (!win || win.isMinimized()) return;
+    settings.maximized = win.isMaximized();
+    if (!settings.maximized) settings.bounds = win.getBounds();
+    saveSettings();
+  };
+  win.on("resize", remember);
+  win.on("move", remember);
+
+  // closing the window keeps TMC Chatz running in the tray (like Discord)
+  win.on("close", (e) => {
+    if (quitting) return;
+    e.preventDefault();
+    win.hide();
+    if (!settings.trayTipShown && Notification.isSupported()) {
+      settings.trayTipShown = true;
+      saveSettings();
+      new Notification({
+        title: "TMC Chatz is still running",
+        body: "It's in the system tray, so you'll still get messages. Right-click the tray icon to quit.",
+        icon: asset("icon.png"),
+        silent: true,
+      }).show();
+    }
+  });
+  win.on("focus", () => win.flashFrame(false));
+  // tell the page whether you're looking at it (hidden in the tray, minimised or in the background = not)
+  const looking = () => win.webContents.send("tmc:looking", win.isVisible() && !win.isMinimized() && win.isFocused());
+  for (const ev of ["show", "hide", "focus", "blur", "minimize", "restore"]) win.on(ev, looking);
+  win.webContents.on("did-finish-load", looking);
+
+  // links to other websites open in your normal browser
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (isWebLink(url)) shell.openExternal(url);
+    return { action: "deny" };
+  });
+  win.webContents.on("will-navigate", (e, url) => {
+    if (fromChat(url)) return;
+    e.preventDefault();
+    if (isWebLink(url)) shell.openExternal(url);
+  });
+
+  // offline: show a friendly page and keep retrying
+  let retryTimer;
+  win.webContents.on("did-fail-load", (_e, code, _desc, url, isMainFrame) => {
+    if (!isMainFrame || code === -3 /* aborted */) return;
+    if (url && url.startsWith("file:")) return;
+    win.loadFile(path.join(__dirname, "offline.html"));
+    clearTimeout(retryTimer);
+    retryTimer = setTimeout(() => win && win.loadURL(CHAT_URL), 8000);
+  });
+  win.webContents.on("did-navigate", (_e, url) => { if (fromChat(url)) clearTimeout(retryTimer); });
+  // "Try Again" on the offline page
+  win.webContents.on("did-navigate-in-page", (_e, url) => {
+    if (url.startsWith("file:") && url.endsWith("#retry")) { clearTimeout(retryTimer); win.loadURL(CHAT_URL); }
+  });
+
+  win.webContents.on("before-input-event", (_e, input) => {
+    // Ctrl+R / F5 reload, Ctrl+Shift+I opens developer tools (handy for bug reports)
+    if (input.type !== "keyDown") return;
+    if ((input.control && input.key.toLowerCase() === "r") || input.key === "F5") win.webContents.reload();
+    if (input.control && input.shift && input.key.toLowerCase() === "i") win.webContents.toggleDevTools();
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Camera, microphone, notifications and screen sharing
+// ---------------------------------------------------------------------------
+const ALLOWED_PERMISSIONS = new Set(["media", "notifications", "clipboard-sanitized-write", "fullscreen", "display-capture", "speaker-selection"]);
+
+function setUpPermissions() {
+  const ses = session.defaultSession;
+  ses.setPermissionRequestHandler((wc, permission, callback, details) => {
+    callback(ALLOWED_PERMISSIONS.has(permission) && fromChat(details.requestingUrl || wc.getURL()));
+  });
+  ses.setPermissionCheckHandler((_wc, permission, origin) => ALLOWED_PERMISSIONS.has(permission) && fromChat(origin));
+
+  // "Share your screen": let the person pick a screen or window
+  ses.setDisplayMediaRequestHandler(async (request, callback) => {
+    try {
+      if (!fromChat(request.securityOrigin || request.frame?.url || "")) return callback({});
+      const sources = await desktopCapturer.getSources({ types: ["screen", "window"], thumbnailSize: { width: 0, height: 0 } });
+      const choices = sources.filter((s) => s.name && s.name !== "TMC Chatz").slice(0, 10);
+      if (!choices.length) return callback({});
+      const label = (s, i) => (s.id.startsWith("screen") ? (sources.filter((x) => x.id.startsWith("screen")).length > 1 ? `Screen ${i + 1}` : "Entire screen") : s.name.slice(0, 40));
+      const { response } = await dialog.showMessageBox(win, {
+        type: "question",
+        title: "Share your screen",
+        message: "What do you want to share?",
+        buttons: [...choices.map(label), "Cancel"],
+        cancelId: choices.length,
+        noLink: true,
+      });
+      if (response >= choices.length) return callback({});
+      callback({ video: choices[response] });
+    } catch {
+      callback({});
+    }
+  });
+}
+
+// ---------------------------------------------------------------------------
+// The website talks to the app through preload.js
+// ---------------------------------------------------------------------------
+function trusted(e) {
+  return fromChat(e.senderFrame?.url || "");
+}
+
+function setUpBridge() {
+  ipcMain.on("tmc:version", (e) => { e.returnValue = app.getVersion(); });
+  ipcMain.on("tmc:looking", (e) => { e.returnValue = !!win && win.isVisible() && !win.isMinimized() && win.isFocused(); });
+  ipcMain.on("tmc:check-updates", (e) => { if (trusted(e)) checkForUpdates(true); });
+  ipcMain.on("tmc:theme", (e, theme) => {
+    if (!trusted(e)) return;
+    // matches the Windows title bar to the app's theme
+    nativeTheme.themeSource = theme === "light" ? "light" : "dark";
+    win?.setBackgroundColor(theme === "light" ? "#ffffff" : "#313338");
+  });
+  ipcMain.on("tmc:notify-enabled", (e, on) => {
+    if (typeof on === "boolean") { if (trusted(e)) { settings.notify = on; saveSettings(); } return; }
+    e.returnValue = settings.notify;
+  });
+  ipcMain.on("tmc:autostart", (e, on) => {
+    if (typeof on === "boolean") { if (trusted(e)) setAutostart(on); return; }
+    e.returnValue = app.getLoginItemSettings().openAtLogin;
+  });
+  ipcMain.on("tmc:notify", (e, n) => {
+    if (!trusted(e) || !settings.notify || !Notification.isSupported() || !n || typeof n !== "object") return;
+    const note = new Notification({
+      title: String(n.title || "TMC Chatz").slice(0, 120),
+      body: String(n.body || "").slice(0, 300),
+      icon: asset("icon.png"),
+    });
+    const hash = typeof n.hash === "string" && n.hash.startsWith("#") ? n.hash.slice(0, 200) : "";
+    note.on("click", () => {
+      showWindow();
+      if (hash) win.webContents.send("tmc:open", hash);
+    });
+    note.show();
+    if (win && !win.isFocused()) win.flashFrame(true);
+  });
+  ipcMain.on("tmc:badge", (e, count) => {
+    if (!trusted(e)) return;
+    unread = Math.max(0, Math.min(9999, Math.floor(count) || 0));
+    win?.setOverlayIcon(unread ? nativeImage.createFromPath(asset("badge.png")) : null, unread ? `${unread} unread` : "");
+    tray?.setToolTip(unread ? `TMC Chatz (${unread} unread)` : "TMC Chatz");
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Tray icon and start with Windows
+// ---------------------------------------------------------------------------
+function setAutostart(on) {
+  app.setLoginItemSettings({ openAtLogin: on, args: ["--hidden"] });
+  buildTrayMenu();
+}
+
+function buildTrayMenu() {
+  if (!tray) return;
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: "Open TMC Chatz", click: showWindow },
+    { type: "separator" },
+    { label: "Notifications", type: "checkbox", checked: settings.notify, click: (i) => { settings.notify = i.checked; saveSettings(); } },
+    { label: "Start with Windows", type: "checkbox", checked: app.getLoginItemSettings().openAtLogin, click: (i) => setAutostart(i.checked) },
+    { label: "Check for Updates", click: () => checkForUpdates(true) },
+    { type: "separator" },
+    { label: `Version ${app.getVersion()}`, enabled: false },
+    { label: "Quit TMC Chatz", click: () => { quitting = true; app.quit(); } },
+  ]));
+}
+
+function createTray() {
+  tray = new Tray(nativeImage.createFromPath(asset("tray.png")));
+  tray.setToolTip("TMC Chatz");
+  tray.on("click", showWindow);
+  buildTrayMenu();
+}
+
+// ---------------------------------------------------------------------------
+// Updates: the newest GitHub Release tagged "windows-v<version>"
+// ---------------------------------------------------------------------------
+const newer = (a, b) => {
+  const pa = a.split(".").map(Number), pb = b.split(".").map(Number);
+  for (let i = 0; i < 3; i++) if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0);
+  return false;
+};
+let checking = false;
+
+async function checkForUpdates(manual = false) {
+  if (checking) return;
+  checking = true;
+  try {
+    const res = await net.fetch(`https://api.github.com/repos/${UPDATE_REPO}/releases?per_page=30`, {
+      headers: { Accept: "application/vnd.github+json", "User-Agent": "TMCChatz-Windows" },
+    });
+    if (!res.ok) throw new Error(`GitHub said ${res.status}`);
+    const releases = await res.json();
+    const release = releases.find((r) => !r.draft && !r.prerelease && /^windows-v\d+\.\d+\.\d+$/.test(r.tag_name));
+    const installer = release?.assets?.find((a) => a.name.toLowerCase().endsWith(".exe"));
+    const version = release ? release.tag_name.replace("windows-v", "") : null;
+    if (!release || !installer || !newer(version, app.getVersion())) {
+      if (manual) dialog.showMessageBox(win, { type: "info", title: "TMC Chatz", message: `You're on the latest version (${app.getVersion()}) ✅` });
+      return;
+    }
+    if (!manual && settings.skippedVersion === version) return;
+    const { response } = await dialog.showMessageBox(win, {
+      type: "info",
+      title: "Update available",
+      message: `${release.name || `TMC Chatz ${version}`} is ready`,
+      detail: `You have ${app.getVersion()}. The update downloads, installs and reopens TMC Chatz by itself.${release.body ? `\n\n${release.body.slice(0, 400)}` : ""}`,
+      buttons: ["Update", "Later", "Skip this version"],
+      defaultId: 0,
+      cancelId: 1,
+      noLink: true,
+    });
+    if (response === 2) { settings.skippedVersion = version; saveSettings(); return; }
+    if (response !== 0) return;
+    await installUpdate(installer.browser_download_url, version);
+  } catch (err) {
+    if (manual) dialog.showMessageBox(win, { type: "warning", title: "TMC Chatz", message: "Couldn't check for updates", detail: String(err.message || err) });
+  } finally {
+    checking = false;
+  }
+}
+
+async function installUpdate(url, version) {
+  const file = path.join(os.tmpdir(), `TMC-Chatz-Setup-${version}.exe`);
+  win?.setProgressBar(2); // indeterminate
+  try {
+    const res = await net.fetch(url, { headers: { "User-Agent": "TMCChatz-Windows" } });
+    if (!res.ok) throw new Error(`download failed (${res.status})`);
+    fs.writeFileSync(file, Buffer.from(await res.arrayBuffer()));
+  } catch (err) {
+    win?.setProgressBar(-1);
+    dialog.showMessageBox(win, { type: "warning", title: "TMC Chatz", message: "The update didn't download", detail: String(err.message || err) });
+    return;
+  }
+  win?.setProgressBar(-1);
+  // the installer closes this copy, installs over it and opens the new one
+  spawn(file, ["--updated"], { detached: true, stdio: "ignore" }).unref();
+  quitting = true;
+  app.quit();
+}
+
+// ---------------------------------------------------------------------------
+app.on("second-instance", showWindow);
+app.on("before-quit", () => { quitting = true; });
+app.on("window-all-closed", () => {}); // stay in the tray
+
+app.whenReady().then(() => {
+  setUpPermissions();
+  setUpBridge();
+  createWindow();
+  createTray();
+  setTimeout(() => checkForUpdates(false), 8000);
+  setInterval(() => checkForUpdates(false), 6 * 60 * 60 * 1000);
+});
