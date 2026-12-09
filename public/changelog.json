@@ -1,6 +1,18 @@
 {
   "releases": [
     {
+      "version": "4.1.0",
+      "name": "Bot Lab",
+      "date": "December 2026",
+      "items": [
+        "Bots for your server: Server Settings → Bots (owners and mods, up to 5 per server)",
+        "Write them in TMC Script, a simple bot language, or use Insert to add commands, auto-replies, welcomes, auto roles, word guards, dice, an 8-ball and counters without writing code",
+        "Test a bot on a pretend message before saving, with mistakes pointed out by line",
+        "Bots can reply, post in other channels, react, delete messages, give or take roles, time people out and remember values",
+        "Developers: the Bot API lets bots written in Python, JavaScript or any language post, read and react, and get events at their own URL"
+      ]
+    },
+    {
       "version": "4.0.2",
       "name": "New Look",
       "date": "December 2026",

@@ -136,13 +136,18 @@
     lastTypingSent: 0,
     editing: null,
   };
+  const botNames = new Map(); // "bot:<id>" -> name, learnt from their messages
   const userOf = (id) =>
-    S.users.get(id) || { id, username: "deleted-user", displayName: "Deleted User", presence: "offline" };
+    S.users.get(id) || (typeof id === "string" && id.startsWith("bot:")
+      ? { id, username: botNames.get(id) || "bot", displayName: botNames.get(id) || "Bot", presence: "offline", bot: true }
+      : { id, username: "deleted-user", displayName: "Deleted User", presence: "offline" });
   const nameOf = (u) => u.displayName || u.username;
   /** who a message shows as: its author, or the webhook that posted it */
-  const authorOf = (m) => m.webhook
-    ? { id: m.userId, username: m.webhook.name, displayName: m.webhook.name, avatar: m.webhook.avatar, bot: true, presence: "offline" }
-    : userOf(m.userId);
+  const authorOf = (m) => {
+    if (!m.webhook) return userOf(m.userId);
+    if (m.webhook.bot) botNames.set(m.userId, m.webhook.name);
+    return { id: m.userId, username: m.webhook.name, displayName: m.webhook.name, avatar: m.webhook.avatar, bot: true, presence: "offline" };
+  };
   const myStatus = () => (S.me.status === "invisible" ? "offline" : S.me.status);
   const GLOBAL = "globals";
   const isDm = (c) => typeof c === "string" && c.startsWith("dm:");
@@ -809,6 +814,28 @@
       }
       case "server_bans":
         renderServerBans(m);
+        break;
+      case "bots":
+        S.bots.set(m.serverId, m.list);
+        botsChanged(m.serverId);
+        break;
+      case "bot_created":
+        // the new list usually arrives first
+        botOpenWhenListed = m.id;
+        botsChanged(m.serverId);
+        break;
+      case "bot_check":
+        botCheckResult(m);
+        break;
+      case "bot_test":
+        botTestResult(m);
+        break;
+      case "bot_saved":
+        if (botEditing === m.id) { botSetStatus("ok", "Saved ✓ Your bot is using this script now."); botDirty = false; }
+        break;
+      case "bot_secret":
+        S.botSecrets.set(m.id, { token: m.token, signingSecret: m.signingSecret });
+        if (botEditing === m.id) renderBotDev();
         break;
       case "webhooks":
         S.webhooks.set(m.serverId, m.list);
@@ -1662,7 +1689,8 @@
       isStaff(sv) ? emojiManager(sv, "stickers") : null,
       isStaff(sv) ? emojiManager(sv, "sounds") : null,
       h("div", { class: "btn-row", style: { margin: "4px 0 14px" } }, h("button", { class: "btn", onclick: () => auditDialog(sv.id, `${sv.name}: Audit Log`) }, ic("menu"), "Audit Log"),
-        isStaff(sv) ? h("button", { class: "btn", onclick: () => webhooksDialog(sv) }, ic("hook"), "Webhooks") : null),
+        isStaff(sv) ? h("button", { class: "btn", onclick: () => webhooksDialog(sv) }, ic("hook"), "Webhooks") : null,
+        isStaff(sv) ? h("button", { class: "btn", onclick: () => botsDialog(sv) }, ic("bot"), "Bots") : null),
       h("div", { class: "field-label", text: `Members — ${sv.members.length}` }), members,
       h("div", { class: "field-label", style: { marginTop: "14px" }, text: "Bans" }), bans,
     ].filter(Boolean), owner
@@ -1848,6 +1876,339 @@
       }
     });
     inp.click();
+  }
+
+  // ---------- bots: TMC Script in Server Settings, plus the Bot API ----------
+  S.bots = new Map(); // serverId -> list
+  S.botSecrets = new Map(); // bot id -> {token, signingSecret}, only right after making them
+  let botsOpenFor = null, botEditing = null, botOpenWhenListed = null, botDirty = false;
+  const botOf = (serverId, id) => (S.bots.get(serverId) || []).find((b) => b.id === id);
+
+  function botsDialog(sv) {
+    botsOpenFor = sv.id;
+    botEditing = null;
+    send({ type: "bots", serverId: sv.id });
+    modal(`${sv.name}: Bots`, [
+      h("div", { class: "bots-hero" },
+        h("div", { class: "bots-hero-ic" }, ic("bot")),
+        h("div", {}, h("b", { text: "Give your server a bot" }),
+          h("p", { text: "Bots answer commands like !roll, welcome new members, hand out roles, keep chat tidy and count things. Write them in TMC Script (the Insert button writes the common parts for you), or connect a program in any language with the Bot API." }))),
+      h("div", { class: "btn-row" },
+        h("button", { class: "btn brand", onclick: () => send({ type: "bot_create", serverId: sv.id, name: "Helper Bot" }) }, ic("plus"), "New Bot"),
+        h("button", { class: "btn", onclick: () => botDocs() }, ic("book"), "Docs")),
+      h("div", { id: "bot-list", class: "hook-list" }, h("p", { class: "hint", text: "loading…" })),
+    ], [{ text: "Done", cls: "brand", run: () => { botsOpenFor = null; } }], { wide: true });
+  }
+  function botsChanged(serverId) {
+    const sv = S.servers.get(serverId);
+    if (!sv) return;
+    if (botOpenWhenListed && botOf(serverId, botOpenWhenListed)) {
+      const id = botOpenWhenListed;
+      botOpenWhenListed = null;
+      return botEditor(sv, id);
+    }
+    if (botEditing) {
+      const b = botOf(serverId, botEditing);
+      if (!b) { botEditing = null; return botsDialog(sv); }
+      $("#bot-error")?.replaceWith(botErrorEl(b));
+      renderBotDev();
+      return;
+    }
+    const box = $("#bot-list");
+    if (!box || botsOpenFor !== serverId) return;
+    const list = S.bots.get(serverId) || [];
+    fill(box, ...list.map((b) => h("button", { class: "bot-row", onclick: () => botEditor(sv, b.id) },
+      h("div", { class: "bot-av" + (b.enabled ? "" : " off") }, ic("bot")),
+      h("div", { class: "bot-row-text" },
+        h("b", {}, b.name, " ", h("span", { class: "bot-tag", text: "BOT" })),
+        h("span", { class: "hint", text: `${b.enabled ? "On" : "Off"} · commands start with ${b.prefix}${b.eventsUrl ? " · sends events to your program" : ""}` }),
+        b.lastError ? h("span", { class: "bot-err-mini", text: `⚠ ${b.lastError}` }) : null),
+      ic("chevron-right"))),
+      list.length ? null : h("p", { class: "hint", text: "No bots yet. Press New Bot to make one." }));
+  }
+
+  // the GUI: fill in a form, and it writes the code for you
+  const q = (t) => `"${String(t ?? "").replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n")}"`;
+  const cmdName = (t) => String(t || "").trim().replace(/^[!/]/, "").toLowerCase().replace(/[^a-z0-9_-]/g, "") || "hello";
+  const BOT_BLOCKS = [
+    { id: "command", icon: "terminal", label: "Command", desc: "Answer when someone types a command",
+      fields: [["name", "Command", "hello"], ["reply", "Reply with", "Hi {user.name}! 👋"]],
+      code: (f) => `on command ${q(cmdName(f.name))} {\n  reply ${q(f.reply)}\n}` },
+    { id: "autoreply", icon: "message", label: "Auto-reply", desc: "Reply when a message has a word in it",
+      fields: [["word", "When a message contains", "good morning"], ["reply", "Reply with", "Good morning {user.name}! ☀️"]],
+      code: (f) => `on message contains ${q(f.word)} {\n  reply ${q(f.reply)}\n}` },
+    { id: "welcome", icon: "user-plus", label: "Welcome", desc: "Greet people when they join",
+      fields: [["channel", "In channel", "#general", "channel"], ["text", "Message", "Welcome to {server.name}, {user.mention}! 🎉"]],
+      code: (f) => `on join {\n  send #${String(f.channel || "general").replace(/^#/, "")} ${q(f.text)}\n}` },
+    { id: "autorole", icon: "shield", label: "Auto role", desc: "Give everyone a role when they join",
+      fields: [["role", "Role", "", "role"]],
+      code: (f) => `on join {\n  give role ${q(f.role || "Member")}\n}` },
+    { id: "rolecmd", icon: "tag", label: "Role command", desc: "Let people pick up a role with a command",
+      fields: [["name", "Command", "notify"], ["role", "Role", "", "role"]],
+      code: (f) => `on command ${q(cmdName(f.name))} {\n  if user.has.${String(f.role || "Member").toLowerCase().replace(/[^a-z0-9_]/g, "_")} {\n    take role ${q(f.role || "Member")}\n    reply "Took away the ${String(f.role || "Member").replace(/"/g, "")} role"\n  } else {\n    give role ${q(f.role || "Member")}\n    reply "You've got the ${String(f.role || "Member").replace(/"/g, "")} role now ✅"\n  }\n}` },
+    { id: "filter", icon: "flag", label: "Word guard", desc: "Delete messages with a word, and warn them",
+      fields: [["word", "Word", "spoiler"], ["warn", "Warning", "{user.mention} please don't post that here 🙏"], ["minutes", "Time out for (minutes, 0 = no)", "0"]],
+      code: (f) => `on message contains ${q(f.word)} {\n  if not user.isStaff {\n    delete\n    reply ${q(f.warn)}${Number(f.minutes) > 0 ? `\n    timeout ${Math.round(Number(f.minutes))} minutes` : ""}\n  }\n}` },
+    { id: "react", icon: "smile", label: "Auto-react", desc: "React with an emoji to a word",
+      fields: [["word", "When a message contains", "pizza"], ["emoji", "React with", "🍕"]],
+      code: (f) => `on message contains ${q(f.word)} {\n  react ${q(f.emoji)}\n}` },
+    { id: "dice", icon: "gamepad", label: "Dice", desc: "A dice command: !roll or !roll 20",
+      fields: [["name", "Command", "roll"]],
+      code: (f) => `on command ${q(cmdName(f.name))} {\n  set sides = number(arg1)\n  if sides < 2 { set sides = 6 }\n  reply "🎲 {user.name} rolled " + random(1, sides) + " (d" + sides + ")"\n}` },
+    { id: "eightball", icon: "sparkles", label: "Magic 8-ball", desc: "A random answer from a list",
+      fields: [["name", "Command", "8ball"], ["answers", "Answers (one per line)", "Yes!\nNo way\nMaybe 🤔\nAsk again later", "lines"]],
+      code: (f) => `on command ${q(cmdName(f.name))} {\n  reply "🎱 " + pick(${String(f.answers || "Yes\nNo").split("\n").map((x) => x.trim()).filter(Boolean).slice(0, 20).map(q).join(", ")})\n}` },
+    { id: "counter", icon: "plus", label: "Counter", desc: "Count something, remembered forever",
+      fields: [["name", "Command", "cookie"], ["thing", "Thing being counted", "cookies"]],
+      code: (f) => { const k = cmdName(f.name).replace(/-/g, "_"); return `on command ${q(cmdName(f.name))} {\n  save ${k}_count = saved.${k}_count + 1\n  reply "{user.name} added one! That's {saved.${k}_count} ${String(f.thing || "").replace(/"/g, "")} so far 🍪"\n}`; } },
+  ];
+
+  function botEditor(sv, id) {
+    const b = botOf(sv.id, id);
+    if (!b) return;
+    botEditing = id;
+    botDirty = false;
+    const name = h("input", { class: "input", maxlength: 32, value: b.name });
+    const prefix = h("input", { class: "input bot-prefix", maxlength: 3, value: b.prefix, title: "What commands start with" });
+    const on = h("input", { type: "checkbox", class: "switch", checked: b.enabled });
+    const code = h("textarea", { class: "bot-code", spellcheck: false, autocapitalize: "off", autocomplete: "off", wrap: "off" });
+    code.value = b.script;
+    const gutter = h("div", { class: "bot-gutter" });
+    const paintGutter = () => {
+      const n = code.value.split("\n").length;
+      if (gutter.childElementCount !== n) fill(gutter, ...Array.from({ length: n }, (_, i) => h("div", { text: i + 1 })));
+      gutter.scrollTop = code.scrollTop;
+    };
+    code.addEventListener("input", () => { paintGutter(); botDirty = true; botSetStatus("", "Not saved yet"); clearTimeout(code._chk); code._chk = setTimeout(() => send({ type: "bot_check", id, script: code.value }), 500); });
+    code.addEventListener("scroll", () => { gutter.scrollTop = code.scrollTop; });
+    code.addEventListener("keydown", (e) => {
+      if (e.key === "Tab" && !e.shiftKey) { e.preventDefault(); insertAtCursor(code, "  "); }
+      if ((e.ctrlKey || e.metaKey) && e.key === "s") { e.preventDefault(); save(); }
+    });
+    paintGutter();
+    const insertPanel = h("div", { class: "bot-insert hidden" });
+    const openBlock = (blk) => {
+      const vals = {};
+      const roles = sv.roles || [];
+      const textChannels = (sv.channels || []).filter((c) => (c.type || "text") === "text");
+      const inputs = blk.fields.map(([key, label, def, kind]) => {
+        let el;
+        if (kind === "role") {
+          el = roles.length ? h("select", { class: "input" }, ...roles.map((r) => h("option", { value: r.name, text: `@${r.name}` }))) : h("input", { class: "input", placeholder: "Member (make roles in Server Settings)" });
+        } else if (kind === "channel") {
+          el = h("select", { class: "input" }, ...textChannels.map((c) => h("option", { value: c.name, text: `#${c.name}` })));
+        } else if (kind === "lines") {
+          el = h("textarea", { class: "input", rows: 4 }); el.value = def;
+        } else el = h("input", { class: "input", value: def });
+        vals[key] = el;
+        return field(label, el);
+      });
+      fill(insertPanel,
+        h("div", { class: "bot-insert-head" }, ic(blk.icon), h("b", { text: blk.label }), h("span", { class: "hint", text: blk.desc }),
+          h("button", { class: "icon-btn", title: "Close", onclick: () => insertPanel.classList.add("hidden") }, ic("x"))),
+        h("div", { class: "bot-insert-fields" }, ...inputs),
+        h("div", { class: "btn-row" }, h("button", { class: "btn brand small-btn", onclick: () => {
+          const f = Object.fromEntries(Object.entries(vals).map(([k, el]) => [k, el.value]));
+          const snippet = blk.code(f);
+          const before = code.value.slice(0, code.selectionStart);
+          insertAtCursor(code, `${before && !before.endsWith("\n\n") ? (before.endsWith("\n") ? "\n" : "\n\n") : ""}${snippet}\n`);
+          code.dispatchEvent(new Event("input"));
+          insertPanel.classList.add("hidden");
+          code.focus();
+          toast(`added: ${blk.label} ✨`);
+        } }, ic("plus"), "Insert into script")));
+      insertPanel.classList.remove("hidden");
+    };
+    const palette = h("div", { class: "bot-palette" }, ...BOT_BLOCKS.map((blk) => h("button", { class: "bot-chip", title: blk.desc, onclick: () => openBlock(blk) }, ic(blk.icon), blk.label)));
+    const testText = h("input", { class: "input", placeholder: `try a message, like ${b.prefix}hello`, value: `${b.prefix}hello` });
+    const testJoin = h("button", { class: "btn small-btn", onclick: () => send({ type: "bot_test", id, script: code.value, prefix: prefix.value, event: "join" }) }, "Pretend someone joined");
+    const save = () => send({ type: "bot_update", id, name: name.value, prefix: prefix.value, enabled: on.checked, script: code.value });
+    modal(`🤖 ${b.name}`, [
+      h("div", { class: "bot-top" }, field("Name", name), field("Commands start with", prefix),
+        h("label", { class: "toggle-row bot-on" }, h("span", { class: "section-label", text: "On" }), on)),
+      botErrorEl(b),
+      h("div", { class: "bot-toolbar" }, h("span", { class: "field-label", text: "Insert" }), palette),
+      insertPanel,
+      h("div", { class: "bot-editor" }, gutter, code),
+      h("div", { id: "bot-status", class: "bot-status" }, "Edit the script, then Save. "),
+      h("div", { class: "bot-test" },
+        h("span", { class: "field-label", text: "Try it out (nothing is posted)" }),
+        h("div", { class: "hook-line" }, testText, h("button", { class: "btn small-btn brand", onclick: () => send({ type: "bot_test", id, script: code.value, prefix: prefix.value, text: testText.value }) }, ic("play"), "Test"), testJoin),
+        h("div", { id: "bot-test-out", class: "bot-test-out" })),
+      h("details", { class: "bot-dev" }, h("summary", {}, ic("terminal"), "Developer: connect a program (any language)"), h("div", { id: "bot-dev" })),
+    ], [
+      { text: "Back", run: () => { if (botDirty && !confirm("Leave without saving your changes?")) return false; botEditing = null; setTimeout(() => botsDialog(sv), 0); } },
+      { text: "Delete", cls: "danger", run: () => { if (!confirm(`Delete ${b.name}? Its script and saved values go too.`)) return false; send({ type: "bot_delete", id }); botEditing = null; setTimeout(() => botsDialog(sv), 60); } },
+      { text: "Docs", run: () => { botDocs(); return false; } },
+      { text: "Save", cls: "brand", run: () => { save(); return false; } },
+    ], { wide: true });
+    renderBotDev();
+    send({ type: "bot_check", id, script: code.value });
+  }
+  function insertAtCursor(ta, text) {
+    const a = ta.selectionStart, z = ta.selectionEnd;
+    ta.value = ta.value.slice(0, a) + text + ta.value.slice(z);
+    ta.selectionStart = ta.selectionEnd = a + text.length;
+  }
+  const botErrorEl = (b) => b.lastError
+    ? h("div", { id: "bot-error", class: "bot-error" }, ic("flag"), h("div", {}, h("b", { text: "Last problem while running" }), h("span", { text: ` ${b.lastError}` }), b.lastErrorAt ? h("span", { class: "hint", text: ` · ${timeAgo(b.lastErrorAt)}` }) : null))
+    : h("div", { id: "bot-error", class: "hidden" });
+  function botSetStatus(kind, text) {
+    const el = $("#bot-status");
+    if (!el) return;
+    el.className = `bot-status ${kind}`;
+    el.textContent = text;
+  }
+  function botCheckResult(m) {
+    if (m.id !== botEditing) return;
+    if (m.ok) { if (botDirty) botSetStatus("", "Looks good ✓ (not saved yet)"); else botSetStatus("ok", "Looks good ✓"); return; }
+    botSetStatus("bad", `${m.saving ? "Not saved: " : ""}${m.error}`);
+    if (m.line) {
+      const g = $$(".bot-gutter div");
+      g.forEach((d) => d.classList.toggle("err", Number(d.textContent) === m.line));
+    }
+  }
+  function botTestResult(m) {
+    const out = $("#bot-test-out");
+    if (!out || m.id !== botEditing) return;
+    const say = { reply: (a) => ["message", `Replies: “${a.text}”`], send: (a) => ["send", `Posts in #${a.channel}: “${a.text}”`], react: (a) => ["smile", `Reacts ${a.emoji}`],
+      delete: () => ["trash", "Deletes the message"], give_role: (a) => ["shield", `Gives the role @${a.role}`], take_role: (a) => ["shield", `Takes the role @${a.role}`],
+      timeout: (a) => ["clock", `Times them out for ${a.minutes} min`] };
+    fill(out, ...m.actions.map((a) => { const [icon, text] = (say[a.type] || (() => ["bot", a.type]))(a); return h("div", { class: "bot-act" }, ic(icon), h("span", { text })); }),
+      !m.actions.length && !m.error ? h("p", { class: "hint", text: "The bot wouldn't do anything for that (no block matched)." }) : null,
+      m.error ? h("div", { class: "bot-act bad" }, ic("flag"), h("span", { text: m.error })) : null);
+  }
+  function renderBotDev() {
+    const box = $("#bot-dev");
+    if (!box || !botEditing) return;
+    const sv = S.servers.get(botsOpenFor);
+    const b = sv && botOf(sv.id, botEditing);
+    if (!b) return;
+    const secret = S.botSecrets.get(b.id);
+    const urlIn = h("input", { class: "input", placeholder: "https://your-bot.example.com/tmc (optional)", value: b.eventsUrl || "" });
+    fill(box,
+      h("p", { class: "hint", text: "Write your bot in Python, JavaScript or anything else. It posts with its token, and (optionally) TMC Chatz sends every message and join in this server to your events URL. Your script above keeps running too." }),
+      h("div", { class: "field" }, h("span", { class: "field-label", text: "Bot token" }),
+        secret ? h("div", { class: "hook-url" }, h("input", { class: "input", readonly: true, value: secret.token, onclick: (e) => e.target.select() }),
+          h("p", { class: "hint", text: "Copy it now: it's only shown until you reload. Keep it secret, like a password." }),
+          h("span", { class: "field-label", text: "Signing secret (to check events really came from us)" }), h("input", { class: "input", readonly: true, value: secret.signingSecret, onclick: (e) => e.target.select() })) : null,
+        h("div", { class: "btn-row" }, h("button", { class: "btn small-btn" + (b.hasToken ? "" : " brand"), onclick: () => {
+          if (b.hasToken && !confirm("Make a new token? The old one stops working straight away.")) return;
+          send({ type: "bot_token", id: b.id });
+        } }, ic("key"), b.hasToken ? "Make a New Token" : "Make a Token"))),
+      h("div", { class: "field" }, h("span", { class: "field-label", text: "Events URL" }), h("div", { class: "hook-line" }, urlIn,
+        h("button", { class: "btn small-btn", onclick: () => send({ type: "bot_update", id: b.id, eventsUrl: urlIn.value }) }, "Save URL")),
+        h("p", { class: "hint", text: b.hasToken ? "We POST JSON here for each message and join, signed with the signing secret. Answer with {\"reply\": \"…\"} to reply." : "Make a token first: it also makes the signing secret." })),
+      h("button", { class: "btn small-btn", onclick: () => botDocs("api") }, ic("book"), "Bot API docs & examples"));
+  }
+
+  function botDocs(tab = "script") {
+    const origin = location.origin;
+    const pre = (t) => h("pre", { class: "bot-pre", text: t });
+    const script = [
+      h("p", { text: "A script is a list of blocks. Each starts with on and says what happens, line by line, inside { }." }),
+      pre(`on command "roll" {            // someone types !roll
+  set n = random(1, 6)
+  reply "🎲 {user.name} rolled {n}"
+}
+
+on message contains "hello" in #general {
+  react "👋"
+}
+
+on join {                       // someone joins the server
+  send #welcome "Welcome {user.mention}!"
+  give role "Member"
+}`),
+      h("h4", { text: "Blocks" }),
+      pre(`on command "name"              !name (the ! can be changed above)
+on message                      every message
+on message contains "word"      …that has "word" in it
+on message starts with "hey"    …that starts with "hey"
+on message is "ping"            …that is exactly "ping"
+on join                         someone joins
+add  in #channel  to only listen in one channel`),
+      h("h4", { text: "What a bot can do" }),
+      pre(`reply "text"            answer in the same channel
+send #channel "text"    post in another channel
+react "😀"              react to the message
+delete                  delete the message (not staff's)
+give role "Name"        /  take role "Name"
+timeout 10 minutes      time the person out
+set x = 5               a value for this run
+save x = 5              a value remembered forever (read it as saved.x)
+if … { } else { }       choose
+repeat 3 times { }      repeat (up to 25 times; count is 1, 2, 3…)
+stop                    stop here`),
+      h("h4", { text: "Things it can read" }),
+      pre(`user.name  user.username  user.mention  user.id  user.roles
+user.isStaff   user.has.rolename (true if they have that role)
+message.text   message.length   channel.name
+server.name    server.members
+command   args (everything after the command)   arg1 … arg9   args.count
+In text, put names in { }: "Hi {user.name}"`),
+      h("h4", { text: "Maths, words and checks" }),
+      pre(`+ - * / %      "a" + "b" joins text
+== != < > <= >=   and  or  not   x contains "word"
+random(1, 6)   pick("a", "b", "c")   number(arg1)   round(x)
+lower(x)  upper(x)  length(x)  trim(x)  word(text, 2)  replace(text, "a", "b")
+time()  date()`),
+      h("p", { class: "hint", text: `Limits keep everyone safe: a bot can do up to 8 things per message, scripts that run too long are stopped, bots never set off other bots, and each bot runs at most 60 times a minute.` }),
+    ];
+    const api = [
+      h("p", { text: "Any language that can make web requests works. Send your token in the Authorization header. Each bot can make 60 requests a minute." }),
+      h("h4", { text: "Endpoints" }),
+      pre(`GET  ${origin}/api/bot/me
+     → the bot, its server, channels and roles
+GET  ${origin}/api/bot/messages?channel=general&limit=50
+     → recent messages (add &after=<message id> to get only newer ones)
+POST ${origin}/api/bot/messages   {"channel": "general", "content": "hi!", "replyTo": "<message id>"}
+POST ${origin}/api/bot/reactions  {"message": "<message id>", "emoji": "👍"}`),
+      h("h4", { text: "Python" }),
+      pre(`import requests
+TOKEN = "your-bot-token"
+API = "${origin}/api/bot"
+H = {"Authorization": f"Bot {TOKEN}"}
+
+requests.post(f"{API}/messages", headers=H, json={"channel": "general", "content": "Hello from Python 🐍"})`),
+      h("h4", { text: "JavaScript (Node 18+)" }),
+      pre(`const H = { Authorization: "Bot " + process.env.TMC_TOKEN, "content-type": "application/json" };
+await fetch("${origin}/api/bot/messages", { method: "POST", headers: H,
+  body: JSON.stringify({ channel: "general", content: "Hello from JavaScript ✨" }) });`),
+      h("h4", { text: "Getting events (optional)" }),
+      pre(`Set an events URL and we POST this for every message and join in the server:
+{"type": "message" | "command" | "join", "server": {...}, "channel": {"id", "name"},
+ "message": {"id", "text"}, "user": {"id", "username", "name", "roles", "staff"},
+ "command": "roll", "args": ["20"]}
+
+Header X-TMC-Signature: sha256=<HMAC-SHA256 of the body, keyed with your signing secret>
+Answer within 5 seconds with {"reply": "text"} to reply, or
+{"actions": [{"type": "react", "emoji": "👍"}, {"type": "send", "channel": "general", "text": "…"}]}`),
+      pre(`# Python (Flask): check the signature, then answer
+import hmac, hashlib
+from flask import Flask, request
+app = Flask(__name__)
+SECRET = b"your-signing-secret"
+
+@app.post("/tmc")
+def tmc():
+    sig = "sha256=" + hmac.new(SECRET, request.get_data(), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(sig, request.headers.get("X-TMC-Signature", "")):
+        return "bad signature", 401
+    e = request.get_json()
+    if e["type"] == "command" and e["command"] == "ping":
+        return {"reply": "pong 🏓"}
+    return {}`),
+    ];
+    const body = h("div", { class: "bot-docs" });
+    const tabs = h("div", { class: "segmented" },
+      ...[["script", "TMC Script"], ["api", "Bot API"]].map(([id, label]) => h("button", { class: id === tab ? "active" : "", text: label, onclick: () => { [...tabs.children].forEach((x) => x.classList.toggle("active", x.textContent === label)); fill(body, ...(id === "api" ? api : script)); } })));
+    fill(body, ...(tab === "api" ? api : script));
+    // shown in a floating panel so the editor underneath stays open
+    $("#bot-docs-panel")?.remove();
+    const panel = h("div", { id: "bot-docs-panel", class: "bot-docs-panel" },
+      h("div", { class: "bot-docs-head" }, h("h3", { text: "Bot Docs" }), tabs, h("button", { class: "icon-btn", title: "Close", onclick: () => panel.remove() }, ic("x"))), body);
+    document.body.append(panel);
   }
 
   // ---------- webhooks: let other apps post in a channel ----------
@@ -2311,6 +2672,7 @@
     layout: "rearranged the channels", server_rename: "renamed the server", invite_reset: "reset the invite link", word_filter: "changed the word filter",
     message_delete: "deleted a message from", emoji_add: "added an emoji", emoji_remove: "removed an emoji", sticker_add: "added a sticker",
     sticker_remove: "removed a sticker", sound_add: "added a sound", sound_remove: "removed a sound",
+    bot_create: "added a bot", bot_update: "changed a bot's script", bot_delete: "removed a bot", bot_token: "made a new Bot API token for",
     webhook_create: "made a webhook", webhook_update: "edited a webhook", webhook_reset: "reset a webhook's URL", webhook_delete: "deleted a webhook",
     admin_ban: "banned from TMC Chatz:", admin_unban: "unbanned from TMC Chatz:", admin_add: "made an admin:", admin_remove: "removed admin from",
   };
@@ -2327,7 +2689,8 @@
       if (d.role) bits.push(`@${d.role}`);
       if (d.channel) bits.push(`#${d.channel}${d.newName ? ` → #${d.newName}` : ""}`);
       if (d.category) bits.push(d.category);
-      if (d.name) bits.push(e.action.startsWith("emoji") ? `:${d.name}:` : e.action.startsWith("webhook") ? `🪝 ${d.name}` : d.name);
+      if (d.name) bits.push(e.action.startsWith("emoji") ? `:${d.name}:` : e.action.startsWith("webhook") ? `🪝 ${d.name}` : e.action.startsWith("bot") ? `🤖 ${d.name}` : d.name);
+      if (d.bot) bits.push(`by 🤖 ${d.bot}`);
       if (d.from) bits.push(`${d.from} → ${d.to}`);
       if (d.minutes) bits.push(d.minutes >= 1440 ? `${d.minutes / 1440} day${d.minutes === 1440 ? "" : "s"}` : d.minutes >= 60 ? "1 hour" : `${d.minutes} min`);
       if (d.text) bits.push(`“${d.text.slice(0, 80)}”`);
@@ -2534,7 +2897,7 @@
     if (!grouped) {
       content.append(h("div", { class: "msg-head" },
         Object.assign(styledName(u, nameIn(u, m.channel), "msg-author", roleColor(u, m.channel)), { onclick: (e) => !m.webhook && showProfile(u.id, e.currentTarget) }),
-        m.webhook ? h("span", { class: "bot-tag", title: "Posted by a webhook (another app)", text: "BOT" }) : null,
+        m.webhook ? h("span", { class: "bot-tag", title: m.webhook.bot ? "A bot in this server" : "Posted by a webhook (another app)", text: "BOT" }) : null,
         !m.webhook && u.admin && baseKey(m.channel) === GLOBAL ? adminTag() : null,
         u.turbo ? h("span", { class: "turbo-mini", title: "TMC Turbo", text: "⚡" }) : null,
         h("span", { class: "msg-time", text: stamp(m.ts) }),

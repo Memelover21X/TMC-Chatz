@@ -223,6 +223,30 @@ friend. It uses the same webhook (`checkout.session.completed`). Gifted Turbo ru
 Site admins can also make free gift links for giveaways in **Settings → Admin → Gift codes** (this works without
 Stripe too).
 
+## Bots
+
+Server owners and mods can add up to 5 bots per server in **Server Settings → Bots**. There are two ways to program them:
+
+- **TMC Script**: a small language written right in the app, with an **Insert** palette that writes common pieces for
+  you (commands, auto-replies, welcomes, auto roles, word guards, dice, counters…), a **Test** box that shows what the bot
+  would do without posting anything, and docs built in. It runs on the chat server inside strict limits (8 actions per
+  message, a step limit, at most 60 runs a minute, and bots never set each other off). The language lives in `src/botscript.js`.
+
+  ```
+  on command "roll" {
+    reply "🎲 {user.name} rolled " + random(1, 6)
+  }
+  on join {
+    send #general "Welcome {user.mention}!"
+    give role "Member"
+  }
+  ```
+
+- **The Bot API**, for bots in any language: make a token in the bot's Developer section, then call
+  `GET /api/bot/me`, `GET/POST /api/bot/messages` and `POST /api/bot/reactions` with `Authorization: Bot <token>`.
+  Optionally set an **events URL**: every message and join in the server is POSTed there as JSON, signed with
+  `X-TMC-Signature: sha256=<HMAC of the body>` using the bot's signing secret, and the reply can be `{"reply": "…"}`.
+
 ## Webhooks (let other apps post)
 
 Server owners and mods can make webhooks in **Server Settings → Webhooks**. Each one is a secret URL that posts into one text channel, so GitHub actions, game servers, scripts and bots can send messages. It takes the same JSON as Discord webhooks (`content`, `username`, and simple `embeds`), so most tools made for Discord work:

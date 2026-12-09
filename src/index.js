@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { generateVapidKeys, sendWebPush, fcmAccessToken, sendFcm } from "./push.js";
 import { verifyRegistration, verifyAssertion, unb64url as unb64urlPk } from "./webauthn.js";
+import { parse as parseBot, run as runBotScript, LIMITS as BOT_LIMITS } from "./botscript.js";
 
 /*
  * TMC Chatz backend.
@@ -284,6 +285,25 @@ const SCHEMA = [
      idx INTEGER NOT NULL,
      data BLOB NOT NULL,
      PRIMARY KEY (media_id, idx))`,
+  `CREATE TABLE IF NOT EXISTS bots (
+     id TEXT PRIMARY KEY,
+     server_id TEXT NOT NULL,
+     name TEXT NOT NULL,
+     script TEXT NOT NULL DEFAULT '',
+     enabled INTEGER NOT NULL DEFAULT 1,
+     prefix TEXT NOT NULL DEFAULT '!',
+     token_hash TEXT,
+     signing_secret TEXT,
+     events_url TEXT,
+     created_by TEXT NOT NULL,
+     created_at INTEGER NOT NULL,
+     last_error TEXT,
+     last_error_at INTEGER)`,
+  `CREATE TABLE IF NOT EXISTS bot_store (
+     bot_id TEXT NOT NULL,
+     key TEXT NOT NULL,
+     value TEXT NOT NULL,
+     PRIMARY KEY (bot_id, key))`,
   `CREATE TABLE IF NOT EXISTS webhooks (
      id TEXT PRIMARY KEY,
      server_id TEXT NOT NULL,
@@ -365,6 +385,26 @@ function findBlockedWord(text, words) {
 }
 const MAX_ROLES_PER_SERVER = 25;
 const MAX_WEBHOOKS_PER_SERVER = 10;
+const MAX_BOTS_PER_SERVER = 5;
+const BOT_RUNS_PER_MINUTE = 60;
+const BOT_API_PER_MINUTE = 60;
+const STARTER_BOT = `// A new bot! Every block starts with "on". Use Insert above for ready-made pieces.
+
+on command "hello" {
+  reply "Hi {user.name}! 👋"
+}
+`;
+/** an address bots can send events to: https, and a public host (not this machine or a home network) */
+function botEventsUrl(raw) {
+  const v = String(raw ?? "").trim();
+  if (!v) return null;
+  let u;
+  try { u = new URL(v); } catch { return undefined; }
+  if (u.protocol !== "https:" || u.username || u.password) return undefined;
+  const h = u.hostname.toLowerCase();
+  if (!h.includes(".") || /^(localhost|.*\.local|.*\.internal|.*\.lan)$/.test(h) || /^[\d.]+$/.test(h) || h.startsWith("[")) return undefined;
+  return u.toString().slice(0, 500);
+}
 const WEBHOOK_RATE = 30; // messages per minute, per webhook
 const MAX_CATEGORIES_PER_SERVER = 20;
 const ACTIVITY_TYPES = ["playing", "listening", "watching", "streaming"];
@@ -1654,6 +1694,8 @@ export class Hub extends DurableObject {
     if (path === "/api/passkeys/login" && method === "POST") return this.passkeyLogin(await readJson(req), url);
     // Stripe calls this (no login; checked by its signature instead)
     if (path === "/api/stripe/webhook" && method === "POST") return this.stripeWebhook(req);
+    // the Bot API: programs log in with "Authorization: Bot <token>"
+    if (path.startsWith("/api/bot/")) return this.botApi(req, url, path, method);
     // server webhooks: other apps post with the secret URL (no login)
     const hook = path.match(/^\/api\/webhooks\/([A-Za-z0-9_-]{8,40})\/([A-Za-z0-9_-]{20,80})$/);
     if (hook && method === "POST") return this.runWebhook(hook[1], hook[2], req, url);
@@ -1929,6 +1971,8 @@ export class Hub extends DurableObject {
         for (const c of this.all("SELECT id FROM server_channels WHERE server_id = ?", sv.id)) this.deleteChat(`ch:${c.id}`);
         this.sql.exec("DELETE FROM server_channels WHERE server_id = ?", sv.id);
         this.deleteWebhooks("server_id = ?", sv.id);
+        for (const bot of this.all("SELECT id FROM bots WHERE server_id = ?", sv.id)) this.sql.exec("DELETE FROM bot_store WHERE bot_id = ?", bot.id);
+        this.sql.exec("DELETE FROM bots WHERE server_id = ?", sv.id);
         if (sv.icon) this.deleteMedia(sv.icon);
         this.sql.exec("DELETE FROM server_categories WHERE server_id = ?", sv.id);
         this.sql.exec("DELETE FROM servers WHERE id = ?", sv.id);
@@ -2322,6 +2366,239 @@ export class Hub extends DurableObject {
       "content-disposition": `attachment; filename="tmc-chatz-${u.username}-${day}.zip"`,
       "cache-control": "no-store", "x-content-type-options": "nosniff",
     } });
+  }
+
+  // ---------- bots (TMC Script and the Bot API) ----------
+  botView(b) {
+    return { id: b.id, name: b.name, script: b.script, enabled: !!b.enabled, prefix: b.prefix, eventsUrl: b.events_url || "", hasToken: !!b.token_hash,
+      createdBy: b.created_by, createdAt: b.created_at, lastError: b.last_error, lastErrorAt: b.last_error_at };
+  }
+  botsOf(serverId) {
+    return this.all("SELECT * FROM bots WHERE server_id = ? ORDER BY created_at", serverId).map((b) => this.botView(b));
+  }
+  notifyBots(serverId) {
+    const list = this.botsOf(serverId);
+    for (const r of this.all("SELECT user_id FROM server_members WHERE server_id = ?", serverId)) {
+      if (this.isServerStaff(serverId, r.user_id)) this.notify(r.user_id, { type: "bots", serverId, list });
+    }
+  }
+  /** the parsed script, cached until it changes */
+  botHandlers(b) {
+    this.botCache ??= new Map();
+    const c = this.botCache.get(b.id);
+    if (c && c.script === b.script) return c.handlers;
+    let handlers = [];
+    try { handlers = parseBot(b.script); } catch { handlers = []; }
+    this.botCache.set(b.id, { script: b.script, handlers });
+    return handlers;
+  }
+  botStore(botId) {
+    const out = {};
+    for (const r of this.all("SELECT key, value FROM bot_store WHERE bot_id = ?", botId)) { try { out[r.key] = JSON.parse(r.value); } catch {} }
+    return out;
+  }
+  saveBotStore(botId, store) {
+    for (const [k, v] of Object.entries(store)) this.sql.exec("INSERT OR REPLACE INTO bot_store (bot_id, key, value) VALUES (?, ?, ?)", botId, k, JSON.stringify(v));
+  }
+  botAuthor(b) {
+    return JSON.stringify({ id: b.id, name: b.name, avatar: null, bot: true });
+  }
+  /** a bot posts a message (its posts never set off other bots) */
+  botPost(b, channel, text, replyTo = null) {
+    text = clean(text, MAX_TEXT);
+    if (!text) return null;
+    if (findBlockedWord(text, this.wordFilterFor(channel))) return null;
+    const ts = Date.now();
+    const id = `${ts.toString(36)}${b64url(randomBytes(6))}`;
+    this.sql.exec("INSERT INTO messages (id, channel, user_id, kind, text, ts, reply_to, webhook) VALUES (?, ?, ?, 'text', ?, ?, ?, ?)",
+      id, channel, `bot:${b.id}`, text, ts, replyTo, this.botAuthor(b));
+    if (/https?:\/\//.test(text)) this.ctx.waitUntil(this.addPreview(id, channel, text));
+    const msg = this.message(this.one("SELECT * FROM messages WHERE id = ?", id));
+    this.sendTo(channel, { type: "message", message: msg });
+    if (channel.startsWith("t:")) this.bumpThread(channel.slice(2), ts);
+    return msg;
+  }
+  /** "#general" / "general" / "ch:<id>" -> a text channel key in this server */
+  botChannel(serverId, ref) {
+    const r = String(ref ?? "").trim();
+    if (r.startsWith("ch:") || r.startsWith("t:")) return this.channelServer(r) === serverId ? r : null;
+    const c = this.one("SELECT id FROM server_channels WHERE server_id = ? AND name = ? AND (type IS NULL OR type = 'text')", serverId, r.replace(/^#/, "").toLowerCase());
+    return c ? `ch:${c.id}` : null;
+  }
+  botReact(b, msgId, emoji) {
+    const row = this.one("SELECT * FROM messages WHERE id = ?", msgId);
+    emoji = String(emoji ?? "").trim();
+    if (!row || !emoji || emoji.length > 16 || /[\s<>]/.test(emoji)) return;
+    const reactions = JSON.parse(row.reactions);
+    const who = reactions[emoji] || [];
+    if (who.includes(`bot:${b.id}`) || (!reactions[emoji] && Object.keys(reactions).length >= 20)) return;
+    reactions[emoji] = [...who, `bot:${b.id}`];
+    this.sql.exec("UPDATE messages SET reactions = ? WHERE id = ?", JSON.stringify(reactions), row.id);
+    this.sendTo(row.channel, { type: "reactions", id: row.id, channel: row.channel, reactions });
+  }
+  botError(b, message) {
+    this.sql.exec("UPDATE bots SET last_error = ?, last_error_at = ? WHERE id = ?", String(message).slice(0, 300), Date.now(), b.id);
+    this.notifyBots(b.server_id);
+  }
+  /** carry out what a script (or a bot program) asked for */
+  applyBotActions(b, ev, actions) {
+    let changedServer = false;
+    for (const a of actions.slice(0, BOT_LIMITS.actions + 20)) {
+      if (!a || typeof a !== "object") continue;
+      if (a.type === "reply" && ev.channel) this.botPost(b, ev.channel, a.text, ev.messageId || null);
+      else if (a.type === "send") {
+        const ch = this.botChannel(b.server_id, a.channel);
+        if (ch) this.botPost(b, ch, a.text);
+      } else if (a.type === "react" && ev.messageId) this.botReact(b, ev.messageId, a.emoji);
+      else if (a.type === "delete" && ev.messageId) {
+        const row = this.one("SELECT * FROM messages WHERE id = ?", ev.messageId);
+        if (row && !this.isServerStaff(b.server_id, row.user_id)) {
+          this.audit(b.server_id, b.created_by, "message_delete", row.user_id, { text: row.text.slice(0, 200), bot: b.name });
+          this.removeMessage(row);
+        }
+      } else if ((a.type === "give_role" || a.type === "take_role") && ev.userId) {
+        const r = this.one("SELECT id FROM server_roles WHERE server_id = ? AND lower(name) = lower(?)", b.server_id, String(a.role ?? "").replace(/^@/, ""));
+        if (!r) { this.botError(b, `there's no role called "${a.role}"`); continue; }
+        if (a.type === "give_role") this.sql.exec("INSERT OR IGNORE INTO member_roles (server_id, user_id, role_id) VALUES (?, ?, ?)", b.server_id, ev.userId, r.id);
+        else this.sql.exec("DELETE FROM member_roles WHERE server_id = ? AND user_id = ? AND role_id = ?", b.server_id, ev.userId, r.id);
+        changedServer = true;
+      } else if (a.type === "timeout" && ev.userId && this.serverRole(b.server_id, ev.userId) === "member") {
+        const minutes = Math.max(1, Math.min(10080, Math.round(Number(a.minutes) || 5)));
+        this.sql.exec("UPDATE server_members SET timeout_until = ? WHERE server_id = ? AND user_id = ?", Date.now() + minutes * 60_000, b.server_id, ev.userId);
+        this.audit(b.server_id, b.created_by, "timeout", ev.userId, { minutes, bot: b.name });
+        this.notify(ev.userId, { type: "error", text: `${b.name} timed you out for ${minutes} min ⏳` });
+        changedServer = true;
+      }
+    }
+    if (changedServer) { this.pushServer(b.server_id); this.enforceVoiceAccess(); }
+  }
+  /** the event, as a script sees it */
+  botEvent(b, serverId, e) {
+    const s = this.one("SELECT name FROM servers WHERE id = ?", serverId);
+    const u = e.user;
+    const ev = {
+      type: e.type, channel: e.channel || null, messageId: e.messageId || null, userId: u?.id || null, text: e.text || "",
+      channelName: e.channel ? this.one("SELECT name FROM server_channels WHERE id = ?", (e.channel.startsWith("t:") ? this.baseOf(e.channel) : e.channel).slice(3))?.name || "" : "",
+      user: u ? { id: u.id, username: u.username, name: u.display_name || u.username, staff: this.isServerStaff(serverId, u.id),
+        roles: this.all("SELECT r.name FROM member_roles m JOIN server_roles r ON r.id = m.role_id WHERE m.server_id = ? AND m.user_id = ?", serverId, u.id).map((r) => r.name) } : null,
+      server: { id: serverId, name: s?.name || "", members: this.one("SELECT COUNT(*) AS n FROM server_members WHERE server_id = ?", serverId).n },
+    };
+    if (e.type === "message" && b.prefix && ev.text.startsWith(b.prefix)) {
+      const words = ev.text.slice(b.prefix.length).trim().split(/\s+/).filter(Boolean);
+      if (words.length) { ev.command = words[0].toLowerCase(); ev.args = words.slice(1); }
+    }
+    return ev;
+  }
+  /** something happened in a server: let its bots react (scripts here, programs at their events URL) */
+  async runBots(serverId, e) {
+    const bots = this.all("SELECT * FROM bots WHERE server_id = ? AND enabled = 1", serverId);
+    if (!bots.length) return;
+    this.botRuns ??= new Map();
+    const now = Date.now();
+    for (const b of bots) {
+      const runs = (this.botRuns.get(b.id) || []).filter((t) => t > now - 60_000);
+      if (runs.length >= BOT_RUNS_PER_MINUTE) continue; // busy: skip rather than pile up
+      runs.push(now);
+      this.botRuns.set(b.id, runs);
+      const ev = this.botEvent(b, serverId, e);
+      const handlers = this.botHandlers(b);
+      if (handlers.length) {
+        const store = this.botStore(b.id);
+        const all = [];
+        let error = null;
+        for (const type of ev.command ? ["command", "message"] : [ev.type]) {
+          const r = runBotScript(handlers, { ...ev, type }, store);
+          all.push(...r.actions);
+          if (r.error) { error = r.error; break; }
+        }
+        if (all.some((a) => a.type === "save")) this.saveBotStore(b.id, store);
+        this.applyBotActions(b, ev, all.filter((a) => a.type !== "save"));
+        if (error) this.botError(b, error);
+      }
+      if (b.events_url && b.signing_secret) await this.sendBotEvent(b, ev);
+    }
+  }
+  /** POST the event to the bot's program; it can answer with {reply} or {actions: [...]} */
+  async sendBotEvent(b, ev) {
+    const body = JSON.stringify({
+      type: ev.command ? "command" : ev.type, bot: { id: b.id, name: b.name }, server: ev.server,
+      channel: ev.channel ? { id: ev.channel, name: ev.channelName } : null,
+      message: ev.messageId ? { id: ev.messageId, text: ev.text } : null,
+      user: ev.user ? { id: ev.user.id, username: ev.user.username, name: ev.user.name, roles: ev.user.roles, staff: ev.user.staff } : null,
+      command: ev.command || null, args: ev.args || [], at: Date.now(),
+    });
+    const key = await crypto.subtle.importKey("raw", enc.encode(b.signing_secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+    const sig = [...new Uint8Array(await crypto.subtle.sign("HMAC", key, enc.encode(body)))].map((x) => x.toString(16).padStart(2, "0")).join("");
+    let r;
+    try {
+      r = await fetch(b.events_url, { method: "POST", body, redirect: "manual", signal: AbortSignal.timeout(5000),
+        headers: { "content-type": "application/json", "user-agent": "TMCChatz-Bots/1.0", "x-tmc-signature": `sha256=${sig}` } });
+    } catch (e) {
+      return this.botError(b, `couldn't reach your events URL (${e.name === "TimeoutError" ? "it took over 5 seconds" : "connection failed"})`);
+    }
+    if (!r.ok) return this.botError(b, `your events URL answered ${r.status}`);
+    const type = r.headers.get("content-type") || "";
+    if (!type.includes("json")) return;
+    const text = await r.text();
+    if (text.length > 20_000) return;
+    let out;
+    try { out = JSON.parse(text); } catch { return; }
+    const actions = [];
+    if (out && typeof out.reply === "string") actions.push({ type: "reply", text: out.reply });
+    if (out && Array.isArray(out.actions)) actions.push(...out.actions.slice(0, BOT_LIMITS.actions));
+    const fresh = this.one("SELECT * FROM bots WHERE id = ?", b.id);
+    if (fresh && fresh.enabled) this.applyBotActions(fresh, ev, actions.slice(0, BOT_LIMITS.actions));
+  }
+
+  /** the Bot API: for bots written in any language */
+  async botApi(req, url, path, method) {
+    const auth = req.headers.get("authorization") || "";
+    const m = auth.match(/^Bot\s+([A-Za-z0-9_-]{8,40})\.([A-Za-z0-9_-]{20,80})$/);
+    if (!m) fail(401, 'send your token as "Authorization: Bot <token>"');
+    const b = this.one("SELECT * FROM bots WHERE id = ?", m[1]);
+    if (!b || !b.token_hash || b.token_hash !== (await sha256hex(m[2]))) fail(401, "that bot token isn't valid (it may have been reset)");
+    if (!b.enabled) fail(403, "this bot is turned off in Server Settings → Bots");
+    this.botApiHits ??= new Map();
+    const now = Date.now();
+    const hits = (this.botApiHits.get(b.id) || []).filter((t) => t > now - 60_000);
+    if (hits.length >= BOT_API_PER_MINUTE) return json({ error: `slow down: ${BOT_API_PER_MINUTE} requests a minute`, retry_after: Math.ceil((hits[0] + 60_000 - now) / 1000) }, 429);
+    hits.push(now);
+    this.botApiHits.set(b.id, hits);
+    const sv = this.one("SELECT id, name FROM servers WHERE id = ?", b.server_id);
+    if (path === "/api/bot/me" && method === "GET") {
+      return json({ id: b.id, name: b.name, prefix: b.prefix, server: sv,
+        channels: this.all("SELECT id, name FROM server_channels WHERE server_id = ? AND (type IS NULL OR type = 'text') ORDER BY position", b.server_id).map((c) => ({ id: `ch:${c.id}`, name: c.name })),
+        roles: this.all("SELECT id, name FROM server_roles WHERE server_id = ? ORDER BY position", b.server_id) });
+    }
+    if (path === "/api/bot/messages" && method === "GET") {
+      const ch = this.botChannel(b.server_id, url.searchParams.get("channel"));
+      if (!ch) fail(404, "no such text channel in this bot's server");
+      const limit = Math.max(1, Math.min(100, Number(url.searchParams.get("limit")) || 50));
+      const after = url.searchParams.get("after") || "";
+      const rows = this.all("SELECT * FROM messages WHERE channel = ? AND id > ? ORDER BY ts DESC LIMIT ?", ch, after, limit).reverse();
+      return json({ channel: ch, messages: rows.map((r) => {
+        const x = this.message(r);
+        const a = r.webhook ? null : this.user(r.user_id);
+        return { id: x.id, text: x.text, ts: x.ts, author: r.webhook ? { id: r.user_id, name: x.webhook.name, bot: true } : { id: r.user_id, username: a?.username || "deleted-user", name: a?.display_name || "Deleted User" }, replyTo: x.replyTo?.id || null };
+      }) });
+    }
+    if (path === "/api/bot/messages" && method === "POST") {
+      const body = await readJson(req);
+      const ch = this.botChannel(b.server_id, body.channel);
+      if (!ch) fail(404, "no such text channel in this bot's server");
+      const replyTo = body.replyTo && this.one("SELECT id FROM messages WHERE id = ? AND channel = ?", String(body.replyTo), ch) ? String(body.replyTo) : null;
+      const msg = this.botPost(b, ch, String(body.content ?? body.text ?? ""), replyTo);
+      if (!msg) fail(400, "the message is empty or has a blocked word");
+      return json(msg);
+    }
+    if (path === "/api/bot/reactions" && method === "POST") {
+      const body = await readJson(req);
+      const row = this.one("SELECT channel FROM messages WHERE id = ?", String(body.message ?? ""));
+      if (!row || this.channelServer(row.channel) !== b.server_id) fail(404, "no such message in this bot's server");
+      this.botReact(b, String(body.message), body.emoji);
+      return json({ ok: true });
+    }
+    fail(404, "unknown Bot API endpoint (see Server Settings → Bots → Docs)");
   }
 
   // ---------- server webhooks ----------
@@ -2797,6 +3074,8 @@ export class Hub extends DurableObject {
         this.sendTo(channel, { type: "message", message: { id, channel, userId: u.id, kind, text, ts, edited: null, reactions: {}, attachments, replyTo: replyTo ? this.replyPreview(replyTo) : null, pinned: false, sticker } });
         if (channel.startsWith("t:")) this.bumpThread(channel.slice(2), ts);
         if (++this.inserts % 200 === 0) this.prune(channel);
+        const botServer = kind === "text" && text ? this.channelServer(channel) : null;
+        if (botServer) this.ctx.waitUntil(this.runBots(botServer, { type: "message", user: u, channel, messageId: id, text }).catch((e) => console.error("bots", e)));
         return;
       }
 
@@ -3255,6 +3534,7 @@ export class Hub extends DurableObject {
           this.pushServer(s.id);
           const first = this.one("SELECT id FROM server_channels WHERE server_id = ? ORDER BY position LIMIT 1", s.id);
           if (first) this.systemNote(`ch:${first.id}`, u.id, "joined the server 👋");
+          this.ctx.waitUntil(this.runBots(s.id, { type: "join", user: u }).catch((e) => console.error("bots", e)));
         }
         const first = this.one("SELECT id FROM server_channels WHERE server_id = ? ORDER BY position LIMIT 1", s.id);
         if (first) ws.send(JSON.stringify({ type: "open", channel: `ch:${first.id}`, welcome: this.welcomeOf(s.id)?.enabled ? s.id : null }));
@@ -3405,6 +3685,88 @@ export class Hub extends DurableObject {
         return;
       }
 
+      case "bots": {
+        const sid = String(d.serverId ?? "");
+        if (!this.isServerStaff(sid, u.id)) return;
+        ws.send(JSON.stringify({ type: "bots", serverId: sid, list: this.botsOf(sid) }));
+        return;
+      }
+      case "bot_create": {
+        const sid = String(d.serverId ?? "");
+        if (!this.isServerStaff(sid, u.id)) return err("only the server owner and mods can add bots");
+        if (this.one("SELECT COUNT(*) AS n FROM bots WHERE server_id = ?", sid).n >= MAX_BOTS_PER_SERVER) return err(`servers can have up to ${MAX_BOTS_PER_SERVER} bots`);
+        const id = randomId();
+        const name = oneLine(d.name ?? "", 32) || "Helper Bot";
+        this.sql.exec("INSERT INTO bots (id, server_id, name, script, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?)", id, sid, name, STARTER_BOT, u.id, Date.now());
+        this.audit(sid, u.id, "bot_create", null, { name });
+        this.notifyBots(sid);
+        ws.send(JSON.stringify({ type: "bot_created", serverId: sid, id }));
+        return;
+      }
+      case "bot_check": {
+        // check a script without saving it
+        try { parseBot(String(d.script ?? "")); ws.send(JSON.stringify({ type: "bot_check", id: d.id, ok: true })); }
+        catch (e) { ws.send(JSON.stringify({ type: "bot_check", id: d.id, ok: false, error: e.message, line: e.line || null })); }
+        return;
+      }
+      case "bot_test": {
+        // try a script on a pretend message, without doing anything
+        const b = this.one("SELECT * FROM bots WHERE id = ?", String(d.id ?? ""));
+        if (!b || !this.isServerStaff(b.server_id, u.id)) return;
+        let handlers;
+        try { handlers = parseBot(String(d.script ?? b.script)); }
+        catch (e) { return ws.send(JSON.stringify({ type: "bot_test", id: b.id, error: e.message, actions: [] })); }
+        const firstText = this.one("SELECT id FROM server_channels WHERE server_id = ? AND (type IS NULL OR type = 'text') ORDER BY position LIMIT 1", b.server_id);
+        const ev = this.botEvent({ ...b, prefix: typeof d.prefix === "string" ? d.prefix.slice(0, 3) : b.prefix }, b.server_id,
+          { type: d.event === "join" ? "join" : "message", user: u, channel: this.botChannel(b.server_id, d.channel) || (firstText ? `ch:${firstText.id}` : null), text: clean(d.text, MAX_TEXT) });
+        const store = this.botStore(b.id);
+        const actions = [];
+        let error = null;
+        for (const type of ev.command ? ["command", "message"] : [ev.type]) {
+          const r = runBotScript(handlers, { ...ev, type }, store);
+          actions.push(...r.actions.filter((a) => a.type !== "save"));
+          if (r.error) { error = r.error; break; }
+        }
+        ws.send(JSON.stringify({ type: "bot_test", id: b.id, actions, error }));
+        return;
+      }
+      case "bot_update":
+      case "bot_token":
+      case "bot_delete": {
+        const b = this.one("SELECT * FROM bots WHERE id = ?", String(d.id ?? ""));
+        if (!b || !this.isServerStaff(b.server_id, u.id)) return err("only the server owner and mods can change bots");
+        if (d.type === "bot_delete") {
+          this.sql.exec("DELETE FROM bots WHERE id = ?", b.id);
+          this.sql.exec("DELETE FROM bot_store WHERE bot_id = ?", b.id);
+          this.audit(b.server_id, u.id, "bot_delete", null, { name: b.name });
+        } else if (d.type === "bot_token") {
+          const token = b64url(randomBytes(32)), secret = b64url(randomBytes(24));
+          this.sql.exec("UPDATE bots SET token_hash = ?, signing_secret = ? WHERE id = ?", await sha256hex(token), secret, b.id);
+          this.audit(b.server_id, u.id, "bot_token", null, { name: b.name });
+          ws.send(JSON.stringify({ type: "bot_secret", serverId: b.server_id, id: b.id, token: `${b.id}.${token}`, signingSecret: secret }));
+        } else {
+          const name = "name" in d ? oneLine(d.name, 32) || b.name : b.name;
+          const prefix = "prefix" in d ? String(d.prefix ?? "").trim().slice(0, 3) || "!" : b.prefix;
+          const enabled = "enabled" in d ? (d.enabled ? 1 : 0) : b.enabled;
+          let script = b.script;
+          if ("script" in d) {
+            script = String(d.script ?? "");
+            if (script.length > BOT_LIMITS.scriptChars) return err(`scripts can be up to ${BOT_LIMITS.scriptChars} characters`);
+            try { parseBot(script); } catch (e) { return ws.send(JSON.stringify({ type: "bot_check", id: b.id, ok: false, error: e.message, line: e.line || null, saving: true })); }
+          }
+          let eventsUrl = b.events_url;
+          if ("eventsUrl" in d) {
+            eventsUrl = botEventsUrl(d.eventsUrl);
+            if (eventsUrl === undefined) return err("the events URL must be an https:// address on the public internet");
+          }
+          this.sql.exec("UPDATE bots SET name = ?, prefix = ?, enabled = ?, script = ?, events_url = ?, last_error = CASE WHEN ? THEN NULL ELSE last_error END WHERE id = ?",
+            name, prefix, enabled, script, eventsUrl, "script" in d ? 1 : 0, b.id);
+          if ("script" in d && script !== b.script) this.audit(b.server_id, u.id, "bot_update", null, { name });
+          ws.send(JSON.stringify({ type: "bot_saved", id: b.id }));
+        }
+        this.notifyBots(b.server_id);
+        return;
+      }
       case "webhooks": {
         const sid = String(d.serverId ?? "");
         if (!this.isServerStaff(sid, u.id)) return;
@@ -3636,6 +3998,8 @@ export class Hub extends DurableObject {
         }
         this.sql.exec("DELETE FROM server_channels WHERE server_id = ?", s.id);
         this.deleteWebhooks("server_id = ?", s.id);
+        for (const bot of this.all("SELECT id FROM bots WHERE server_id = ?", s.id)) this.sql.exec("DELETE FROM bot_store WHERE bot_id = ?", bot.id);
+        this.sql.exec("DELETE FROM bots WHERE server_id = ?", s.id);
         this.sql.exec("DELETE FROM server_members WHERE server_id = ?", s.id);
         this.sql.exec("DELETE FROM member_roles WHERE server_id = ?", s.id);
         this.sql.exec("DELETE FROM server_roles WHERE server_id = ?", s.id);
