@@ -285,6 +285,15 @@ const SCHEMA = [
      idx INTEGER NOT NULL,
      data BLOB NOT NULL,
      PRIMARY KEY (media_id, idx))`,
+  `CREATE TABLE IF NOT EXISTS server_invites (
+     code TEXT PRIMARY KEY,
+     server_id TEXT NOT NULL,
+     created_by TEXT NOT NULL,
+     created_at INTEGER NOT NULL,
+     expires_at INTEGER,
+     max_uses INTEGER NOT NULL DEFAULT 0,
+     uses INTEGER NOT NULL DEFAULT 0,
+     label TEXT)`,
   `CREATE TABLE IF NOT EXISTS bots (
      id TEXT PRIMARY KEY,
      server_id TEXT NOT NULL,
@@ -349,7 +358,9 @@ const ADDED_COLUMNS = [
   ["server_members", "timeout_until", "INTEGER"], // timed out: can read but not post, react or talk
   ["messages", "forwarded", "TEXT"],
   ["messages", "webhook", "TEXT"],
-  ["media", "r2_key", "TEXT"], // the file lives in R2 under this key (copies share it); null = still in the database // {id, name, avatar}: posted by a server webhook (user_id is "wh:<id>") // {userId, ts, from} for a forwarded message
+  ["media", "r2_key", "TEXT"],
+  ["servers", "automod", "TEXT"], // AutoMod rules (JSON), see cleanAutomod()
+  ["server_members", "invite_code", "TEXT"], // which invite they joined with // the file lives in R2 under this key (copies share it); null = still in the database // {id, name, avatar}: posted by a server webhook (user_id is "wh:<id>") // {userId, ts, from} for a forwarded message
   ["media", "name", "TEXT"], // the file's name, for files that aren't pictures or sounds
   ["users", "activity", "TEXT"], // {type: playing | listening | watching, name, details, since, auto}
   ["servers", "welcome", "TEXT"], // {enabled, message, rules: [], requireAccept}
@@ -387,6 +398,27 @@ function findBlockedWord(text, words) {
 const MAX_ROLES_PER_SERVER = 25;
 const MAX_WEBHOOKS_PER_SERVER = 10;
 const MAX_BOTS_PER_SERVER = 5;
+const MAX_INVITES_PER_SERVER = 25;
+const INVITE_EXPIRY = [0, 1800, 3600, 21600, 43200, 86400, 604800]; // seconds; 0 = never
+const INVITE_USES = [0, 1, 5, 10, 25, 50, 100]; // 0 = no limit
+/** AutoMod settings, made safe (anything unknown is dropped) */
+function cleanAutomod(x) {
+  x = x && typeof x === "object" ? x : {};
+  const n = (v, lo, hi, d) => { const k = Math.round(Number(v)); return Number.isFinite(k) ? Math.max(lo, Math.min(hi, k)) : d; };
+  return {
+    spam: { on: !!x.spam?.on, count: n(x.spam?.count, 3, 20, 5), seconds: n(x.spam?.seconds, 3, 60, 5), dupes: n(x.spam?.dupes, 2, 10, 3) },
+    mentions: { on: !!x.mentions?.on, max: n(x.mentions?.max, 2, 50, 5) },
+    links: { on: !!x.links?.on, mode: x.links?.mode === "all" ? "all" : "invites",
+      allow: (Array.isArray(x.links?.allow) ? x.links.allow : []).map((d) => String(d ?? "").toLowerCase().trim().replace(/^https?:\/\//, "").replace(/\/.*$/, "")).filter((d) => /^[a-z0-9.-]{3,80}$/.test(d)).slice(0, 30) },
+    caps: { on: !!x.caps?.on, percent: n(x.caps?.percent, 50, 100, 70), min: n(x.caps?.min, 5, 100, 12) },
+    newMembers: { on: !!x.newMembers?.on, minutes: n(x.newMembers?.minutes, 1, 10080, 10) },
+    timeout: TIMEOUT_MINUTES.includes(Number(x.timeout)) ? Number(x.timeout) : 0,
+    exemptRoles: (Array.isArray(x.exemptRoles) ? x.exemptRoles : []).map(String).slice(0, 25),
+    logChannel: typeof x.logChannel === "string" && /^ch:[A-Za-z0-9_-]{1,40}$/.test(x.logChannel) ? x.logChannel : null,
+  };
+}
+const AUTOMOD_RULES = { spam: "sending messages too fast", dupes: "repeating the same message", mentions: "too many mentions", links: "links aren't allowed here",
+  invites: "invites to other servers aren't allowed here", caps: "too many capital letters", newMembers: "new members have to wait a little before posting" };
 const BOT_RUNS_PER_MINUTE = 60;
 const BOT_API_PER_MINUTE = 60;
 const STARTER_BOT = `// A new bot! Every block starts with "on". Use Insert above for ready-made pieces.
@@ -1161,8 +1193,113 @@ export class Hub extends DurableObject {
   newInvite() {
     for (;;) {
       const code = base32(randomBytes(5)).toLowerCase(); // 8 characters
-      if (!this.one("SELECT id FROM servers WHERE invite = ?", code)) return code;
+      if (!this.one("SELECT id FROM servers WHERE invite = ?", code) && !this.one("SELECT code FROM server_invites WHERE code = ?", code)) return code;
     }
+  }
+  /** an invite code -> {server, invite (null for the main link)} or {error} */
+  findInvite(code) {
+    code = String(code ?? "").trim().toLowerCase();
+    const s = this.one("SELECT * FROM servers WHERE invite = ?", code);
+    if (s) return { server: s, invite: null };
+    const inv = this.one("SELECT * FROM server_invites WHERE code = ?", code);
+    const sv = inv && this.one("SELECT * FROM servers WHERE id = ?", inv.server_id);
+    if (!sv) return { error: "that invite is invalid or has been reset 😕" };
+    if (inv.expires_at && inv.expires_at < Date.now()) return { error: "that invite has expired ⌛" };
+    if (inv.max_uses && inv.uses >= inv.max_uses) return { error: "that invite has been used up" };
+    return { server: sv, invite: inv };
+  }
+  invitesOf(serverId) {
+    const s = this.one("SELECT invite FROM servers WHERE id = ?", serverId);
+    const joinsBy = (code) => this.all("SELECT user_id, joined FROM server_members WHERE server_id = ? AND invite_code = ? ORDER BY joined DESC LIMIT 50", serverId, code).map((r) => ({ userId: r.user_id, joined: r.joined }));
+    const list = this.all("SELECT * FROM server_invites WHERE server_id = ? ORDER BY created_at DESC", serverId).map((i) => ({
+      code: i.code, createdBy: i.created_by, createdAt: i.created_at, expiresAt: i.expires_at, maxUses: i.max_uses, uses: i.uses, label: i.label || "",
+      expired: !!((i.expires_at && i.expires_at < Date.now()) || (i.max_uses && i.uses >= i.max_uses)), joins: joinsBy(i.code),
+    }));
+    return [{ code: s.invite, main: true, uses: this.one("SELECT COUNT(*) AS n FROM server_members WHERE server_id = ? AND invite_code = ?", serverId, s.invite).n, joins: joinsBy(s.invite) }, ...list];
+  }
+
+  // ---------- AutoMod ----------
+  automodOf(serverId) {
+    const raw = this.one("SELECT automod FROM servers WHERE id = ?", serverId)?.automod;
+    try { return cleanAutomod(raw ? JSON.parse(raw) : {}); } catch { return cleanAutomod({}); }
+  }
+  /** which rule (if any) this message breaks; staff and exempt roles are never checked */
+  automodCheck(u, channel, text) {
+    const sid = this.channelServer(channel);
+    if (!sid || this.isServerStaff(sid, u.id)) return null;
+    const am = this.automodOf(sid);
+    if (!am.spam.on && !am.mentions.on && !am.links.on && !am.caps.on && !am.newMembers.on) return null;
+    if (am.exemptRoles.length) {
+      const mine = this.all("SELECT role_id FROM member_roles WHERE server_id = ? AND user_id = ?", sid, u.id).map((r) => r.role_id);
+      if (mine.some((r) => am.exemptRoles.includes(r))) return null;
+    }
+    const now = Date.now();
+    if (am.newMembers.on) {
+      const m = this.one("SELECT joined FROM server_members WHERE server_id = ? AND user_id = ?", sid, u.id);
+      const wait = am.newMembers.minutes * 60_000;
+      const left = Math.max((m?.joined || 0) + wait, (u.created_at || 0) + wait) - now;
+      if (left > 0) return { rule: "newMembers", detail: `you can post in ${left > 60_000 ? `${Math.ceil(left / 60_000)} min` : `${Math.ceil(left / 1000)}s`}` };
+    }
+    if (am.spam.on) {
+      this.amHistory ??= new Map();
+      const key = `${sid}:${u.id}`;
+      const recent = (this.amHistory.get(key) || []).filter((x) => x.t > now - 30_000);
+      const inWindow = recent.filter((x) => x.t > now - am.spam.seconds * 1000).length;
+      const norm = text.toLowerCase().replace(/\s+/g, " ").trim();
+      const same = norm ? recent.filter((x) => x.text === norm).length : 0;
+      recent.push({ t: now, text: norm });
+      this.amHistory.set(key, recent.slice(-30));
+      if (inWindow >= am.spam.count) return { rule: "spam" };
+      if (norm.length > 1 && same + 1 >= am.spam.dupes) return { rule: "dupes" };
+    }
+    if (am.mentions.on) {
+      const n = new Set((text.match(/@[A-Za-z0-9_.]{2,32}/g) || []).map((x) => x.toLowerCase())).size;
+      if (n > am.mentions.max) return { rule: "mentions", detail: `max ${am.mentions.max}` };
+    }
+    if (am.links.on) {
+      const links = text.match(/\bhttps?:\/\/[^\s<>]+|\b(?:www\.)[^\s<>]+/gi) || [];
+      for (const l of links) {
+        let host = "";
+        try { host = new URL(/^https?:/i.test(l) ? l : `https://${l}`).hostname.toLowerCase(); } catch { continue; }
+        if (am.links.allow.some((d) => host === d || host.endsWith(`.${d}`))) continue;
+        const isInvite = /#invite\/|discord\.gg\/|discord(?:app)?\.com\/invite\//i.test(l);
+        if (am.links.mode === "all") return { rule: "links" };
+        if (isInvite) {
+          // invites to this same server are fine
+          const code = (l.match(/#invite\/([a-z0-9]+)/i) || [])[1];
+          if (code && (this.one("SELECT 1 AS x FROM servers WHERE id = ? AND invite = ?", sid, code.toLowerCase()) || this.one("SELECT 1 AS x FROM server_invites WHERE server_id = ? AND code = ?", sid, code.toLowerCase()))) continue;
+          return { rule: "invites" };
+        }
+      }
+    }
+    if (am.caps.on) {
+      const letters = text.replace(/https?:\/\/\S+|<:[^>]+>|@\S+/g, "").replace(/[^A-Za-z]/g, "");
+      if (letters.length >= am.caps.min && (letters.replace(/[^A-Z]/g, "").length / letters.length) * 100 >= am.caps.percent) return { rule: "caps" };
+    }
+    return null;
+  }
+  /** a message was blocked: tell the log channel, audit it, and maybe time them out */
+  automodHit(u, channel, hit, text) {
+    const sid = this.channelServer(channel);
+    const am = this.automodOf(sid);
+    const label = AUTOMOD_RULES[hit.rule] || hit.rule;
+    this.audit(sid, u.id, "automod", u.id, { rule: label, text: text.slice(0, 200) });
+    let timedOut = 0;
+    if (am.timeout && hit.rule !== "newMembers" && this.serverRole(sid, u.id) === "member") {
+      timedOut = am.timeout;
+      this.sql.exec("UPDATE server_members SET timeout_until = ? WHERE server_id = ? AND user_id = ?", Date.now() + am.timeout * 60_000, sid, u.id);
+      this.pushServer(sid);
+      this.enforceVoiceAccess();
+    }
+    if (am.logChannel && this.channelServer(am.logChannel) === sid) {
+      const ts = Date.now();
+      const id = `${ts.toString(36)}${b64url(randomBytes(6))}`;
+      const note = `🛡️ Blocked a message from @${u.username} in #${this.one("SELECT name FROM server_channels WHERE id = ?", this.baseOf(channel).slice(3))?.name || "?"}: ${label}${timedOut ? ` · timed out for ${timedOut} min` : ""}\n> ${text.slice(0, 300).replace(/\n/g, " ")}`;
+      this.sql.exec("INSERT INTO messages (id, channel, user_id, kind, text, ts, webhook) VALUES (?, ?, 'bot:automod', 'text', ?, ?, ?)",
+        id, am.logChannel, note, ts, JSON.stringify({ id: "automod", name: "AutoMod", avatar: null, bot: true }));
+      this.sendTo(am.logChannel, { type: "message", message: this.message(this.one("SELECT * FROM messages WHERE id = ?", id)) });
+    }
+    return `🛡️ AutoMod blocked that: ${label}${hit.detail ? ` (${hit.detail})` : ""}${timedOut ? `. You're timed out for ${timedOut} min` : ""}`;
   }
   static channelName(raw) {
     const name = String(raw ?? "").toLowerCase().trim().replace(/\s+/g, "-").replace(/^#/, "");
@@ -1986,6 +2123,7 @@ export class Hub extends DurableObject {
         this.deleteWebhooks("server_id = ?", sv.id);
         for (const bot of this.all("SELECT id FROM bots WHERE server_id = ?", sv.id)) this.sql.exec("DELETE FROM bot_store WHERE bot_id = ?", bot.id);
         this.sql.exec("DELETE FROM bots WHERE server_id = ?", sv.id);
+        this.sql.exec("DELETE FROM server_invites WHERE server_id = ?", sv.id);
         if (sv.icon) this.deleteMedia(sv.icon);
         this.sql.exec("DELETE FROM server_categories WHERE server_id = ?", sv.id);
         this.sql.exec("DELETE FROM servers WHERE id = ?", sv.id);
@@ -3151,6 +3289,8 @@ export class Hub extends DurableObject {
           }
         }
         if (this.tooFast(u.id)) return err("whoa, slow down there speedy 🐢");
+        const amHit = text ? this.automodCheck(u, channel, text) : null;
+        if (amHit) return ws.send(JSON.stringify({ type: "error", text: this.automodHit(u, channel, amHit, text), restore: { channel, text } }));
         let kind = "text";
         if (/^\/roll\b/i.test(text)) {
           const sides = Math.min(Math.max(parseInt(text.split(/\s+/)[1], 10) || 6, 2), 1000);
@@ -3188,6 +3328,8 @@ export class Hub extends DurableObject {
         let text = clean(d.text, u.turbo_since ? MAX_TEXT_TURBO : MAX_TEXT);
         if (!text || text === row.text) return;
         if (!this.staffHere(u, row.channel) && findBlockedWord(text, this.wordFilterFor(row.channel))) return err("that edit has a word that's blocked here 🚫");
+        const amEdit = this.automodCheck(u, row.channel, text);
+        if (amEdit && amEdit.rule !== "spam" && amEdit.rule !== "dupes") return err(this.automodHit(u, row.channel, amEdit, text));
         text = this.gateEmoji(u, text, row.channel);
         const edited = Date.now();
         this.sql.exec("UPDATE messages SET text = ?, edited = ? WHERE id = ?", text, edited, row.id);
@@ -3618,8 +3760,9 @@ export class Hub extends DurableObject {
 
       case "invite_info": {
         const code = String(d.code ?? "").trim().toLowerCase();
-        const s = this.one("SELECT * FROM servers WHERE invite = ?", code);
-        if (!s) return ws.send(JSON.stringify({ type: "invite_info", code, error: "that invite is invalid or has been reset 😕" }));
+        const found = this.findInvite(code);
+        const s = found.server;
+        if (!s) return ws.send(JSON.stringify({ type: "invite_info", code, error: found.error }));
         const members = this.one("SELECT COUNT(*) AS n FROM server_members WHERE server_id = ?", s.id).n;
         const joined = !!this.one("SELECT 1 AS x FROM server_members WHERE server_id = ? AND user_id = ?", s.id, u.id);
         ws.send(JSON.stringify({ type: "invite_info", code, server: { id: s.id, name: s.name, members, icon: s.icon ? `/api/media/${s.icon}` : null }, joined }));
@@ -3627,13 +3770,16 @@ export class Hub extends DurableObject {
       }
 
       case "server_join": {
-        const s = this.one("SELECT * FROM servers WHERE invite = ?", String(d.code ?? "").trim().toLowerCase());
-        if (!s) return err("that invite is invalid or has been reset 😕");
+        const found = this.findInvite(d.code);
+        const s = found.server;
+        if (!s) return err(found.error);
         if (this.one("SELECT 1 AS x FROM server_bans WHERE server_id = ? AND user_id = ?", s.id, u.id)) return err(`you're banned from ${s.name} 🚫`);
         if (!this.one("SELECT 1 AS x FROM server_members WHERE server_id = ? AND user_id = ?", s.id, u.id)) {
           const joined = this.one("SELECT COUNT(*) AS n FROM server_members WHERE user_id = ?", u.id).n;
           if (joined >= MAX_SERVERS_JOINED) return err(`you're in ${MAX_SERVERS_JOINED} servers already`);
-          this.sql.exec("INSERT INTO server_members (server_id, user_id, joined) VALUES (?, ?, ?)", s.id, u.id, Date.now());
+          const usedCode = found.invite ? found.invite.code : s.invite;
+          this.sql.exec("INSERT INTO server_members (server_id, user_id, joined, invite_code) VALUES (?, ?, ?, ?)", s.id, u.id, Date.now(), usedCode);
+          if (found.invite) this.sql.exec("UPDATE server_invites SET uses = uses + 1 WHERE code = ?", found.invite.code);
           this.pushServer(s.id);
           const first = this.one("SELECT id FROM server_channels WHERE server_id = ? ORDER BY position LIMIT 1", s.id);
           if (first) this.systemNote(`ch:${first.id}`, u.id, "joined the server 👋");
@@ -3788,6 +3934,49 @@ export class Hub extends DurableObject {
         return;
       }
 
+      case "automod_get": {
+        const sid = String(d.serverId ?? "");
+        if (!this.isServerStaff(sid, u.id)) return;
+        ws.send(JSON.stringify({ type: "automod", serverId: sid, automod: this.automodOf(sid) }));
+        return;
+      }
+      case "automod_save": {
+        const sid = String(d.serverId ?? "");
+        if (!this.isServerStaff(sid, u.id)) return err("only the server owner and mods can change AutoMod");
+        const am = cleanAutomod(d.automod);
+        if (am.logChannel && this.channelServer(am.logChannel) !== sid) am.logChannel = null;
+        this.sql.exec("UPDATE servers SET automod = ? WHERE id = ?", JSON.stringify(am), sid);
+        this.audit(sid, u.id, "automod_update");
+        ws.send(JSON.stringify({ type: "automod", serverId: sid, automod: am, saved: true }));
+        return;
+      }
+      case "invites": {
+        const sid = String(d.serverId ?? "");
+        if (!this.isServerStaff(sid, u.id)) return;
+        ws.send(JSON.stringify({ type: "invites", serverId: sid, list: this.invitesOf(sid) }));
+        return;
+      }
+      case "invite_create": {
+        const sid = String(d.serverId ?? "");
+        if (!this.isServerStaff(sid, u.id)) return err("only the server owner and mods can make invites");
+        if (this.one("SELECT COUNT(*) AS n FROM server_invites WHERE server_id = ?", sid).n >= MAX_INVITES_PER_SERVER) return err(`servers can have up to ${MAX_INVITES_PER_SERVER} extra invites (delete old ones)`);
+        const expires = INVITE_EXPIRY.includes(Number(d.expiresIn)) ? Number(d.expiresIn) : 86400;
+        const uses = INVITE_USES.includes(Number(d.maxUses)) ? Number(d.maxUses) : 0;
+        const code = this.newInvite();
+        this.sql.exec("INSERT INTO server_invites (code, server_id, created_by, created_at, expires_at, max_uses, label) VALUES (?, ?, ?, ?, ?, ?, ?)",
+          code, sid, u.id, Date.now(), expires ? Date.now() + expires * 1000 : null, uses, oneLine(d.label ?? "", 40) || null);
+        this.audit(sid, u.id, "invite_create", null, { name: oneLine(d.label ?? "", 40) || code });
+        ws.send(JSON.stringify({ type: "invites", serverId: sid, list: this.invitesOf(sid), created: code }));
+        return;
+      }
+      case "invite_delete": {
+        const inv = this.one("SELECT * FROM server_invites WHERE code = ?", String(d.code ?? ""));
+        if (!inv || !this.isServerStaff(inv.server_id, u.id)) return;
+        this.sql.exec("DELETE FROM server_invites WHERE code = ?", inv.code);
+        this.audit(inv.server_id, u.id, "invite_delete", null, { name: inv.label || inv.code });
+        ws.send(JSON.stringify({ type: "invites", serverId: inv.server_id, list: this.invitesOf(inv.server_id) }));
+        return;
+      }
       case "bots": {
         const sid = String(d.serverId ?? "");
         if (!this.isServerStaff(sid, u.id)) return;
@@ -4103,6 +4292,7 @@ export class Hub extends DurableObject {
         this.deleteWebhooks("server_id = ?", s.id);
         for (const bot of this.all("SELECT id FROM bots WHERE server_id = ?", s.id)) this.sql.exec("DELETE FROM bot_store WHERE bot_id = ?", bot.id);
         this.sql.exec("DELETE FROM bots WHERE server_id = ?", s.id);
+        this.sql.exec("DELETE FROM server_invites WHERE server_id = ?", s.id);
         this.sql.exec("DELETE FROM server_members WHERE server_id = ?", s.id);
         this.sql.exec("DELETE FROM member_roles WHERE server_id = ?", s.id);
         this.sql.exec("DELETE FROM server_roles WHERE server_id = ?", s.id);

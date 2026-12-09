@@ -815,6 +815,14 @@
       case "server_bans":
         renderServerBans(m);
         break;
+      case "automod":
+        renderAutomod(m);
+        if (m.saved) toast("AutoMod saved 🛡️");
+        break;
+      case "invites":
+        renderInvites(m);
+        if (m.created) { copyText(`${location.origin}/#invite/${m.created}`); toast("new invite link copied 🔗"); }
+        break;
       case "bots":
         S.bots.set(m.serverId, m.list);
         botsChanged(m.serverId);
@@ -1690,7 +1698,9 @@
       isStaff(sv) ? emojiManager(sv, "sounds") : null,
       h("div", { class: "btn-row", style: { margin: "4px 0 14px" } }, h("button", { class: "btn", onclick: () => auditDialog(sv.id, `${sv.name}: Audit Log`) }, ic("menu"), "Audit Log"),
         isStaff(sv) ? h("button", { class: "btn", onclick: () => webhooksDialog(sv) }, ic("hook"), "Webhooks") : null,
-        isStaff(sv) ? h("button", { class: "btn", onclick: () => botsDialog(sv) }, ic("bot"), "Bots") : null),
+        isStaff(sv) ? h("button", { class: "btn", onclick: () => botsDialog(sv) }, ic("bot"), "Bots") : null,
+        isStaff(sv) ? h("button", { class: "btn", onclick: () => automodDialog(sv) }, ic("shield"), "AutoMod") : null,
+        isStaff(sv) ? h("button", { class: "btn", onclick: () => invitesDialog(sv) }, ic("link"), "Invites") : null),
       h("div", { class: "field-label", text: `Members — ${sv.members.length}` }), members,
       h("div", { class: "field-label", style: { marginTop: "14px" }, text: "Bans" }), bans,
     ].filter(Boolean), owner
@@ -1876,6 +1886,109 @@
       }
     });
     inp.click();
+  }
+
+  // ---------- Shield: AutoMod ----------
+  let automodFor = null;
+  function automodDialog(sv) {
+    automodFor = sv.id;
+    send({ type: "automod_get", serverId: sv.id });
+    modal(`${sv.name}: AutoMod`, [
+      h("div", { class: "bots-hero shield-hero" }, h("div", { class: "bots-hero-ic" }, ic("shield")),
+        h("div", {}, h("b", { text: "Keep chat clean automatically" }),
+          h("p", { text: "AutoMod stops messages that break your rules before anyone sees them, and tells the sender why. The owner and mods are never blocked." }))),
+      h("div", { id: "automod-box" }, h("p", { class: "hint", text: "loading…" })),
+    ], [{ text: "Cancel", run: () => { automodFor = null; } }, { text: "Save", cls: "brand", run: () => { saveAutomod(sv); return false; } }], { wide: true });
+  }
+  function renderAutomod(m) {
+    const box = $("#automod-box");
+    const sv = S.servers.get(m.serverId);
+    if (!box || automodFor !== m.serverId || !sv) return;
+    const am = m.automod;
+    const num = (key, val, min, max) => h("input", { class: "input am-num", type: "number", min, max, value: val, dataset: { key } });
+    const sw = (key, on) => h("input", { type: "checkbox", class: "switch", checked: on, dataset: { key } });
+    const rule = (key, icon, title, desc, on, extra) => h("div", { class: "am-rule" + (on ? " on" : "") },
+      h("div", { class: "am-ic" }, ic(icon)),
+      h("div", { class: "am-text" }, h("b", { text: title }), h("p", { text: desc }), extra ? h("div", { class: "am-extra" }, ...extra) : null),
+      Object.assign(sw(`${key}.on`, on), { onchange: (e) => e.target.closest(".am-rule").classList.toggle("on", e.target.checked) }));
+    const linkMode = h("select", { class: "input", dataset: { key: "links.mode" } },
+      h("option", { value: "invites", text: "Only invites to other servers", selected: am.links.mode === "invites" }),
+      h("option", { value: "all", text: "All links", selected: am.links.mode === "all" }));
+    const allow = h("input", { class: "input", placeholder: "allowed sites, e.g. youtube.com, tenor.com", value: am.links.allow.join(", "), dataset: { key: "links.allow" } });
+    const textChannels = (sv.channels || []).filter((c) => (c.type || "text") === "text");
+    const logCh = h("select", { class: "input", dataset: { key: "logChannel" } }, h("option", { value: "", text: "Don't post (audit log only)" }),
+      ...textChannels.map((c) => h("option", { value: c.key, text: `#${c.name}`, selected: am.logChannel === c.key })));
+    const timeout = h("select", { class: "input", dataset: { key: "timeout" } },
+      ...[[0, "Just block the message"], [1, "…and time out for 1 min"], [5, "…and time out for 5 min"], [10, "…and time out for 10 min"], [60, "…and time out for 1 hour"], [1440, "…and time out for 1 day"]]
+        .map(([v, t]) => h("option", { value: v, text: t, selected: am.timeout === v })));
+    const exempt = h("div", { class: "am-roles" }, ...(sv.roles || []).map((r) => h("label", { class: "am-role" },
+      h("input", { type: "checkbox", value: r.id, checked: am.exemptRoles.includes(r.id), dataset: { key: "exempt" } }), h("span", { text: `@${r.name}`, style: r.color ? { color: r.color } : {} }))));
+    fill(box,
+      rule("spam", "zap", "Spam", "Too many messages too quickly, or the same message over and over.", am.spam.on,
+        [h("span", { text: "More than" }), num("spam.count", am.spam.count, 3, 20), h("span", { text: "messages in" }), num("spam.seconds", am.spam.seconds, 3, 60), h("span", { text: "seconds, or the same message" }), num("spam.dupes", am.spam.dupes, 2, 10), h("span", { text: "times" })]),
+      rule("mentions", "at", "Mass mentions", "Messages that @mention lots of people at once.", am.mentions.on,
+        [h("span", { text: "More than" }), num("mentions.max", am.mentions.max, 2, 50), h("span", { text: "different @mentions" })]),
+      rule("links", "link", "Links", "Stop invites to other servers, or every link (with a list of allowed sites).", am.links.on, [linkMode, allow]),
+      rule("caps", "type", "ALL CAPS", "Messages that are mostly capital letters.", am.caps.on,
+        [num("caps.percent", am.caps.percent, 50, 100), h("span", { text: "% capitals, in messages with at least" }), num("caps.min", am.caps.min, 5, 100), h("span", { text: "letters" })]),
+      rule("newMembers", "clock", "New member wait", "Brand-new members (and brand-new accounts) wait before they can post. Stops raids.", am.newMembers.on,
+        [h("span", { text: "Wait" }), num("newMembers.minutes", am.newMembers.minutes, 1, 10080), h("span", { text: "minutes" })]),
+      h("h3", { text: "When AutoMod blocks something" }),
+      field("Action", timeout), field("Post a note in", logCh),
+      sv.roles?.length ? h("div", { class: "field" }, h("span", { class: "field-label", text: "Roles AutoMod ignores" }), exempt) : null);
+  }
+  function saveAutomod(sv) {
+    const box = $("#automod-box");
+    if (!box) return;
+    const am = { spam: {}, mentions: {}, links: {}, caps: {}, newMembers: {}, exemptRoles: [] };
+    for (const el of box.querySelectorAll("[data-key]")) {
+      const key = el.dataset.key;
+      if (key === "exempt") { if (el.checked) am.exemptRoles.push(el.value); continue; }
+      const val = el.type === "checkbox" ? el.checked : key === "links.allow" ? el.value.split(/[\s,]+/).filter(Boolean) : el.type === "number" || key === "timeout" ? Number(el.value) : el.value || null;
+      const [a, b] = key.split(".");
+      if (b) am[a][b] = val; else am[a] = val;
+    }
+    send({ type: "automod_save", serverId: sv.id, automod: am });
+  }
+
+  // ---------- Shield: invites ----------
+  let invitesFor = null;
+  const INVITE_EXPIRY = [[1800, "30 minutes"], [3600, "1 hour"], [21600, "6 hours"], [43200, "12 hours"], [86400, "1 day"], [604800, "7 days"], [0, "Never"]];
+  const INVITE_USES = [[0, "No limit"], [1, "1 use"], [5, "5 uses"], [10, "10 uses"], [25, "25 uses"], [50, "50 uses"], [100, "100 uses"]];
+  function invitesDialog(sv) {
+    invitesFor = sv.id;
+    send({ type: "invites", serverId: sv.id });
+    const expiry = h("select", { class: "input" }, ...INVITE_EXPIRY.map(([v, t]) => h("option", { value: v, text: t, selected: v === 86400 })));
+    const uses = h("select", { class: "input" }, ...INVITE_USES.map(([v, t]) => h("option", { value: v, text: t })));
+    const label = h("input", { class: "input", maxlength: 40, placeholder: "label (optional), e.g. School friends" });
+    modal(`${sv.name}: Invites`, [
+      h("div", { class: "invite-maker" },
+        field("Expires after", expiry), field("Max uses", uses), field("Label", label),
+        h("button", { class: "btn brand", onclick: () => send({ type: "invite_create", serverId: sv.id, expiresIn: Number(expiry.value), maxUses: Number(uses.value), label: label.value }) }, ic("plus"), "Make Invite")),
+      h("div", { id: "invite-list", class: "hook-list" }, h("p", { class: "hint", text: "loading…" })),
+    ], [{ text: "Done", cls: "brand", run: () => { invitesFor = null; } }], { wide: true });
+  }
+  function renderInvites(m) {
+    const box = $("#invite-list");
+    if (!box || invitesFor !== m.serverId) return;
+    const left = (t) => { const ms = t - Date.now(); return ms <= 0 ? "expired" : ms < 3600e3 ? `${Math.ceil(ms / 60e3)} min left` : ms < 86400e3 ? `${Math.round(ms / 3600e3)} h left` : `${Math.round(ms / 86400e3)} days left`; };
+    fill(box, ...m.list.map((inv) => {
+      const link = `${location.origin}/#invite/${inv.code}`;
+      const who = inv.joins.map((j) => nameOf(userOf(j.userId)));
+      return h("div", { class: "invite-row" + (inv.expired ? " expired" : "") },
+        h("div", { class: "invite-main" },
+          h("div", { class: "invite-title" }, h("b", { text: inv.main ? "Main invite link" : inv.label || inv.code }), inv.main ? h("span", { class: "ok-pill", text: "never expires" }) : null, inv.expired ? h("span", { class: "bot-err-mini", text: "used up or expired" }) : null),
+          h("code", { class: "invite-code", text: link }),
+          h("div", { class: "hint", text: [
+            `${inv.uses}${inv.maxUses ? ` / ${inv.maxUses}` : ""} joined`,
+            inv.main ? null : inv.expiresAt ? left(inv.expiresAt) : "never expires",
+            inv.createdBy ? `made by ${nameOf(userOf(inv.createdBy))}` : null,
+          ].filter(Boolean).join(" · ") }),
+          who.length ? h("div", { class: "invite-who", text: `Joined with it: ${who.slice(0, 12).join(", ")}${who.length > 12 ? ` and ${who.length - 12} more` : ""}` }) : null),
+        h("div", { class: "btn-row" },
+          h("button", { class: "btn small-btn", onclick: () => copyText(link).then(() => toast("invite link copied 🔗")) }, ic("copy"), "Copy"),
+          inv.main ? null : h("button", { class: "btn small-btn outline-danger", onclick: () => send({ type: "invite_delete", code: inv.code }) }, ic("trash"))));
+    }));
   }
 
   // ---------- bots: TMC Script in Server Settings, plus the Bot API ----------
@@ -2672,6 +2785,7 @@ def tmc():
     layout: "rearranged the channels", server_rename: "renamed the server", invite_reset: "reset the invite link", word_filter: "changed the word filter",
     message_delete: "deleted a message from", emoji_add: "added an emoji", emoji_remove: "removed an emoji", sticker_add: "added a sticker",
     sticker_remove: "removed a sticker", sound_add: "added a sound", sound_remove: "removed a sound",
+    automod: "was stopped by AutoMod:", automod_update: "changed AutoMod", invite_create: "made an invite", invite_delete: "deleted an invite",
     bot_create: "added a bot", bot_update: "changed a bot's script", bot_delete: "removed a bot", bot_token: "made a new Bot API token for",
     webhook_create: "made a webhook", webhook_update: "edited a webhook", webhook_reset: "reset a webhook's URL", webhook_delete: "deleted a webhook",
     admin_ban: "banned from TMC Chatz:", admin_unban: "unbanned from TMC Chatz:", admin_add: "made an admin:", admin_remove: "removed admin from",
@@ -2691,6 +2805,7 @@ def tmc():
       if (d.category) bits.push(d.category);
       if (d.name) bits.push(e.action.startsWith("emoji") ? `:${d.name}:` : e.action.startsWith("webhook") ? `🪝 ${d.name}` : e.action.startsWith("bot") ? `🤖 ${d.name}` : d.name);
       if (d.bot) bits.push(`by 🤖 ${d.bot}`);
+      if (d.rule) bits.push(`🛡️ ${d.rule}`);
       if (d.from) bits.push(`${d.from} → ${d.to}`);
       if (d.minutes) bits.push(d.minutes >= 1440 ? `${d.minutes / 1440} day${d.minutes === 1440 ? "" : "s"}` : d.minutes >= 60 ? "1 hour" : `${d.minutes} min`);
       if (d.text) bits.push(`“${d.text.slice(0, 80)}”`);

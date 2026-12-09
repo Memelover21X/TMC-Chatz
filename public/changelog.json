@@ -1,6 +1,17 @@
 {
   "releases": [
     {
+      "version": "4.3.0",
+      "name": "Shield",
+      "date": "December 2026",
+      "items": [
+        "AutoMod: Server Settings → AutoMod blocks spam, repeated messages, mass @mentions, links or invites to other servers, and ALL CAPS before anyone sees them",
+        "New member wait: brand-new members and accounts wait a few minutes before posting, to stop raids",
+        "AutoMod can also time people out, post a note in a log channel, and skip roles you choose",
+        "Invites: make invite links that expire or have a use limit, with labels, and see who joined with each one"
+      ]
+    },
+    {
       "version": "4.2.0",
       "name": "Warehouse",
       "date": "December 2026",
