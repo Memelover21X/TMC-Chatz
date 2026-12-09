@@ -285,6 +285,11 @@ const SCHEMA = [
      idx INTEGER NOT NULL,
      data BLOB NOT NULL,
      PRIMARY KEY (media_id, idx))`,
+  `CREATE TABLE IF NOT EXISTS server_member_log (
+     server_id TEXT NOT NULL,
+     user_id TEXT NOT NULL,
+     action TEXT NOT NULL,
+     at INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS server_invites (
      code TEXT PRIMARY KEY,
      server_id TEXT NOT NULL,
@@ -1257,6 +1262,61 @@ export class Hub extends DurableObject {
     return [{ code: s.invite, main: true, uses: this.one("SELECT COUNT(*) AS n FROM server_members WHERE server_id = ? AND invite_code = ?", serverId, s.invite).n, joins: joinsBy(s.invite) }, ...list];
   }
 
+  // ---------- Insights (owners & mods) ----------
+  logMember(serverId, userId, action) {
+    this.sql.exec("INSERT INTO server_member_log (server_id, user_id, action, at) VALUES (?, ?, ?, ?)", serverId, userId, action, Date.now());
+    // keep about a year
+    if (Math.random() < 0.02) this.sql.exec("DELETE FROM server_member_log WHERE at < ?", Date.now() - 365 * 86400e3);
+  }
+  /** numbers for the last 30 days. tzOffset: the viewer's offset in minutes (Date.getTimezoneOffset), so days match theirs */
+  insightsOf(serverId, tzOffset = 0) {
+    const DAY = 86_400_000, DAYS = 30;
+    const shift = -Math.max(-840, Math.min(840, Number(tzOffset) || 0)) * 60_000; // local = utc + shift
+    const today = Math.floor((Date.now() + shift) / DAY);
+    const since = (today - DAYS + 1) * DAY - shift;
+    const chans = this.all("SELECT id, name, type FROM server_channels WHERE server_id = ?", serverId);
+    const keys = chans.map((c) => `ch:${c.id}`);
+    const threads = keys.length ? this.all(`SELECT id, name, channel FROM threads WHERE channel IN (${keys.map(() => "?").join(",")})`, ...keys) : [];
+    const all = [...keys, ...threads.map((t) => `t:${t.id}`)];
+    const where = all.length ? `channel IN (${all.map(() => "?").join(",")})` : "0";
+    const human = "user_id NOT LIKE 'bot:%' AND user_id NOT LIKE 'wh:%'";
+    const day = (t) => Math.floor((t + shift) / DAY) - (today - DAYS + 1);
+    // messages per day
+    const perDay = Array(DAYS).fill(0);
+    for (const r of this.all(`SELECT CAST((ts + ?) / ${DAY} AS INTEGER) AS d, COUNT(*) AS n FROM messages WHERE ${where} AND ts >= ? AND ${human} GROUP BY d`, shift, ...all, since)) {
+      const i = r.d - (today - DAYS + 1);
+      if (i >= 0 && i < DAYS) perDay[i] += r.n;
+    }
+    // busiest channels and most active members
+    const name = (key) => key.startsWith("t:") ? `🧵 ${threads.find((t) => `t:${t.id}` === key)?.name || "thread"}` : `#${chans.find((c) => `ch:${c.id}` === key)?.name || "?"}`;
+    const channels = this.all(`SELECT channel, COUNT(*) AS n FROM messages WHERE ${where} AND ts >= ? AND ${human} GROUP BY channel ORDER BY n DESC LIMIT 8`, ...all, since).map((r) => ({ key: r.channel, name: name(r.channel), n: r.n }));
+    const people = this.all(`SELECT user_id, COUNT(*) AS n FROM messages WHERE ${where} AND ts >= ? AND ${human} AND kind != 'action' GROUP BY user_id ORDER BY n DESC LIMIT 8`, ...all, since).map((r) => ({ userId: r.user_id, n: r.n }));
+    const activeWeek = this.one(`SELECT COUNT(DISTINCT user_id) AS n FROM messages WHERE ${where} AND ts >= ? AND ${human}`, ...all, Date.now() - 7 * DAY).n;
+    // joins and leaves per day: the log, plus members who joined before the log started
+    const joins = Array(DAYS).fill(0), leaves = Array(DAYS).fill(0);
+    const firstLog = this.one("SELECT MIN(at) AS t FROM server_member_log WHERE server_id = ?", serverId).t ?? Infinity;
+    for (const r of this.all("SELECT action, at FROM server_member_log WHERE server_id = ? AND at >= ?", serverId, since)) {
+      const i = day(r.at);
+      if (i < 0 || i >= DAYS) continue;
+      if (r.action === "join") joins[i]++; else leaves[i]++;
+    }
+    for (const r of this.all("SELECT joined FROM server_members WHERE server_id = ? AND joined >= ? AND joined < ?", serverId, since, firstLog)) {
+      const i = day(r.joined);
+      if (i >= 0 && i < DAYS) joins[i]++;
+    }
+    const recentLeaves = this.all("SELECT user_id, action, at FROM server_member_log WHERE server_id = ? AND action != 'join' ORDER BY at DESC LIMIT 10", serverId)
+      .map((r) => ({ userId: r.user_id, how: r.action, at: r.at }));
+    const members = this.all("SELECT user_id FROM server_members WHERE server_id = ?", serverId).map((r) => r.user_id);
+    const online = members.map((id) => this.user(id)).filter((x) => x && this.presence(x) !== "offline").length;
+    const sum = (a, from, to) => a.slice(from, to).reduce((x, y) => x + y, 0);
+    return {
+      serverId, days: DAYS, firstDay: (today - DAYS + 1) * DAY - shift, // the first day's start, as a timestamp
+      totals: { members: members.length, online, activeWeek, messagesWeek: sum(perDay, DAYS - 7, DAYS), messagesPrevWeek: sum(perDay, DAYS - 14, DAYS - 7),
+        joinedWeek: sum(joins, DAYS - 7, DAYS), leftWeek: sum(leaves, DAYS - 7, DAYS) },
+      perDay, joins, leaves, channels, people, recentLeaves,
+    };
+  }
+
   // ---------- AutoMod ----------
   automodOf(serverId) {
     const raw = this.one("SELECT automod FROM servers WHERE id = ?", serverId)?.automod;
@@ -2173,6 +2233,7 @@ export class Hub extends DurableObject {
       }
     }
     const servers = this.all("SELECT server_id FROM server_members WHERE user_id = ?", id).map((r) => r.server_id);
+    for (const sid of servers) this.logMember(sid, id, "leave");
     this.sql.exec("DELETE FROM server_members WHERE user_id = ?", id);
     this.sql.exec("DELETE FROM member_roles WHERE user_id = ?", id);
     // group chats you're in
@@ -3917,6 +3978,7 @@ export class Hub extends DurableObject {
           const usedCode = found.invite ? found.invite.code : s.invite;
           this.sql.exec("INSERT INTO server_members (server_id, user_id, joined, invite_code) VALUES (?, ?, ?, ?)", s.id, u.id, Date.now(), usedCode);
           if (found.invite) this.sql.exec("UPDATE server_invites SET uses = uses + 1 WHERE code = ?", found.invite.code);
+          this.logMember(s.id, u.id, "join");
           this.pushServer(s.id);
           const first = this.one("SELECT id FROM server_channels WHERE server_id = ? ORDER BY position LIMIT 1", s.id);
           if (first) this.systemNote(`ch:${first.id}`, u.id, "joined the server 👋");
@@ -4006,6 +4068,7 @@ export class Hub extends DurableObject {
         if (s.owner_id === u.id) return err("you own this server: delete it instead (or it'd have no owner)");
         this.sql.exec("DELETE FROM server_members WHERE server_id = ? AND user_id = ?", s.id, u.id);
         this.sql.exec("DELETE FROM member_roles WHERE server_id = ? AND user_id = ?", s.id, u.id);
+        this.logMember(s.id, u.id, "leave");
         this.pushServer(s.id, [u.id]);
         this.enforceVoiceAccess();
         return;
@@ -4028,6 +4091,7 @@ export class Hub extends DurableObject {
         if (theirs) {
           this.sql.exec("DELETE FROM server_members WHERE server_id = ? AND user_id = ?", sid, who);
           this.sql.exec("DELETE FROM member_roles WHERE server_id = ? AND user_id = ?", sid, who);
+          this.logMember(sid, who, d.type === "server_ban" ? "ban" : "kick");
         }
         this.audit(sid, u.id, d.type === "server_ban" ? "ban" : "kick", who, d.reason ? { reason: oneLine(d.reason, 200) } : null);
         this.pushServer(sid, theirs ? [who] : []);
@@ -4112,6 +4176,12 @@ export class Hub extends DurableObject {
         this.audit(null, u.id, d.hidden ? "discover_hide" : "discover_unhide", null, { name: s.name });
         this.pushServer(s.id);
         ws.send(JSON.stringify({ type: "toast", text: d.hidden ? `${s.name} is off Discover` : `${s.name} is back in Discover` }));
+        return;
+      }
+      case "insights": {
+        const sid = String(d.serverId ?? "");
+        if (!this.isServerStaff(sid, u.id)) return;
+        ws.send(JSON.stringify({ type: "insights", ...this.insightsOf(sid, d.tzOffset) }));
         return;
       }
       case "automod_get": {
@@ -4495,6 +4565,7 @@ export class Hub extends DurableObject {
         for (const bot of this.all("SELECT id FROM bots WHERE server_id = ?", s.id)) this.sql.exec("DELETE FROM bot_store WHERE bot_id = ?", bot.id);
         this.sql.exec("DELETE FROM bots WHERE server_id = ?", s.id);
         this.sql.exec("DELETE FROM server_invites WHERE server_id = ?", s.id);
+        this.sql.exec("DELETE FROM server_member_log WHERE server_id = ?", s.id);
         this.sql.exec("DELETE FROM server_members WHERE server_id = ?", s.id);
         this.sql.exec("DELETE FROM member_roles WHERE server_id = ?", s.id);
         this.sql.exec("DELETE FROM server_roles WHERE server_id = ?", s.id);

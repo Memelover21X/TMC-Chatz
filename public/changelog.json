@@ -1,6 +1,16 @@
 {
   "releases": [
     {
+      "version": "4.4.4",
+      "name": "New Mark",
+      "date": "December 2026",
+      "items": [
+        "Server Insights for owners and mods: members, messages this week, active people, joins and leaves",
+        "Charts of messages per day and joins vs leaves over 30 days (hover for numbers, or show them as a table)",
+        "Busiest channels, most active members, and who's left recently"
+      ]
+    },
+    {
       "version": "4.4.3",
       "name": "New Mark",
       "date": "December 2026",

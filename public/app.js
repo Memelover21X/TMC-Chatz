@@ -819,6 +819,9 @@
       case "discover":
         renderDiscover(m);
         break;
+      case "insights":
+        renderInsights(m);
+        break;
       case "toast":
         toast(m.text);
         break;
@@ -1720,6 +1723,7 @@
         isStaff(sv) ? h("button", { class: "btn", onclick: () => webhooksDialog(sv) }, ic("hook"), "Webhooks") : null,
         isStaff(sv) ? h("button", { class: "btn", onclick: () => botsDialog(sv) }, ic("bot"), "Bots") : null,
         isStaff(sv) ? h("button", { class: "btn", onclick: () => automodDialog(sv) }, ic("shield"), "AutoMod") : null,
+        isStaff(sv) ? h("button", { class: "btn", onclick: () => insightsDialog(sv) }, ic("chart"), "Insights") : null,
         isStaff(sv) ? h("button", { class: "btn", onclick: () => invitesDialog(sv) }, ic("link"), "Invites") : null),
       h("div", { class: "field-label", text: `Members — ${sv.members.length}` }), members,
       h("div", { class: "field-label", style: { marginTop: "14px" }, text: "Bans" }), bans,
@@ -1906,6 +1910,90 @@
       }
     });
     inp.click();
+  }
+
+  // ---------- Insights: how a server is doing (owners & mods) ----------
+  let insightsFor = null;
+  function insightsDialog(sv) {
+    insightsFor = sv.id;
+    send({ type: "insights", serverId: sv.id, tzOffset: new Date().getTimezoneOffset() });
+    modal(`${sv.name}: Insights`, [h("div", { id: "insights", class: "insights viz-root" }, h("p", { class: "hint", text: "adding things up…" }))],
+      [{ text: "Close", cls: "brand", run: () => { insightsFor = null; } }], { wide: true });
+  }
+  const dayLabel = (first, i, opts = { day: "numeric", month: "short" }) => new Date(first + i * 86400e3 + 12 * 3600e3).toLocaleDateString(undefined, opts);
+  /** a column chart (one or two series, grouped), drawn as SVG with a hover tooltip */
+  function columnChart({ series, first, label }) {
+    const n = series[0].values.length, W = 640, H = 170, padL = 32, padB = 22, padT = 8;
+    const max = Math.max(1, ...series.flatMap((s) => s.values));
+    const nice = (() => { const step = 10 ** Math.floor(Math.log10(max)); for (const m of [1, 2, 2.5, 5, 10]) if (m * step >= max) return m * step; return max; })();
+    const slot = (W - padL) / n, groupW = slot - 3, barW = Math.max(2, (groupW - (series.length - 1) * 2) / series.length);
+    const y = (v) => padT + (H - padT - padB) * (1 - v / nice);
+    const ns = "http://www.w3.org/2000/svg";
+    const el = (tag, attrs) => { const e = document.createElementNS(ns, tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); return e; };
+    const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, class: "chart", role: "img", "aria-label": label });
+    for (const t of [0, nice / 2, nice].filter((v) => Number.isInteger(v))) {
+      svg.append(el("line", { x1: padL, x2: W, y1: y(t), y2: y(t), class: "grid" }));
+      const tx = el("text", { x: padL - 6, y: y(t) + 4, class: "axis", "text-anchor": "end" }); tx.textContent = Math.round(t); svg.append(tx);
+    }
+    for (let i = 0; i < n; i += 7) { const tx = el("text", { x: padL + i * slot + slot / 2, y: H - 6, class: "axis", "text-anchor": "middle" }); tx.textContent = dayLabel(first, i); svg.append(tx); }
+    const tip = h("div", { class: "chart-tip hidden" });
+    for (let i = 0; i < n; i++) {
+      const g = el("g", { class: "col" });
+      series.forEach((s, k) => {
+        const v = s.values[i];
+        if (!v) return;
+        const x = padL + i * slot + 1.5 + k * (barW + 2), top = y(v), hgt = Math.max(2, H - padB - top), r = Math.min(4, barW / 2, hgt);
+        // rounded at the data end, square on the baseline
+        g.append(el("path", { d: `M${x},${H - padB} V${top + r} Q${x},${top} ${x + r},${top} H${x + barW - r} Q${x + barW},${top} ${x + barW},${top + r} V${H - padB} Z`, fill: `var(${s.color})` }));
+      });
+      g.append(el("rect", { x: padL + i * slot, y: 0, width: slot, height: H - padB, fill: "transparent", class: "hit" }));
+      g.addEventListener("pointerenter", () => {
+        fill(tip, h("b", { text: dayLabel(first, i, { weekday: "short", day: "numeric", month: "short" }) }),
+          ...series.map((s) => h("div", { class: "tip-row" }, h("span", { class: "key", style: { background: `var(${s.color})` } }), `${s.name}: `, h("b", { text: s.values[i] }))));
+        tip.classList.remove("hidden");
+        const box = svg.getBoundingClientRect();
+        tip.style.left = `${Math.min(box.width - 150, Math.max(0, ((padL + i * slot) / W) * box.width - 60))}px`;
+        g.classList.add("on");
+      });
+      g.addEventListener("pointerleave", () => { tip.classList.add("hidden"); g.classList.remove("on"); });
+      svg.append(g);
+    }
+    const legend = series.length > 1 ? h("div", { class: "legend" }, ...series.map((s) => h("span", {}, h("span", { class: "key", style: { background: `var(${s.color})` } }), s.name))) : null;
+    // the same numbers as a table, for screen readers and anyone who prefers it
+    const table = h("table", { class: "chart-table hidden" }, h("thead", {}, h("tr", {}, h("th", { text: "Day" }), ...series.map((s) => h("th", { text: s.name })))),
+      h("tbody", {}, ...series[0].values.map((_, i) => h("tr", {}, h("td", { text: dayLabel(first, i, { weekday: "short", day: "numeric", month: "short" }) }), ...series.map((s) => h("td", { text: s.values[i] }))))));
+    const toggle = h("button", { class: "btn link small-btn", text: "Show as table", onclick: () => { const on = table.classList.toggle("hidden"); toggle.textContent = on ? "Show as table" : "Show as chart"; svg.classList.toggle("hidden", !on); } });
+    return h("div", { class: "chart-wrap" }, legend, h("div", { class: "chart-box" }, svg, tip), table, toggle);
+  }
+  function renderInsights(m) {
+    const box = $("#insights");
+    if (!box || insightsFor !== m.serverId) return;
+    const t = m.totals;
+    const change = t.messagesPrevWeek ? Math.round(((t.messagesWeek - t.messagesPrevWeek) / t.messagesPrevWeek) * 100) : null;
+    const tile = (label, value, sub) => h("div", { class: "stat-tile" }, h("span", { class: "stat-label", text: label }), h("b", { class: "stat-value", text: value }), sub ? h("span", { class: "stat-sub", text: sub }) : null);
+    const bars = (rows, labelOf) => {
+      const top = Math.max(1, ...rows.map((r) => r.n));
+      return h("div", { class: "hbars" }, ...rows.map((r) => h("div", { class: "hbar" }, h("span", { class: "hbar-label", text: labelOf(r) }),
+        h("span", { class: "hbar-track" }, h("span", { class: "hbar-fill", style: { width: `${(r.n / top) * 100}%` } })), h("b", { class: "hbar-n", text: r.n }))),
+        rows.length ? null : h("p", { class: "hint", text: "No messages in the last 30 days yet." }));
+    };
+    fill(box,
+      h("div", { class: "stat-row" },
+        tile("Members", t.members, `${t.online} online now`),
+        tile("Messages this week", t.messagesWeek, change == null ? "nothing the week before" : `${change >= 0 ? "▲" : "▼"} ${Math.abs(change)}% on last week`),
+        tile("Active this week", t.activeWeek, "people who posted"),
+        tile("Joined / left this week", `${t.joinedWeek} / ${t.leftWeek}`, t.joinedWeek >= t.leftWeek ? "growing" : "shrinking")),
+      h("h3", { text: "Messages per day" }), h("p", { class: "hint", text: "The last 30 days. Bots and webhooks aren't counted." }),
+      columnChart({ label: "Messages per day for the last 30 days", first: m.firstDay, series: [{ name: "Messages", values: m.perDay, color: "--viz-1" }] }),
+      h("h3", { text: "Joins and leaves" }),
+      columnChart({ label: "Members joining and leaving per day", first: m.firstDay, series: [{ name: "Joined", values: m.joins, color: "--viz-1" }, { name: "Left", values: m.leaves, color: "--viz-2" }] }),
+      h("div", { class: "insight-cols" },
+        h("div", {}, h("h3", { text: "Busiest channels" }), bars(m.channels, (r) => r.name)),
+        h("div", {}, h("h3", { text: "Most active members" }), bars(m.people, (r) => nameOf(userOf(r.userId))))),
+      h("h3", { text: "Who's left recently" }),
+      m.recentLeaves.length ? h("div", { class: "settings-list" }, ...m.recentLeaves.map((r) => h("div", { class: "settings-list-row" }, avatarEl(userOf(r.userId), 28, null),
+        h("div", { class: "sl-text" }, h("b", { text: nameOf(userOf(r.userId)) }), h("span", { class: "hint", text: `${r.how === "leave" ? "left" : r.how === "kick" ? "was kicked" : "was banned"} · ${timeAgo(r.at)}` })))))
+        : h("p", { class: "hint", text: "Nobody's left since TMC Chatz started keeping track. 🎉" }));
   }
 
   // ---------- Discover: public servers anyone can find ----------
