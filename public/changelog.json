@@ -1,6 +1,14 @@
 {
   "releases": [
     {
+      "version": "4.4.8",
+      "name": "Loading Screen",
+      "date": "December 2026",
+      "items": [
+        "The orange \"connecting…\" text is replaced by a thin animated loading bar along the top, in the logo's colours"
+      ]
+    },
+    {
       "version": "4.4.7",
       "name": "Loading Screen",
       "date": "December 2026",

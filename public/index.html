@@ -16,6 +16,8 @@
   <script src="/theme.js"></script>
 </head>
 <body>
+  <!-- connecting / reconnecting: a thin bar along the top -->
+  <div id="conn-bar" class="conn-bar" role="progressbar" aria-label="Connected"><i></i></div>
   <!-- loading screen: shown from the first frame while TMC Chatz starts, and when something takes a while -->
   <div id="splash" class="splash boot" role="status" aria-live="polite">
     <div class="splash-inner">
@@ -111,7 +113,7 @@
         <button class="icon-btn hidden" id="call-voice-btn" title="Start Voice Call"><span data-icon="phone"></span></button>
         <button class="icon-btn hidden" id="call-video-btn" title="Start Video Call"><span data-icon="video"></span></button>
         <button class="icon-btn chan-menu hidden" id="chan-menu-btn" title="Settings"><span data-icon="settings"></span></button>
-        <span id="conn" class="conn"></span>
+
         <button class="icon-btn hidden" id="search-btn" title="Search"><span data-icon="search"></span></button>
         <button class="icon-btn hidden" id="pins-btn" title="Pinned Messages"><span data-icon="pin"></span></button>
         <button class="icon-btn hidden" id="mute-chat-btn" title="Mute"><span data-icon="bell"></span></button>

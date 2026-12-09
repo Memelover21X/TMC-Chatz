@@ -720,7 +720,13 @@
     };
   }
   const send = (obj) => S.ws && S.ws.readyState === 1 && S.ws.send(JSON.stringify(obj));
-  const setConn = (t) => ($("#conn").textContent = t);
+  // connecting / reconnecting: a thin loading bar along the top (the full loading screen takes over if it goes on)
+  const setConn = (t) => {
+    const bar = $("#conn-bar");
+    bar.classList.toggle("on", !!t);
+    bar.setAttribute("aria-label", t ? `TMC Chatz is ${t.replace(/…$/, "")}` : "Connected");
+    bar.title = t ? t.charAt(0).toUpperCase() + t.slice(1) : "";
+  };
 
   function noteThread(t) {
     if (!t) return;
