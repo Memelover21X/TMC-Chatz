@@ -105,6 +105,18 @@ const SCHEMA = [
      name TEXT NOT NULL,
      topic TEXT NOT NULL DEFAULT '',
      position INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS server_roles (
+     id TEXT PRIMARY KEY,
+     server_id TEXT NOT NULL,
+     name TEXT NOT NULL,
+     color TEXT,
+     position INTEGER NOT NULL,
+     mentionable INTEGER NOT NULL DEFAULT 1)`,
+  `CREATE TABLE IF NOT EXISTS member_roles (
+     server_id TEXT NOT NULL,
+     user_id TEXT NOT NULL,
+     role_id TEXT NOT NULL,
+     PRIMARY KEY (server_id, user_id, role_id))`,
   `CREATE TABLE IF NOT EXISTS group_chats (
      id TEXT PRIMARY KEY,
      name TEXT NOT NULL DEFAULT '',
@@ -193,7 +205,11 @@ const ADDED_COLUMNS = [
   ["server_members", "nick", "TEXT"], // per-server profile (TMC Turbo)
   ["server_members", "s_pronouns", "TEXT"],
   ["server_members", "s_bio", "TEXT"],
+  ["server_channels", "perms", "TEXT"], // {view: [roleIds] | null, send: [roleIds] | null}
 ];
+const MAX_ROLES_PER_SERVER = 25;
+const ROLE_NAME_RE = /^[A-Za-z0-9_.]{2,24}$/;
+const RESERVED_ROLE_NAMES = ["everyone", "here"];
 
 // TMC Turbo profile extras. The site draws them; this is just which ones exist.
 const NAME_FONTS = ["default", "serif", "mono", "rounded", "bold", "script", "pixel"];
@@ -649,15 +665,39 @@ export class Hub extends DurableObject {
     const dm = Hub.dmMembers(channel);
     if (dm) return dm;
     if (channel.startsWith("ch:")) {
-      return this.all(
-        "SELECT m.user_id FROM server_channels c JOIN server_members m ON m.server_id = c.server_id WHERE c.id = ?",
-        channel.slice(3),
-      ).map((r) => r.user_id);
+      const c = this.one("SELECT * FROM server_channels WHERE id = ?", channel.slice(3));
+      if (!c) return [];
+      const ids = this.all("SELECT user_id FROM server_members WHERE server_id = ?", c.server_id).map((r) => r.user_id);
+      const view = Hub.perms(c).view;
+      return view ? ids.filter((id) => this.hasChannelRole(c, id, view)) : ids;
     }
     if (channel.startsWith("g:")) {
       return this.all("SELECT user_id FROM group_members WHERE group_id = ?", channel.slice(2)).map((r) => r.user_id);
     }
     return [];
+  }
+  static perms(c) {
+    try {
+      const p = JSON.parse(c?.perms || "{}");
+      return { view: Array.isArray(p.view) ? p.view : null, send: Array.isArray(p.send) ? p.send : null };
+    } catch {
+      return { view: null, send: null };
+    }
+  }
+  /** owner and mods always pass; otherwise you need one of these roles */
+  hasChannelRole(c, userId, roleIds) {
+    if (this.isServerStaff(c.server_id, userId)) return true;
+    const mine = this.rolesOf(c.server_id, userId);
+    return roleIds.some((r) => mine.includes(r));
+  }
+  rolesOf(serverId, userId) {
+    return this.all("SELECT role_id FROM member_roles WHERE server_id = ? AND user_id = ?", serverId, userId).map((r) => r.role_id);
+  }
+  /** roles of a server that this text @mentions */
+  mentionedRoles(serverId, text) {
+    const lowered = String(text || "").toLowerCase();
+    return this.all("SELECT id, name FROM server_roles WHERE server_id = ? AND mentionable = 1", serverId)
+      .filter((r) => new RegExp(`(^|[^\\w])@${r.name.toLowerCase().replace(/\./g, "\\.")}(?![\\w.])`).test(lowered)).map((r) => r.id);
   }
   canRead(u, channel) {
     const members = this.membersOf(channel);
@@ -667,6 +707,11 @@ export class Hub extends DurableObject {
   canSend(u, channel) {
     if (!this.canRead(u, channel)) return false;
     const dm = Hub.dmMembers(channel);
+    if (channel.startsWith("ch:")) {
+      const c = this.one("SELECT * FROM server_channels WHERE id = ?", channel.slice(3));
+      const send = Hub.perms(c).send;
+      return !send || this.hasChannelRole(c, u.id, send);
+    }
     return dm ? this.areFriends(dm[0], dm[1]) && !this.blockedEitherWay(dm[0], dm[1]) : true;
   }
   /** send to everyone who can see this channel */
@@ -685,15 +730,31 @@ export class Hub extends DurableObject {
   }
 
   // ----- servers -----
-  serverView(s) {
+  serverView(s, forUser) {
+    const roles = this.all("SELECT * FROM server_roles WHERE server_id = ? ORDER BY position", s.id)
+      .map((r) => ({ id: r.id, name: r.name, color: r.color, position: r.position, mentionable: !!r.mentionable }));
+    const memberRoles = {};
+    for (const r of this.all("SELECT mr.user_id, mr.role_id FROM member_roles mr JOIN server_members m ON m.server_id = mr.server_id AND m.user_id = mr.user_id WHERE mr.server_id = ?", s.id)) {
+      (memberRoles[r.user_id] ||= []).push(r.role_id);
+    }
+    const staff = forUser && this.isServerStaff(s.id, forUser);
+    const mine = memberRoles[forUser] || [];
+    const allowed = (list) => !list || staff || list.some((r) => mine.includes(r));
     return {
       id: s.id,
       name: s.name,
       ownerId: s.owner_id,
       invite: s.invite,
       icon: s.icon ? `/api/media/${s.icon}` : null,
+      // only the channels this person can see
       channels: this.all("SELECT * FROM server_channels WHERE server_id = ? ORDER BY position, name", s.id)
-        .map((c) => ({ key: `ch:${c.id}`, name: c.name, topic: c.topic, type: c.type || "text" })),
+        .filter((c) => !forUser || allowed(Hub.perms(c).view))
+        .map((c) => {
+          const p = Hub.perms(c);
+          return { key: `ch:${c.id}`, name: c.name, topic: c.topic, type: c.type || "text", perms: p, canSend: !forUser || allowed(p.send) };
+        }),
+      roles,
+      memberRoles,
       members: this.all("SELECT user_id FROM server_members WHERE server_id = ? ORDER BY joined", s.id).map((r) => r.user_id),
       mods: this.all("SELECT user_id FROM server_members WHERE server_id = ? AND role = 'mod'", s.id).map((r) => r.user_id),
       // per-server profiles (TMC Turbo): only shown while that person has Turbo
@@ -707,14 +768,15 @@ export class Hub extends DurableObject {
     return this.all(
       "SELECT s.* FROM servers s JOIN server_members m ON m.server_id = s.id WHERE m.user_id = ? ORDER BY m.joined",
       userId,
-    ).map((s) => this.serverView(s));
+    ).map((s) => this.serverView(s, userId));
   }
   /** send the server's new state to its members, and "removed" to anyone who just lost access */
   pushServer(serverId, removedUserIds = []) {
     const s = this.one("SELECT * FROM servers WHERE id = ?", serverId);
     if (s) {
-      const view = this.serverView(s);
-      for (const id of view.members) this.notify(id, { type: "server", server: view });
+      for (const r of this.all("SELECT user_id FROM server_members WHERE server_id = ?", serverId)) {
+        this.notify(r.user_id, { type: "server", server: this.serverView(s, r.user_id) });
+      }
     }
     for (const id of removedUserIds) this.notify(id, { type: "server_removed", id: serverId });
   }
@@ -1305,6 +1367,7 @@ export class Hub extends DurableObject {
     }
     const servers = this.all("SELECT server_id FROM server_members WHERE user_id = ?", id).map((r) => r.server_id);
     this.sql.exec("DELETE FROM server_members WHERE user_id = ?", id);
+    this.sql.exec("DELETE FROM member_roles WHERE user_id = ?", id);
     // group chats you're in
     const groups = this.all("SELECT group_id FROM group_members WHERE user_id = ?", id).map((r) => r.group_id);
     this.sql.exec("DELETE FROM group_members WHERE user_id = ?", id);
@@ -1973,6 +2036,7 @@ export class Hub extends DurableObject {
         if (!s) return;
         if (s.owner_id === u.id) return err("you own this server: delete it instead (or it'd have no owner)");
         this.sql.exec("DELETE FROM server_members WHERE server_id = ? AND user_id = ?", s.id, u.id);
+        this.sql.exec("DELETE FROM member_roles WHERE server_id = ? AND user_id = ?", s.id, u.id);
         this.pushServer(s.id, [u.id]);
         this.enforceVoiceAccess();
         return;
@@ -1992,7 +2056,10 @@ export class Hub extends DurableObject {
             for (const row of this.all("SELECT m.* FROM messages m JOIN server_channels c ON m.channel = 'ch:' || c.id WHERE c.server_id = ? AND m.user_id = ?", sid, who)) this.removeMessage(row);
           }
         }
-        if (theirs) this.sql.exec("DELETE FROM server_members WHERE server_id = ? AND user_id = ?", sid, who);
+        if (theirs) {
+          this.sql.exec("DELETE FROM server_members WHERE server_id = ? AND user_id = ?", sid, who);
+          this.sql.exec("DELETE FROM member_roles WHERE server_id = ? AND user_id = ?", sid, who);
+        }
         this.pushServer(sid, theirs ? [who] : []);
         // after "server_removed", so this is the message they end up seeing
         if (theirs) this.notify(who, { type: "error", text: d.type === "server_ban" ? `you were banned from ${s.name} 🚫` : `you were kicked from ${s.name}` });
@@ -2024,6 +2091,65 @@ export class Hub extends DurableObject {
         if ((nick || pronouns || bio) && !u.turbo_since) return err("per-server profiles need TMC Turbo ⚡");
         this.sql.exec("UPDATE server_members SET nick = ?, s_pronouns = ?, s_bio = ? WHERE server_id = ? AND user_id = ?", nick, pronouns, bio, s.id, u.id);
         this.pushServer(s.id);
+        return;
+      }
+
+      // ----- custom roles (the server owner manages them) -----
+      case "role_create":
+      case "role_update":
+      case "role_delete": {
+        const s = this.ownedServer(u, d.serverId);
+        if (!s) return err("only the server owner can change roles");
+        const color = d.color == null || d.color === "" ? null : String(d.color);
+        if (color && !HEX.test(color)) return err("bad colour");
+        const roleName = String(d.name ?? "").trim();
+        if (d.type !== "role_delete") {
+          if (!ROLE_NAME_RE.test(roleName)) return err("role names: 2–24 letters, numbers, _ or . (no spaces)");
+          if (RESERVED_ROLE_NAMES.includes(roleName.toLowerCase())) return err("that name's reserved");
+          if (this.one("SELECT 1 AS x FROM server_roles WHERE server_id = ? AND lower(name) = ? AND id != ?", s.id, roleName.toLowerCase(), String(d.roleId ?? ""))) return err("there's already a role with that name");
+        }
+        if (d.type === "role_create") {
+          const n = this.one("SELECT COUNT(*) AS n, COALESCE(MAX(position), 0) AS p FROM server_roles WHERE server_id = ?", s.id);
+          if (n.n >= MAX_ROLES_PER_SERVER) return err(`servers can have up to ${MAX_ROLES_PER_SERVER} roles`);
+          this.sql.exec("INSERT INTO server_roles (id, server_id, name, color, position, mentionable) VALUES (?, ?, ?, ?, ?, ?)",
+            randomId(), s.id, roleName, color, n.p + 1, d.mentionable === false ? 0 : 1);
+        } else {
+          const r = this.one("SELECT * FROM server_roles WHERE id = ? AND server_id = ?", String(d.roleId ?? ""), s.id);
+          if (!r) return;
+          if (d.type === "role_delete") {
+            this.sql.exec("DELETE FROM server_roles WHERE id = ?", r.id);
+            this.sql.exec("DELETE FROM member_roles WHERE role_id = ?", r.id);
+            for (const c of this.all("SELECT * FROM server_channels WHERE server_id = ?", s.id)) {
+              const p = Hub.perms(c);
+              if ((p.view || []).includes(r.id) || (p.send || []).includes(r.id)) {
+                const drop = (v) => (v ? v.filter((x) => x !== r.id) : null);
+                this.sql.exec("UPDATE server_channels SET perms = ? WHERE id = ?", JSON.stringify({ view: drop(p.view), send: drop(p.send) }), c.id);
+              }
+            }
+            this.enforceVoiceAccess();
+          } else {
+            this.sql.exec("UPDATE server_roles SET name = ?, color = ?, mentionable = ? WHERE id = ?", roleName, color, d.mentionable === false ? 0 : 1, r.id);
+            if (Number.isInteger(d.position) && d.position !== r.position) {
+              // move it in the list, then number them 1, 2, 3… again
+              const list = this.all("SELECT id FROM server_roles WHERE server_id = ? AND id != ? ORDER BY position", s.id, r.id).map((x) => x.id);
+              list.splice(Math.max(0, Math.min(list.length, d.position - 1)), 0, r.id);
+              list.forEach((id, i) => this.sql.exec("UPDATE server_roles SET position = ? WHERE id = ?", i + 1, id));
+            }
+          }
+        }
+        this.pushServer(s.id);
+        return;
+      }
+      case "role_assign": {
+        const s = this.ownedServer(u, d.serverId);
+        if (!s) return err("only the server owner can give out roles");
+        const who = String(d.userId ?? ""), roleId = String(d.roleId ?? "");
+        if (!this.one("SELECT 1 AS x FROM server_members WHERE server_id = ? AND user_id = ?", s.id, who)) return;
+        if (!this.one("SELECT 1 AS x FROM server_roles WHERE id = ? AND server_id = ?", roleId, s.id)) return;
+        if (d.on) this.sql.exec("INSERT OR IGNORE INTO member_roles (server_id, user_id, role_id) VALUES (?, ?, ?)", s.id, who, roleId);
+        else this.sql.exec("DELETE FROM member_roles WHERE server_id = ? AND user_id = ? AND role_id = ?", s.id, who, roleId);
+        this.pushServer(s.id);
+        this.enforceVoiceAccess();
         return;
       }
 
@@ -2130,6 +2256,8 @@ export class Hub extends DurableObject {
         }
         this.sql.exec("DELETE FROM server_channels WHERE server_id = ?", s.id);
         this.sql.exec("DELETE FROM server_members WHERE server_id = ?", s.id);
+        this.sql.exec("DELETE FROM member_roles WHERE server_id = ?", s.id);
+        this.sql.exec("DELETE FROM server_roles WHERE server_id = ?", s.id);
         if (s.icon) this.deleteMedia(s.icon);
         this.sql.exec("DELETE FROM servers WHERE id = ?", s.id);
         this.pushServer(s.id, members);
@@ -2171,6 +2299,12 @@ export class Hub extends DurableObject {
           if (!name) return err("channel names: a–z, 0–9 and dashes, max 24 characters");
           if (this.one("SELECT id FROM server_channels WHERE server_id = ? AND name = ? AND id != ?", s.id, name, c.id)) return err("that channel already exists");
           this.sql.exec("UPDATE server_channels SET name = ?, topic = ? WHERE id = ?", name, oneLine(d.topic, 120), c.id);
+          if (d.perms && typeof d.perms === "object") {
+            const valid = new Set(this.all("SELECT id FROM server_roles WHERE server_id = ?", s.id).map((r) => r.id));
+            const list = (v) => (Array.isArray(v) ? [...new Set(v.map(String))].filter((id) => valid.has(id)) : null);
+            this.sql.exec("UPDATE server_channels SET perms = ? WHERE id = ?", JSON.stringify({ view: list(d.perms.view), send: list(d.perms.send) }), c.id);
+            this.enforceVoiceAccess();
+          }
         }
         this.pushServer(s.id);
         return;
@@ -2378,8 +2512,11 @@ export class Hub extends DurableObject {
   chatsOf(u) {
     const keys = [GLOBAL_CHANNEL];
     for (const c of this.all(
-      "SELECT c.id FROM server_channels c JOIN server_members m ON m.server_id = c.server_id WHERE m.user_id = ? AND c.type != 'voice'", u.id,
-    )) keys.push(`ch:${c.id}`);
+      "SELECT c.* FROM server_channels c JOIN server_members m ON m.server_id = c.server_id WHERE m.user_id = ? AND c.type != 'voice'", u.id,
+    )) {
+      const view = Hub.perms(c).view;
+      if (!view || this.hasChannelRole(c, u.id, view)) keys.push(`ch:${c.id}`);
+    }
     for (const g of this.all("SELECT group_id FROM group_members WHERE user_id = ?", u.id)) keys.push(`g:${g.group_id}`);
     for (const d of this.dmsOf(u.id)) if (d.channel.startsWith("dm:")) keys.push(d.channel);
     return keys;
@@ -2396,9 +2533,18 @@ export class Hub extends DurableObject {
         ? this.one("SELECT COUNT(*) AS n FROM (SELECT 1 FROM messages WHERE channel = ? AND ts > ? AND user_id != ? LIMIT 100)", key, since, u.id)
         : this.one("SELECT COUNT(*) AS n FROM (SELECT 1 FROM messages WHERE channel = ? AND ts > ? AND user_id != ? LIMIT 1)", key, since, u.id);
       if (!row.n) continue;
-      const mentions = personal ? row.n
+      let mentions = personal ? row.n
         : this.one("SELECT COUNT(*) AS n FROM (SELECT 1 FROM messages WHERE channel = ? AND ts > ? AND user_id != ? AND instr(lower(text), ?) > 0 LIMIT 100)",
             key, since, u.id, `@${u.username}`).n;
+      if (!personal && !mentions && key.startsWith("ch:")) {
+        // @a role you have
+        const sid = this.channelServer(key);
+        const names = sid ? this.all("SELECT r.name FROM server_roles r JOIN member_roles m ON m.role_id = r.id WHERE m.server_id = ? AND m.user_id = ? AND r.mentionable = 1", sid, u.id) : [];
+        for (const r of names) {
+          mentions += this.one("SELECT COUNT(*) AS n FROM (SELECT 1 FROM messages WHERE channel = ? AND ts > ? AND user_id != ? AND instr(lower(text), ?) > 0 LIMIT 100)",
+            key, since, u.id, `@${r.name.toLowerCase()}`).n;
+        }
+      }
       out[key] = { mentions };
     }
     return out;
@@ -2600,9 +2746,12 @@ export class Hub extends DurableObject {
     const replyAuthor = msg.replyTo && !msg.replyTo.missing ? msg.replyTo.userId : null;
     const candidates = members ?? this.all("SELECT id FROM users WHERE banned_at IS NULL").map((r) => r.id);
     const lowered = msg.text.toLowerCase();
+    const sid = this.channelServer(msg.channel);
+    const roles = sid ? this.mentionedRoles(sid, msg.text) : [];
+    const roleHolders = new Set(roles.length ? this.all(`SELECT user_id FROM member_roles WHERE server_id = ? AND role_id IN (${roles.map(() => "?").join(",")})`, sid, ...roles).map((r) => r.user_id) : []);
     const targets = candidates.filter((id) => {
       if (id === u.id || this.blockedEitherWay(id, u.id)) return false;
-      const pinged = id === replyAuthor || lowered.includes(`@${this.user(id)?.username}`);
+      const pinged = id === replyAuthor || lowered.includes(`@${this.user(id)?.username}`) || roleHolders.has(id);
       if (pinged) return true; // @mentions and replies get through mutes
       return personal && !this.isMutedFor(id, msg.channel);
     });

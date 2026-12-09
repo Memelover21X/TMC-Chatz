@@ -150,6 +150,17 @@
   /** "owner" | "mod" | "member" | null for someone in a server */
   const roleIn = (sv, userId) => (!sv ? null : sv.ownerId === userId ? "owner" : sv.mods?.includes(userId) ? "mod" : sv.members.includes(userId) ? "member" : null);
   const isStaff = (sv) => ["owner", "mod"].includes(roleIn(sv, S.me.id));
+  // ---------- custom roles ----------
+  const rolesHere = (key = S.channel) => (isServerChannel(key) ? serverOfChannel(key)?.roles || [] : []);
+  /** someone's roles in a server, highest first */
+  function rolesOfUser(sv, userId) {
+    if (!sv) return [];
+    const ids = sv.memberRoles?.[userId] || [];
+    return (sv.roles || []).filter((r) => ids.includes(r.id)).sort((a, b) => a.position - b.position);
+  }
+  const myRolesIn = (key) => (isServerChannel(key) && S.me ? rolesOfUser(serverOfChannel(key), S.me.id) : []);
+  /** the colour of someone's highest coloured role in that chat's server */
+  const roleColor = (u, key = S.channel) => (isServerChannel(key) ? rolesOfUser(serverOfChannel(key), u.id).find((r) => r.color)?.color : null) || null;
   /** can I remove this message? mine, site admin, or owner/mod of its server */
   const canRemove = (m) => m.userId === S.me.id || amAdmin() || (isServerChannel(m.channel) && isStaff(serverOfChannel(m.channel)));
   const revealed = new Set(); // blocked people's messages you chose to show
@@ -191,12 +202,13 @@
     return out;
   }
   /** a name in your chosen font and colour(s) */
-  function styledName(u, text = nameOf(u), cls = "") {
+  function styledName(u, text = nameOf(u), cls = "", fallbackColor = null) {
     const x = extrasOf(u);
     const el = h("span", { class: `${cls} styled-name${x.nameFont ? " nf-" + x.nameFont : ""}`.trim(), text });
     const c = x.nameColors || [];
     if (c.length === 2) { el.classList.add("nc-grad"); el.style.backgroundImage = `linear-gradient(90deg, ${c[0]}, ${c[1]})`; }
     else if (c.length === 1) el.style.color = c[0];
+    else if (fallbackColor) el.style.color = fallbackColor;
     return el;
   }
   /** falling / floating bits over a profile card */
@@ -263,6 +275,9 @@
       u.customStatus ? h("div", { class: "pc-custom", text: u.customStatus }) : null,
       h("div", { class: "pc-sep" }),
       bio ? h("div", { class: "pc-section" }, h("h4", { text: sp?.bio ? `About Me in ${sv.name}` : "About Me" }), h("p", {}, ...formatText(bio, { noEmbeds: true }))) : null,
+      sv && rolesOfUser(sv, u.id).length ? h("div", { class: "pc-section" }, h("h4", { text: "Roles" }),
+        h("div", { class: "pc-roles" }, ...rolesOfUser(sv, u.id).map((r) => h("span", { class: "pc-role" },
+          h("span", { class: "role-dot", style: { background: r.color || "var(--muted)" } }), r.name)))) : null,
       h("div", { class: "pc-section" }, h("h4", { text: "Member Since" }), h("p", { text: dateFmt.format(new Date(u.createdAt || Date.now())) })),
     );
     if (isMe && !preview) {
@@ -342,7 +357,7 @@
   // Message formatting (DOM nodes only)
   // =====================================================================
   const URL_RE = /https?:\/\/[^\s<>"]+/g;
-  const STYLE_RE = /(\*\*[^*\n]+\*\*|(?<![\w\\])_[^_\n]+_(?!\w)|`[^`\n]+`|@[a-z0-9_.]{2,32})/g;
+  const STYLE_RE = /(\*\*[^*\n]+\*\*|(?<![\w\\])_[^_\n]+_(?!\w)|`[^`\n]+`|@[a-z0-9_.]{2,32})/gi;
 
   function formatText(text, { noEmbeds = false } = {}) {
     const out = [];
@@ -371,13 +386,18 @@
       if (part.startsWith("@")) {
         const u = [...S.users.values()].find((x) => x.username === part.slice(1).toLowerCase());
         if (u) return h("span", { class: "mention-chip", text: "@" + nameOf(u), onclick: (e) => showProfile(u.id, e.target) });
+        const role = rolesHere().find((r) => r.name.toLowerCase() === part.slice(1).toLowerCase());
+        if (role) return h("span", { class: "mention-chip role-chip", text: "@" + role.name, style: role.color ? { "--rc": role.color } : {} });
       }
       return document.createTextNode(part);
     });
   }
 
   const isJumbo = (t) => t.length <= 24 && /^(\p{Extended_Pictographic}|\p{Emoji_Modifier}|‍|️|\s)+$/u.test(t);
-  const mentionsMe = (t) => S.me && new RegExp(`(^|[^\\w])@${S.me.username.replace(/\./g, "\\.")}(?![\\w.])`, "i").test(t);
+  const mentionRe = (name) => new RegExp(`(^|[^\\w])@${name.replace(/\./g, "\\.")}(?![\\w.])`, "i");
+  /** you're @mentioned by name, or by a role you have (in a server) */
+  const mentionsMe = (t, key = S.channel) => !!S.me && (mentionRe(S.me.username).test(t) ||
+    myRolesIn(key).some((r) => r.mentionable && mentionRe(r.name).test(t)));
 
   // =====================================================================
   // Auth screens
@@ -687,7 +707,7 @@
         } else {
           S.unread.add(msg.channel);
           // DMs and group chats always count; channels only for @mentions
-          const pingsMe = mentionsMe(msg.text) || msg.replyTo?.userId === S.me.id;
+          const pingsMe = mentionsMe(msg.text, msg.channel) || msg.replyTo?.userId === S.me.id;
           if (msg.userId !== S.me.id && ((personal && !isMuted(msg.channel)) || pingsMe)) {
             S.mentions.set(msg.channel, (S.mentions.get(msg.channel) || 0) + 1);
             if (personal && msg.kind !== "action") toast(`💬 ${nameOf(userOf(msg.userId))}${isGroup(msg.channel) ? ` in ${channelTitle(msg.channel)}` : ""}: ${msg.text ? msg.text.slice(0, 60) : msg.attachments?.some((x) => x.mime?.startsWith("audio/")) ? "sent a voice message 🎙️" : "sent an image 🖼️"}`);
@@ -968,10 +988,13 @@
     $("#channel-name").textContent = channelTitle();
     $("#channel-topic").textContent = topic;
     // you can read old DMs with someone you've unfriended, but not send new ones
-    const locked = isDm(c) && friendStatus(dmPartner(c)) !== "friends";
+    const chInfo = isServerChannel(c) ? serverOfChannel(c)?.channels.find((x) => x.key === c) : null;
+    const readOnly = chInfo?.canSend === false;
+    const locked = (isDm(c) && friendStatus(dmPartner(c)) !== "friends") || readOnly;
     $("#input").disabled = locked;
     $("#composer").classList.toggle("locked", locked);
-    $("#input").placeholder = locked ? `you're not friends with ${channelTitle()} right now`
+    $("#input").placeholder = readOnly ? "You can't send messages in this channel"
+      : locked ? `you're not friends with ${channelTitle()} right now`
       : isDm(c) ? `Message @${channelTitle()}` : isGroup(c) ? `Message ${channelTitle()}` : `Message #${channelTitle()}`;
     renderVoiceButtons();
     const textChat = c !== "friends" && !isVoiceChannel(c) && validChannel(c);
@@ -1150,14 +1173,33 @@
     if (innerWidth > 760) name.focus();
   }
 
+  /** a switch plus "which roles" checklist, for channel permissions */
+  function rolePicker(sv, label, sub, chosen) {
+    const on = h("input", { type: "checkbox", class: "switch", checked: !!chosen });
+    const picked = new Set(chosen || []);
+    const list = h("div", { class: "role-checks" + (chosen ? "" : " hidden") }, ...(sv.roles || []).map((r) => {
+      const box = h("input", { type: "checkbox", checked: picked.has(r.id) });
+      box.addEventListener("change", () => (box.checked ? picked.add(r.id) : picked.delete(r.id)));
+      return h("label", { class: "role-check" }, box, h("span", { class: "role-dot", style: { background: r.color || "var(--muted)" } }), r.name);
+    }), sv.roles?.length ? null : h("p", { class: "hint", text: "Make some roles in Server Settings first. For now only the owner and mods will pass." }));
+    on.addEventListener("change", () => list.classList.toggle("hidden", !on.checked));
+    const el = h("div", { class: "perm-block" },
+      h("label", { class: "toggle-row" }, h("div", {}, h("div", { class: "section-label", text: label }), h("p", { text: sub })), on), list);
+    return { el, value: () => (on.checked ? [...picked] : null) };
+  }
+
   function channelEditDialog(sv, c) {
     const name = h("input", { class: "input", maxlength: 24, value: c.name });
     const topic = h("input", { class: "input", maxlength: 120, value: c.topic || "", placeholder: "what's it about?" });
+    const view = rolePicker(sv, "Private channel", "Only these roles (plus the owner and mods) can see it.", c.perms?.view);
+    const post = c.type === "voice" ? null : rolePicker(sv, "Read-only", "Only these roles (plus the owner and mods) can send messages. Great for #announcements.", c.perms?.send);
     modal(`Edit #${c.name}`, [field("Channel Name", name), field("Topic", topic),
+      h("div", { class: "field-label", style: { marginTop: "6px" }, text: "Permissions" }), view.el, post?.el,
       h("button", { class: "btn outline-danger", text: "Delete Channel", onclick: () => modal(`Delete #${c.name}?`,
         [h("p", { text: "All messages in this channel will be deleted for everyone." })],
         [{ text: "Cancel" }, { text: "Delete Channel", cls: "danger", run: () => send({ type: "channel_delete", key: c.key }) }]) })],
-      [{ text: "Cancel" }, { text: "Save", cls: "brand", run: () => send({ type: "channel_update", key: c.key, name: name.value, topic: topic.value }) }]);
+      [{ text: "Cancel" }, { text: "Save", cls: "brand", run: () => send({ type: "channel_update", key: c.key, name: name.value, topic: topic.value,
+        perms: { view: view.value(), send: post ? post.value() : c.perms?.send || null } }) }]);
   }
 
   function serverSettingsDialog(sv) {
@@ -1189,11 +1231,71 @@
       owner ? h("div", { class: "field" }, h("span", { class: "field-label", text: "Invite Link" }),
         h("div", { class: "invite-box" }, h("input", { readonly: true, value: inviteLink(sv) }),
           h("button", { class: "btn", text: "Reset", title: "Old links stop working", onclick: () => { send({ type: "server_update", id: sv.id, resetInvite: true }); toast("invite link reset 🔄"); } }))) : null,
+      owner ? h("div", { class: "field" },
+        h("div", { class: "roles-head" }, h("span", { class: "field-label", text: `Roles — ${sv.roles?.length || 0}` }),
+          h("button", { class: "btn small-btn brand", onclick: () => roleDialog(sv) }, ic("plus"), "Create Role")),
+        h("div", { class: "role-list" }, ...(sv.roles || []).map((r) => h("button", { class: "role-row", onclick: () => roleDialog(sv, r) },
+          h("span", { class: "role-dot", style: { background: r.color || "var(--muted)" } }),
+          h("span", { class: "role-name", text: r.name, style: r.color ? { color: r.color } : {} }),
+          h("span", { class: "hint", text: `${Object.values(sv.memberRoles || {}).filter((ids) => ids.includes(r.id)).length} members` }),
+          ic("chevron-right", "mp-chev"))),
+          sv.roles?.length ? null : h("p", { class: "hint", text: "Roles give people a colour, a group in the member list, an @mention, and access to private or read-only channels." }))) : null,
       h("div", { class: "field-label", text: `Members — ${sv.members.length}` }), members,
       h("div", { class: "field-label", style: { marginTop: "14px" }, text: "Bans" }), bans,
     ].filter(Boolean), owner
       ? [{ text: "Cancel" }, { text: "Save", cls: "brand", run: () => send({ type: "server_update", id: sv.id, name: name.value }) }]
       : [{ text: "Done", cls: "brand" }], { wide: true });
+  }
+
+  const ROLE_COLORS = ["#e74c3c", "#e67e22", "#f1c40f", "#2ecc71", "#1abc9c", "#3498db", "#5865f2", "#9b59b6", "#e91e63", "#95a5a6"];
+  /** create or edit a role, and pick who has it */
+  function roleDialog(sv, role = null) {
+    const name = h("input", { class: "input", maxlength: 24, value: role?.name || "", placeholder: "e.g. Mods, Gamers, VIP" });
+    let color = role?.color || null;
+    const swatches = h("div", { class: "xt-colors" });
+    const drawSwatches = () => fill(swatches,
+      h("button", { type: "button", class: "xt-swatch" + (!color ? " selected" : ""), title: "No colour", onclick: () => { color = null; drawSwatches(); } }, ic("ban")),
+      ...ROLE_COLORS.map((c) => h("button", { type: "button", class: "xt-swatch" + (color === c ? " selected" : ""), title: c, style: { background: c }, onclick: () => { color = c; drawSwatches(); } })),
+      h("label", { class: "xt-swatch custom", title: "Pick any colour" }, ic("palette"),
+        h("input", { type: "color", class: "xt-color-input", value: color || "#5865f2", oninput: (e) => { color = e.target.value; } })));
+    drawSwatches();
+    const mention = h("input", { type: "checkbox", class: "switch", checked: role ? role.mentionable : true });
+    const has = new Set(role ? Object.entries(sv.memberRoles || {}).filter(([, ids]) => ids.includes(role.id)).map(([id]) => id) : []);
+    const picks = role ? h("div", { class: "pick-list" }, ...sv.members.map((id) => {
+      const u = userOf(id);
+      const box = h("input", { type: "checkbox", checked: has.has(id) });
+      box.addEventListener("change", () => send({ type: "role_assign", serverId: sv.id, roleId: role.id, userId: id, on: box.checked }));
+      return h("label", { class: "pick-row" }, avatarEl(u, 32, null), h("span", { class: "pick-name", text: nameOf(u) }), box);
+    })) : null;
+    const move = (by) => send({ type: "role_update", serverId: sv.id, roleId: role.id, name: role.name, color: role.color, mentionable: role.mentionable, position: role.position + by });
+    const save = () => {
+      const n = name.value.trim();
+      if (!/^[A-Za-z0-9_.]{2,24}$/.test(n)) { toast("role names: 2–24 letters, numbers, _ or . (no spaces)"); return false; }
+      send({ type: role ? "role_update" : "role_create", serverId: sv.id, roleId: role?.id, name: n, color, mentionable: mention.checked, position: role?.position });
+      setTimeout(() => serverSettingsDialog(S.servers.get(sv.id)), 300);
+    };
+    modal(role ? `Edit role: ${role.name}` : "Create Role", [
+      field("Role Name", name),
+      h("div", { class: "field" }, h("span", { class: "field-label", text: "Colour" }), swatches),
+      h("label", { class: "toggle-row" }, h("div", {}, h("div", { class: "section-label", text: "Allow anyone to @mention this role" }),
+        h("p", { text: "Everyone with the role gets pinged, even in muted chats." })), mention),
+      picks ? h("div", { class: "field-label", style: { marginTop: "14px" }, text: "Members with this role" }) : h("p", { class: "hint", text: "Create it, then open it again to give it to people." }),
+      picks,
+      role ? h("div", { class: "btn-row", style: { marginTop: "12px" } },
+        h("button", { class: "btn small-btn", title: "Higher roles come first in the member list and pick your name colour", onclick: () => move(-1) }, "Move Up"),
+        h("button", { class: "btn small-btn", onclick: () => move(1) }, "Move Down"),
+        h("button", { class: "btn outline-danger small-btn", onclick: () => confirmAction(`Delete ${role.name}?`, "Everyone loses this role, and channels stop using it.", "Delete Role", () => send({ type: "role_delete", serverId: sv.id, roleId: role.id })) }, "Delete Role")) : null,
+    ], [{ text: "Cancel" }, { text: role ? "Save" : "Create", cls: "brand", run: save }], { wide: true });
+  }
+  /** tick which roles someone has */
+  function memberRolesDialog(sv, u) {
+    const mine = new Set(sv.memberRoles?.[u.id] || []);
+    modal(`Roles for ${nameOf(u)}`, [h("div", { class: "pick-list" }, ...sv.roles.map((r) => {
+      const box = h("input", { type: "checkbox", checked: mine.has(r.id) });
+      box.addEventListener("change", () => send({ type: "role_assign", serverId: sv.id, roleId: r.id, userId: u.id, on: box.checked }));
+      return h("label", { class: "pick-row" }, h("span", { class: "role-dot", style: { background: r.color || "var(--muted)" } }),
+        h("span", { class: "pick-name", text: r.name, style: r.color ? { color: r.color } : {} }), box);
+    }))], [{ text: "Done", cls: "brand" }]);
   }
 
   function pickServerIcon(sv) {
@@ -1393,9 +1495,10 @@
     }
     if (sv && mine === "owner" && theirs && theirs !== "owner") {
       items.push(theirs === "mod"
-        ? { icon: "⬇️", text: "Remove moderator", run: () => send({ type: "server_role", id: sv.id, userId: u.id, role: "member" }) }
+        ? { icon: "user-minus", text: "Remove moderator", run: () => send({ type: "server_role", id: sv.id, userId: u.id, role: "member" }) }
         : { icon: "shield", text: "Make moderator", run: () => send({ type: "server_role", id: sv.id, userId: u.id, role: "mod" }) });
     }
+    if (sv && mine === "owner" && theirs && sv.roles?.length) items.push({ icon: "palette", text: "Roles…", run: () => memberRolesDialog(sv, u) });
     if (items.length) items.push("-");
     items.push(isBlocked(u.id)
       ? { icon: "check", text: "Unblock", run: () => send({ type: "unblock", userId: u.id }) }
@@ -1517,7 +1620,7 @@
         h("div", { class: "msg-content" }, "Blocked message · ", h("a", { text: "show", onclick: () => { revealed.add(m.id); rerenderMessage(m.id); } })));
     }
     const row = h("div", {
-      class: ["msg", grouped && "grouped", m.kind === "action" && "action", !mine && mentionsMe(m.text) && "mentioned"].filter(Boolean).join(" "),
+      class: ["msg", grouped && "grouped", m.kind === "action" && "action", !mine && mentionsMe(m.text, m.channel) && "mentioned"].filter(Boolean).join(" "),
       dataset: { id: m.id, user: m.userId },
     });
 
@@ -1534,7 +1637,7 @@
     if (m.pinned) row.classList.add("is-pinned");
     if (!grouped) {
       content.append(h("div", { class: "msg-head" },
-        Object.assign(styledName(u, nameIn(u, m.channel), "msg-author"), { onclick: (e) => showProfile(u.id, e.currentTarget) }),
+        Object.assign(styledName(u, nameIn(u, m.channel), "msg-author", roleColor(u, m.channel)), { onclick: (e) => showProfile(u.id, e.currentTarget) }),
         u.turbo ? h("span", { class: "turbo-mini", title: "TMC Turbo", text: "⚡" }) : null,
         h("span", { class: "msg-time", text: stamp(m.ts) }),
         m.pinned ? h("span", { class: "pin-mark", title: "Pinned", text: "📌" }) : null));
@@ -2290,15 +2393,27 @@
       const el = h("div", { class: "member" + (u.presence === "offline" ? " offline" : "") + (plate ? ` plate plate-${plate}` : "") },
         avatarEl(u, 32, u.presence),
         h("div", { class: "member-names" },
-          h("div", { class: "member-name" }, styledName(u, nameIn(u)),
+          h("div", { class: "member-name" }, styledName(u, nameIn(u), "", roleColor(u)),
             roleBadge(u.id),
             u.turbo ? h("span", { class: "turbo-mini", title: "TMC Turbo", text: "⚡" }) : null),
           u.customStatus ? h("div", { class: "member-status", text: u.customStatus }) : null));
       el.addEventListener("click", () => showProfile(u.id, el));
       return el;
     };
-    fill($("#members"), 
-      h("div", { class: "group-title", text: `Online — ${online.length}` }), ...online.map(row),
+    // in servers, online people are grouped under their highest role (like Discord)
+    const sv = isServerChannel(S.channel) ? serverOfChannel(S.channel) : null;
+    const groups = [];
+    let rest = online;
+    if (sv?.roles?.length) {
+      const top = (u) => rolesOfUser(sv, u.id)[0];
+      for (const r of [...sv.roles].sort((a, b) => a.position - b.position)) {
+        const people = rest.filter((u) => top(u)?.id === r.id);
+        if (people.length) groups.push(h("div", { class: "group-title", text: `${r.name} — ${people.length}` }), ...people.map(row));
+      }
+      rest = rest.filter((u) => !top(u));
+    }
+    fill($("#members"), ...groups,
+      rest.length || !groups.length ? h("div", { class: "group-title", text: `Online — ${rest.length}` }) : null, ...rest.map(row),
       offline.length ? h("div", { class: "group-title", text: `Offline — ${offline.length}` }) : null, ...offline.map(row),
     );
   }
@@ -3740,7 +3855,7 @@
     if (!inDesktopApp || msg.userId === S.me.id || appLooking() || msg.kind === "action") return;
     if (S.me.blocked?.includes(msg.userId)) return;
     const personal = isDm(msg.channel) || isGroup(msg.channel);
-    const pingsMe = mentionsMe(msg.text) || msg.replyTo?.userId === S.me.id;
+    const pingsMe = mentionsMe(msg.text, msg.channel) || msg.replyTo?.userId === S.me.id;
     if (!((personal && !isMuted(msg.channel)) || pingsMe)) return;
     const who = nameOf(userOf(msg.userId));
     const where = isDm(msg.channel) ? "" : isGroup(msg.channel) ? ` in ${channelTitle(msg.channel)}` : ` in #${channelTitle(msg.channel)}`;

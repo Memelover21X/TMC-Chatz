@@ -1,6 +1,18 @@
 {
   "releases": [
     {
+      "version": "2.4.0",
+      "name": "Ranks",
+      "date": "December 2026",
+      "items": [
+        "Custom roles for servers: give them a name and colour, and people's names show in their top role's colour",
+        "The member list groups people under their highest role, like Discord",
+        "@mention a role to ping everyone who has it (owners can turn this off per role)",
+        "Private channels only certain roles can see, and read-only channels (great for #announcements)",
+        "Server owners manage roles in Server Settings, or right-click a member → Roles…"
+      ]
+    },
+    {
       "version": "2.3.0",
       "name": "Glow Up",
       "date": "December 2026",
