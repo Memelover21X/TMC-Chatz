@@ -1597,3 +1597,9 @@ img.sticker { display: block; width: 160px; height: 160px; object-fit: contain; 
 .sb-note { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); z-index: 3; display: flex; align-items: center; gap: 6px; background: rgba(0, 0, 0, .7); color: #fff; font-size: 13px; font-weight: 600; padding: 6px 12px; border-radius: 999px; animation: tipin .15s ease-out; white-space: nowrap; }
 .sb-note .ic { width: 14px; height: 14px; }
 .sb-preview { width: 100%; margin-bottom: 12px; }
+
+/* ---------- search filters ---------- */
+.search-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 4px; }
+.search-chip { border: 1px solid var(--line); background: var(--bg-2); color: var(--text); border-radius: 999px; padding: 4px 10px; font-size: 13px; }
+.search-chip:hover { border-color: var(--brand); color: var(--text-strong); }
+.search-help { margin: 4px 0 10px; font-size: 12px; }

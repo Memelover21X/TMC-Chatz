@@ -1,6 +1,16 @@
 {
   "releases": [
     {
+      "version": "2.10.0",
+      "name": "Spotlight",
+      "date": "December 2026",
+      "items": [
+        "Search filters: from:bean, in:#general, has:image / link / poll / sticker / voice, mentions:me, before: / after: / during: a date, and pinned:yes",
+        "Tap a filter chip under the search box to add it, and mix filters with words",
+        "Mentions inbox: the new @ button at the top shows everywhere you were @mentioned or replied to in the last 30 days"
+      ]
+    },
+    {
       "version": "2.9.0",
       "name": "Soundboard",
       "date": "December 2026",

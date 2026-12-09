@@ -1112,6 +1112,41 @@ export class Hub extends DurableObject {
     const t = this.one("SELECT * FROM threads WHERE parent_id = ?", messageId);
     return t ? this.threadView(t) : null;
   }
+  /** "pizza from:bean in:#general has:image before:2026-12-01" -> filters + the words left over */
+  parseSearch(u, raw) {
+    const f = { text: "", from: null, in: null, mentions: null, has: [], before: null, after: null, pinned: false, filters: false };
+    const words = [];
+    const userIds = (name) => {
+      name = name.replace(/^@/, "").toLowerCase();
+      if (name === "me") return [u.id];
+      return this.all("SELECT id FROM users WHERE lower(username) = ? OR lower(display_name) = ?", name, name).map((r) => r.id);
+    };
+    const day = (v) => { const t = Date.parse(v.length === 10 ? `${v}T00:00:00Z` : v); return Number.isFinite(t) ? t : null; };
+    for (const tok of raw.split(/\s+/).filter(Boolean)) {
+      const m = tok.match(/^(from|in|mentions|has|before|after|during|pinned):(.+)$/i);
+      if (!m) { words.push(tok); continue; }
+      const [, key, val] = [m[0], m[1].toLowerCase(), m[2]];
+      f.filters = true;
+      if (key === "from") f.from = [...(f.from || []), ...userIds(val), "-none-"];
+      else if (key === "mentions") f.mentions = [...(f.mentions || []), val.replace(/^@/, "").toLowerCase() === "me" ? u.username : val.replace(/^@/, "").toLowerCase()];
+      else if (key === "has") f.has.push(val.toLowerCase().replace(/s$/, ""));
+      else if (key === "pinned") f.pinned = !/^(no|false|0)$/i.test(val);
+      else if (key === "before") f.before = day(val);
+      else if (key === "after") f.after = day(val);
+      else if (key === "during") { const t = day(val); if (t) { f.after = t; f.before = t + 86400e3; } }
+      else if (key === "in") {
+        const name = val.replace(/^#/, "").toLowerCase();
+        const keys = [];
+        if (name === "globals") keys.push(GLOBAL_CHANNEL);
+        for (const c of this.all("SELECT c.id FROM server_channels c JOIN server_members m ON m.server_id = c.server_id WHERE m.user_id = ? AND lower(c.name) = ?", u.id, name)) keys.push(`ch:${c.id}`);
+        for (const g of this.all("SELECT g.id FROM group_chats g JOIN group_members m ON m.group_id = g.id WHERE m.user_id = ? AND lower(g.name) = ?", u.id, name)) keys.push(`g:${g.id}`);
+        for (const id of userIds(val)) if (id !== u.id) keys.push(Hub.dmChannel(u.id, id));
+        f.in = [...(f.in || []), ...keys, "-none-"];
+      }
+    }
+    f.text = words.join(" ").slice(0, 100);
+    return f;
+  }
   /** a poll with everyone's votes: { ..., votes: { optionId: [userIds] }, ended } */
   pollView(row) {
     const p = JSON.parse(row.poll);
@@ -2157,18 +2192,61 @@ export class Hub extends DurableObject {
 
       // ----- search -----
       case "search": {
-        const q = clean(d.query, 100);
-        if (q.length < 2) return ws.send(JSON.stringify({ type: "search", query: q, results: [] }));
-        const chats = d.channel ? [String(d.channel)].filter((c) => this.canRead(u, c)) : this.chatsOf(u);
-        const like = `%${q.toLowerCase().replace(/[\\%_]/g, (c) => "\\" + c)}%`;
+        const raw = clean(d.query, 200);
+        const f = this.parseSearch(u, raw);
+        if (f.text.length < 2 && !f.filters) return ws.send(JSON.stringify({ type: "search", query: raw, text: f.text, results: [] }));
+        let chats = d.channel ? [String(d.channel)].filter((c) => this.canRead(u, c)) : this.chatsOf(u);
+        if (f.in) chats = chats.filter((c) => f.in.includes(c));
+        const where = ["channel = ?"], args = [];
+        if (f.text) { where.push("lower(text) LIKE ? ESCAPE '\\'"); args.push(`%${f.text.toLowerCase().replace(/[\\%_]/g, (c) => "\\" + c)}%`); }
+        if (f.from) { where.push(`user_id IN (${f.from.map(() => "?").join(",")})`); args.push(...f.from); }
+        if (f.mentions) { where.push(`(${f.mentions.map(() => "instr(lower(text), ?) > 0").join(" OR ")})`); args.push(...f.mentions.map((n) => `@${n}`)); }
+        for (const has of f.has) {
+          if (has === "image") where.push(`attachments LIKE '%"image/%'`);
+          if (has === "voice") where.push(`attachments LIKE '%"audio/%'`);
+          if (has === "link") where.push("text LIKE '%http%'");
+          if (has === "sticker") where.push("sticker IS NOT NULL");
+          if (has === "poll") where.push("poll IS NOT NULL");
+          if (has === "file") where.push("attachments IS NOT NULL");
+        }
+        if (f.before) { where.push("ts < ?"); args.push(f.before); }
+        if (f.after) { where.push("ts >= ?"); args.push(f.after); }
+        if (f.pinned) where.push("pinned_at IS NOT NULL");
         const results = [];
         for (const key of chats) {
-          for (const r of this.all("SELECT * FROM messages WHERE channel = ? AND lower(text) LIKE ? ESCAPE '\\' ORDER BY ts DESC LIMIT 25", key, like)) {
+          for (const r of this.all(`SELECT * FROM messages WHERE ${where.join(" AND ")} ORDER BY ts DESC LIMIT 25`, key, ...args)) {
             results.push(this.message(r));
           }
         }
         results.sort((a, b) => b.ts - a.ts);
-        ws.send(JSON.stringify({ type: "search", query: q, scope: d.channel || null, results: results.slice(0, 50) }));
+        ws.send(JSON.stringify({ type: "search", query: raw, text: f.text, scope: d.channel || null, results: results.slice(0, 50) }));
+        return;
+      }
+
+      // everywhere you were @mentioned or replied to (last 30 days)
+      case "mentions": {
+        const since = Date.now() - 30 * 86400e3;
+        const me = `@${u.username}`;
+        const out = [];
+        for (const key of this.chatsOf(u)) {
+          const sid = this.channelServer(key);
+          const roleNames = sid ? this.all("SELECT r.name FROM server_roles r JOIN member_roles m ON m.role_id = r.id WHERE m.server_id = ? AND m.user_id = ? AND r.mentionable = 1", sid, u.id).map((r) => `@${r.name.toLowerCase()}`) : [];
+          const terms = [me, "@everyone", ...roleNames];
+          const rows = this.all(
+            `SELECT * FROM messages WHERE channel = ? AND user_id != ? AND ts > ? AND (${terms.map(() => "instr(lower(text), ?) > 0").join(" OR ")}
+               OR reply_to IN (SELECT id FROM messages WHERE channel = ? AND user_id = ?)) ORDER BY ts DESC LIMIT 25`,
+            key, u.id, since, ...terms, key, u.id);
+          for (const r of rows) {
+            const t = r.text.toLowerCase();
+            const direct = new RegExp(`(^|[^\\w])${me.replace(/\./g, "\\.")}(?![\\w.])`).test(t);
+            const replied = r.reply_to && this.one("SELECT user_id FROM messages WHERE id = ?", r.reply_to)?.user_id === u.id;
+            const everyone = /(^|[^\w])@everyone(?![\w.])/.test(t) && this.canPingAll(r.user_id, key);
+            const role = sid && this.mentionedRoles(sid, r.text).some((id) => this.rolesOf(sid, u.id).includes(id));
+            if ((direct || replied || everyone || role) && !this.blockedEitherWay(u.id, r.user_id)) out.push(this.message(r));
+          }
+        }
+        out.sort((a, b) => b.ts - a.ts);
+        ws.send(JSON.stringify({ type: "mentions", results: out.slice(0, 50) }));
         return;
       }
 

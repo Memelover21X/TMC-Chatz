@@ -618,6 +618,9 @@
         openChannel(m.channel);
         break;
       }
+      case "mentions":
+        renderInbox(m);
+        break;
       case "sound":
         playSound(m.sound, m.from);
         break;
@@ -2044,17 +2047,43 @@
     };
     q.addEventListener("input", go);
     scope.addEventListener("change", go);
-    modal("🔍 Search", [h("div", { class: "search-row" }, q, scope), h("div", { id: "search-results", class: "result-list" })], [{ text: "Close", cls: "brand" }], { wide: true });
+    // quick filters: tap to add them to the search
+    const chip = (label, add) => h("button", { type: "button", class: "search-chip", text: label, onclick: () => {
+      q.value = (q.value.trim() + " " + add).trim() + (add.endsWith(":") ? "" : " ");
+      q.focus();
+      go();
+    } });
+    const chips = h("div", { class: "search-chips" },
+      chip("from: someone", "from:"), chip("from me", "from:me"), chip("mentions me", "mentions:me"), chip("in: channel", "in:#"),
+      chip("has: image", "has:image"), chip("has: link", "has:link"), chip("has: poll", "has:poll"), chip("pinned", "pinned:yes"),
+      chip("before: date", `before:${new Date().toISOString().slice(0, 10)}`), chip("after: date", "after:"));
+    modal("🔍 Search", [h("div", { class: "search-row" }, q, scope), chips,
+      h("p", { class: "hint search-help", text: "Mix filters with words, e.g. pizza from:bean has:image after:2026-12-01" }),
+      h("div", { id: "search-results", class: "result-list" })], [{ text: "Close", cls: "brand" }], { wide: true });
     q.focus();
     if (q.value) go();
   }
   function renderSearch(m) {
     const box = $("#search-results");
     if (!box) return;
-    fill(box, m.query.length < 2 ? h("p", { class: "hint", text: "type at least 2 characters" }) : null,
-      ...m.results.map((msg) => resultRow(msg, !m.scope, null, m.query)),
-      m.query.length >= 2 && !m.results.length ? h("p", { class: "hint", text: "no messages found 🤷" }) : null);
+    const tooShort = m.query.trim().length < 2;
+    fill(box, tooShort ? h("p", { class: "hint", text: "type at least 2 characters, or use a filter" }) : null,
+      ...m.results.map((msg) => resultRow(msg, !m.scope, null, m.text || "")),
+      !tooShort && !m.results.length ? h("p", { class: "hint", text: "no messages found 🤷" }) : null);
   }
+  // ---------- mentions inbox ----------
+  function showInbox() {
+    send({ type: "mentions" });
+    modal("@ Mentions", [h("p", { class: "hint", text: "Where you were @mentioned or replied to in the last 30 days." }),
+      h("div", { id: "inbox-list", class: "result-list" }, h("p", { class: "hint", text: "loading…" }))], [{ text: "Close", cls: "brand" }], { wide: true });
+  }
+  function renderInbox(m) {
+    const box = $("#inbox-list");
+    if (!box) return;
+    fill(box, ...m.results.map((msg) => resultRow(msg, true)), m.results.length ? null : h("div", { class: "friends-empty" }, h("div", { class: "big", text: "📭" }), h("p", { text: "no mentions yet" })));
+  }
+  $("#inbox-btn").addEventListener("click", showInbox);
+
   /** one message in the search / pins list */
   function resultRow(msg, showChat, unpin, highlight) {
     const u = userOf(msg.userId);
