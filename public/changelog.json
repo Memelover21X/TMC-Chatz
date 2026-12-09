@@ -1,6 +1,16 @@
 {
   "releases": [
     {
+      "version": "4.4.9",
+      "name": "Loading Screen",
+      "date": "December 2026",
+      "items": [
+        "Windows App Lock: no more locking again because of a pop-up, a notification or the Windows Hello prompt itself",
+        "It locks when you've really been away: minimised, in the tray, or using another app for 10 seconds or more",
+        "Only one Windows Hello prompt at a time, so it isn't cancelled by a second one, and the prompt is no longer hidden behind the app"
+      ]
+    },
+    {
       "version": "4.4.8",
       "name": "Loading Screen",
       "date": "December 2026",

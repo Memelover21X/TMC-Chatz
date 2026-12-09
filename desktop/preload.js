@@ -31,6 +31,8 @@ contextBridge.exposeInMainWorld("TMCApp", {
   setLocked: (on) => ipcRenderer.send("tmc:locked", !!on),
   /** bring the window to the front before Windows Hello */
   focusWindow: () => ipcRenderer.invoke("tmc:focus"),
+  /** {visible, minimized, focused} for App Lock */
+  windowState: () => ipcRenderer.sendSync("tmc:window-state"),
 });
 
 // the game you're playing changed (game detection)

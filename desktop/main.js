@@ -197,6 +197,8 @@ function trusted(e) {
 
 function setUpBridge() {
   ipcMain.on("tmc:version", (e) => { e.returnValue = app.getVersion(); });
+  // App Lock: is the window minimised / in the tray, or just behind another window?
+  ipcMain.on("tmc:window-state", (e) => { e.returnValue = win ? { visible: win.isVisible(), minimized: win.isMinimized(), focused: win.isFocused() } : null; });
   ipcMain.on("tmc:looking", (e) => { e.returnValue = !!win && win.isVisible() && !win.isMinimized() && win.isFocused(); });
   ipcMain.on("tmc:check-updates", (e) => { if (trusted(e)) checkForUpdates(true); });
   ipcMain.on("tmc:locked", (e, on) => {
@@ -209,10 +211,7 @@ function setUpBridge() {
     if (!trusted(e) || !win) return false;
     if (win.isMinimized()) win.restore();
     win.show();
-    win.setAlwaysOnTop(true);
-    win.focus();
-    win.moveTop();
-    setTimeout(() => win && win.setAlwaysOnTop(false), 400);
+    win.focus(); // (not "always on top": that can hide Windows Hello's own prompt behind the app)
     return true;
   });
   ipcMain.on("tmc:theme", (e, theme) => {

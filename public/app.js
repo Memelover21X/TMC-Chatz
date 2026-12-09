@@ -5048,7 +5048,7 @@ def tmc():
     get on() { return localStorage.getItem("tmc-dlock") === "on"; },
     get after() { return Number(localStorage.getItem("tmc-dlock-after") || 0); },
     get cred() { return localStorage.getItem("tmc-dlock-cred") || ""; },
-    awayAt: 0, locked: false,
+    awayAt: 0, locked: false, asking: false, graceUntil: 0, unfocusedSince: 0, abort: null,
   };
   const helloAvailable = async () => { try { return !!window.PublicKeyCredential && await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable(); } catch { return false; } };
   /** make the "unlock" passkey for this PC (it only ever unlocks this app on this PC) */
@@ -5068,7 +5068,10 @@ def tmc():
     // Windows only shows the Hello prompt for the window in front: bring it forward first
     try { await TMCApp.focusWindow?.(); } catch {}
     for (let i = 0; i < 10 && !document.hasFocus(); i++) await new Promise((r) => setTimeout(r, 100));
-    const got = await navigator.credentials.get({ publicKey: {
+    // only ever one Windows Hello request at a time (a second one makes Windows cancel the first)
+    dlock.abort?.abort();
+    dlock.abort = new AbortController();
+    const got = await navigator.credentials.get({ signal: dlock.abort.signal, publicKey: {
       challenge: crypto.getRandomValues(new Uint8Array(32)), rpId: location.hostname, timeout: 60000, userVerification: "required",
       allowCredentials: [{ type: "public-key", id: fromB64url(dlock.cred), transports: ["internal"] }], hints: ["client-device"],
     } });
@@ -5080,14 +5083,29 @@ def tmc():
     try { TMCApp.setLocked?.(true); } catch {}
     const pw = h("input", { class: "input", type: "password", placeholder: "your TMC Chatz password", autocomplete: "current-password" });
     const errEl = h("p", { class: "dlock-err" });
-    const unlock = () => { dlock.locked = false; try { TMCApp.setLocked?.(false); } catch {} cover.classList.add("leaving"); setTimeout(() => cover.remove(), 300); };
-    let asking = false;
+    const unlock = () => {
+      dlock.locked = false;
+      dlock.awayAt = 0;
+      dlock.unfocusedSince = 0;
+      dlock.graceUntil = Date.now() + 5000; // the Hello prompt closing (and the window refocusing) isn't "going away"
+      dlock.abort?.abort();
+      try { TMCApp.setLocked?.(false); } catch {}
+      cover.classList.add("leaving");
+      setTimeout(() => cover.remove(), 300);
+    };
     const tryHello = async () => {
-      if (asking) return;
-      asking = true;
+      if (dlock.asking) return; // already asking: Windows is showing the prompt
+      dlock.asking = true;
       errEl.textContent = "";
-      try { if (await helloCheck()) unlock(); } catch (e) { if (e?.name !== "NotAllowedError") errEl.textContent = "Windows Hello didn't work. Use your password instead."; }
-      asking = false;
+      try {
+        if (await helloCheck()) unlock();
+      } catch (e) {
+        // cancelled / timed out / replaced by a newer request: nothing to say
+        if (!["NotAllowedError", "AbortError"].includes(e?.name)) errEl.textContent = `Windows Hello didn't work (${e?.name || "error"}). Try again, or use your password.`;
+      } finally {
+        dlock.asking = false;
+        dlock.graceUntil = Math.max(dlock.graceUntil, Date.now() + 1500);
+      }
     };
     const tryPassword = async () => {
       errEl.textContent = "";
@@ -5105,6 +5123,7 @@ def tmc():
     if (!dlock.cred) return setTimeout(() => pw.focus(), 100);
     // ask for Windows Hello once you're looking at the window (not while it's hidden or behind something)
     const looking = () => { try { return TMCApp.isLooking?.() !== false && !document.hidden; } catch { return !document.hidden; } };
+    // asked automatically once per lock; after that, the button
     const askWhenLooking = () => {
       if (!dlock.locked) return;
       if (looking()) { window.removeEventListener("tmc-looking", askWhenLooking); window.removeEventListener("focus", askWhenLooking); tryHello(); }
@@ -5117,16 +5136,27 @@ def tmc():
   if (inDesktopApp) {
     if (dlock.on) lockDesktop();
     else { try { TMCApp.setLocked?.(false); } catch {} }
-    // lock when you come back after being away long enough (minimised, in the tray, or another window)
-    const away = () => { if (!dlock.awayAt) dlock.awayAt = Date.now(); };
-    const back = () => {
-      if (dlock.on && dlock.awayAt && Date.now() - dlock.awayAt >= dlock.after * 1000) lockDesktop();
+    // "away" means really away: minimised, in the tray, or another app in front for 10+ seconds.
+    // Pop-ups, notifications and the Windows Hello prompt itself take focus for a moment: they don't count.
+    const AWAY_UNFOCUSED_MS = 10_000;
+    const ignoring = () => dlock.locked || dlock.asking || Date.now() < dlock.graceUntil;
+    setInterval(() => {
+      if (!dlock.on || ignoring()) { dlock.unfocusedSince = 0; return; }
+      let st = null;
+      try { st = TMCApp.windowState?.(); } catch {}
+      if (!st) return;
+      const now = Date.now();
+      if (!st.visible || st.minimized) { if (!dlock.awayAt) dlock.awayAt = now; dlock.unfocusedSince = 0; return; }
+      if (!st.focused) {
+        dlock.unfocusedSince ||= now;
+        if (!dlock.awayAt && now - dlock.unfocusedSince >= AWAY_UNFOCUSED_MS) dlock.awayAt = dlock.unfocusedSince;
+        return;
+      }
+      // in front again
+      dlock.unfocusedSince = 0;
+      if (dlock.awayAt && now - dlock.awayAt >= Math.max(dlock.after * 1000, 1)) lockDesktop();
       dlock.awayAt = 0;
-    };
-    setInterval(() => { try { if (TMCApp.isLooking?.() === false) away(); } catch {} }, 1500);
-    window.addEventListener("blur", away);
-    window.addEventListener("tmc-looking", back);
-    window.addEventListener("focus", back);
+    }, 1000);
   }
   }, 0);
   function desktopLockSection() {
