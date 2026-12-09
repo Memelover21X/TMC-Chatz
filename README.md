@@ -192,6 +192,13 @@ had free Turbo keep it):
 
 Use Stripe's **test mode** keys first to try it with a test card (4242 4242 4242 4242).
 
+**Gift Turbo (optional):** add a second price to the same product: a **one-time** price for one month (e.g. £2.99).
+Add it as a Runtime Secret named `STRIPE_GIFT_PRICE_ID` (and, optionally, `TURBO_GIFT_PRICE_LABEL`, e.g. £2.99).
+A "Gift Turbo" button then appears on the Turbo page: people buy 1, 3 or 12 months and get a gift link to send a
+friend. It uses the same webhook (`checkout.session.completed`). Gifted Turbo runs out by itself and doesn't renew.
+Site admins can also make free gift links for giveaways in **Settings → Admin → Gift codes** (this works without
+Stripe too).
+
 ## GIF search (optional)
 
 The GIF tab in the emoji picker uses GIPHY (Google shut down Tenor's API in June 2026). Get a free key:

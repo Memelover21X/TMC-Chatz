@@ -369,6 +369,13 @@
     for (const m of text.matchAll(URL_RE)) {
       out.push(...styled(text.slice(last, m.index)));
       const url = m[0].replace(/[).,!?'"]+$/, "");
+      const giftCode = (url.match(/\/#gift\/([A-Za-z0-9]{8,24})$/) || [])[1];
+      if (url.startsWith(location.origin) && giftCode) {
+        out.push(h("button", { class: "gift-card", onclick: () => showGift(giftCode) }, h("span", { class: "gift-box small", text: "🎁" }),
+          h("span", {}, h("b", { text: "TMC Turbo gift" }), h("small", { text: "Tap to open" }))));
+        last = m.index + url.length;
+        continue;
+      }
       const invite = url.startsWith(location.origin + "/#invite/") && url.slice((location.origin + "/#invite/").length);
       out.push(invite
         ? h("a", { href: url, text: url, onclick: (e) => { e.preventDefault(); send({ type: "invite_info", code: invite }); } })
@@ -643,6 +650,7 @@
         openingQuietly = false;
         if (isMobile() && mView === null) startInChat ? setMobileView("chat") : mobileTab("home");
         if (pendingInvite) { send({ type: "invite_info", code: pendingInvite }); pendingInvite = null; }
+        if (pendingGift) { const code = pendingGift; pendingGift = null; setTimeout(() => showGift(code), 300); }
         reportFocus();
         if (pushPref() === "on") enablePush(true); // keep this device's subscription fresh
         else setTimeout(maybeOfferPush, 4000);
@@ -691,6 +699,10 @@
         openChannel(m.channel);
         break;
       }
+      case "gift_ready":
+        toast("your Turbo gift is ready to send 🎁");
+        if (settingsTab === "turbo" && shown("#settings")) renderMyGifts();
+        break;
       case "report_done":
         toast(m.already ? "you already reported that, thanks" : "thanks, it's been reported 🚩");
         break;
@@ -1616,6 +1628,7 @@
   }
 
   let pendingInvite = null;
+  let pendingGift = null;
   function showInvite(m) {
     if (m.error) return toast(m.error);
     const sv = m.server;
@@ -3300,6 +3313,7 @@
     $("#settings-mtitle").textContent = TAB_TITLES[tab] || "";
     const body = $("#settings-body");
     body.dataset.tab = tab;
+    if (tab === "turbo") setTimeout(renderMyGifts, 0);
     fill(body, ...{
       account: accountTab, profile: profileTab, privacy: privacyTab, appearance: appearanceTab, notifications: notificationsTab,
       turbo: turboTab, admin: adminTab, whatsnew: whatsNewTab, about: aboutTab, reports: reportsTab,
@@ -3481,6 +3495,15 @@
       h("p", { class: "hint", text: "Site admins can ban accounts, delete any message they can see (including in #globals), and make other admins." }),
       h("div", { class: "field" }, search),
       h("div", { id: "admin-users", class: "admin-users" }, h("p", { class: "hint", text: "loading…" })),
+      h("h3", { text: "🎁 Gift codes" }),
+      h("p", { class: "hint", text: "Make a free TMC Turbo gift link, e.g. for a giveaway. Anyone with the link can redeem it once." }),
+      h("div", { class: "btn-row" }, ...[[1, "1 month"], [3, "3 months"], [12, "1 year"]].map(([m, label]) => h("button", { class: "btn", text: label, onclick: async () => {
+        try {
+          const g = await api("/api/admin/gifts", { method: "POST", body: { months: m } });
+          modal("Gift link made 🎁", [h("div", { class: "invite-box" }, h("input", { readonly: true, value: giftLink(g.code) }),
+            h("button", { class: "btn", text: "Copy", onclick: () => copyText(giftLink(g.code)) }))], [{ text: "Done", cls: "brand" }]);
+        } catch (e) { toast(e.message); }
+      } }))),
       h("h3", { text: "#globals word filter" }),
       h("p", { class: "hint", text: "Messages in #globals with these words or phrases are blocked (one per line). Admins aren't filtered." }),
       globalsFilterBox(),
@@ -4416,11 +4439,14 @@
         h("div", { class: "tb-wordmark" }, ic("zap"), "TMC TURBO"),
         h("h1", { text: me.turbo ? "You've got Turbo!" : "Unleash more fun with Turbo" }),
         h("p", { text: me.turbo
-          ? `Active since ${dateFmt.format(new Date(me.turboSince))}. Thanks for supporting the chat 💖`
+          ? me.turboGiftUntil && !me.turboBilling ? `Your gifted Turbo lasts until ${dateFmt.format(new Date(me.turboGiftUntil))} 🎁`
+          : `Active since ${dateFmt.format(new Date(me.turboSince))}. Thanks for supporting the chat 💖`
           : "Show off with name styles, avatar decorations, profile effects and more. Plus longer messages and bigger uploads." }),
         h("div", { class: "tb-hero-btns" }, cta(true),
-          me.turbo && me.turboBilling ? h("button", { class: "btn tb-ghost", onclick: manageBilling }, ic("credit-card"), "Manage Billing") : null),
+          me.turbo && me.turboBilling ? h("button", { class: "btn tb-ghost", onclick: manageBilling }, ic("credit-card"), "Manage Billing") : null,
+          S.turboGift ? h("button", { class: "btn tb-ghost", onclick: giftDialog }, ic("gift"), "Gift Turbo") : null),
         !me.turbo ? h("div", { class: "tb-fine", text: S.turboPaid ? "Secure checkout by Stripe. Cancel any time." : "Monthly subscription, FREE for now. One click, no card needed." }) : null),
+      h("div", { id: "my-gifts" }),
       h("h2", { class: "tb-h2", text: "Popular Turbo perks" }),
       h("div", { class: "tb-perks" }, ...big.map(([title, desc, demo]) =>
         h("div", { class: "tb-perk" }, h("div", { class: "tb-perk-art" }, demo()), h("h3", { text: title }), h("p", { text: desc })))),
@@ -4433,6 +4459,70 @@
         h("h2", { text: me.turbo ? "Make your profile pop" : "Ready to go Turbo?" }), cta(false),
         me.turbo && !me.turboBilling ? h("button", { class: "btn link tb-cancel", text: "Cancel Turbo", onclick: cancelTurboDialog }) : null),
     ];
+  }
+
+  // ---------- gift Turbo ----------
+  function giftDialog() {
+    let months = 1;
+    const opts = h("div", { class: "gift-opts" }, ...[[1, "1 month"], [3, "3 months"], [12, "1 year"]].map(([m, label]) => {
+      const b = h("button", { type: "button", class: "gift-opt" + (m === 1 ? " active" : ""), onclick: () => {
+        months = m;
+        $$(".gift-opt", opts).forEach((x) => x.classList.toggle("active", x === b));
+      } }, h("b", { text: label }), S.turboGiftPrice ? h("span", { text: m === 1 ? S.turboGiftPrice : `${m} × ${S.turboGiftPrice}` }) : null);
+      return b;
+    }));
+    modal("Gift TMC Turbo 🎁", [h("p", { text: "Pay once, get a gift link, and send it to a friend. It doesn't renew." }), opts], [{ text: "Cancel" },
+      { text: "Continue to Payment", cls: "turbo", run: async () => {
+        try {
+          const r = await api("/api/gifts/checkout", { method: "POST", body: { months } });
+          if (inAndroidApp) toast("opening Stripe checkout in your browser…");
+          location.href = r.url;
+        } catch (e) { toast(e.message); }
+      } }]);
+  }
+  const giftLink = (code) => `${location.origin}/#gift/${code}`;
+  async function renderMyGifts() {
+    const box = $("#my-gifts");
+    if (!box) return;
+    let gifts = [];
+    try { gifts = (await api("/api/gifts")).gifts; } catch { return; }
+    if (!gifts.length || !$("#my-gifts")) return;
+    fill(box, h("h2", { class: "tb-h2", text: "Your gifts" }), h("div", { class: "settings-list" }, ...gifts.map((g) => h("div", { class: "settings-list-row" },
+      h("span", { class: "sl-icon" }, ic("gift")),
+      h("div", { class: "sl-text" }, h("b", { text: `${g.months === 12 ? "1 year" : `${g.months} month${g.months === 1 ? "" : "s"}`} of Turbo` }),
+        h("span", { class: "hint", text: g.redeemedBy ? `Redeemed by ${nameOf(userOf(g.redeemedBy))} · ${stamp(g.redeemedAt)}` : "Not redeemed yet" })),
+      g.redeemedBy ? null : h("div", { class: "btn-row" },
+        h("button", { class: "btn small-btn", text: "Copy Link", onclick: () => copyText(giftLink(g.code)) }),
+        h("button", { class: "btn small-btn brand", text: "Send to a Friend", onclick: () => sendGiftDialog(g) }))))));
+  }
+  function sendGiftDialog(g) {
+    const { list, chosen } = friendPicker([], 1);
+    modal("Send your gift", [h("p", { class: "hint", text: "Pick a friend: they'll get the gift link in your DMs." }), list], [{ text: "Cancel" },
+      { text: "Send", cls: "brand", run: () => {
+        const [id] = [...chosen];
+        if (!id) { toast("pick a friend"); return false; }
+        send({ type: "send", channel: dmWith(id), text: `🎁 I got you TMC Turbo! ${giftLink(g.code)}` });
+        toast("gift sent 🎁");
+      } }]);
+  }
+  /** someone's gift link was opened */
+  async function showGift(code) {
+    let g;
+    try { g = await api(`/api/gifts/${code}`); } catch (e) { return toast(e.message); }
+    const len = g.months === 12 ? "1 year" : `${g.months} month${g.months === 1 ? "" : "s"}`;
+    modal(g.redeemed ? "Gift already claimed" : "You've got a gift! 🎁", [
+      h("div", { class: "gift-hero" }, h("div", { class: "gift-box", text: "🎁" }),
+        h("b", { text: `${len} of TMC Turbo` }), h("span", { text: g.yours ? "This is a gift you bought. Send the link to a friend!" : `from ${g.fromName}` })),
+      g.redeemed ? h("p", { class: "hint", text: g.mine ? "You already redeemed this one ⚡" : "Someone already redeemed this gift." }) : null,
+    ], g.redeemed || g.yours ? [{ text: "Close", cls: "brand" }] : [{ text: "Not now" }, { text: "Redeem", cls: "turbo", run: async () => {
+      try {
+        const r = await api(`/api/gifts/${code}/redeem`, { method: "POST", body: {} });
+        S.me = r.me;
+        renderUserPanel();
+        confetti(["🎁", "⚡", "✨", "💖", "🎉"]);
+        toast(`TMC Turbo is on for ${len} ⚡ enjoy!`);
+      } catch (e) { toast(e.message); }
+    } }]);
   }
 
   async function subscribeTurbo() {
@@ -5234,6 +5324,8 @@
 
   window.addEventListener("hashchange", () => {
     const c = decodeURIComponent(location.hash.slice(1));
+    const giftHash = c.match(/^gift\/([A-Za-z0-9]{8,24})$/);
+    if (giftHash) { history.replaceState(null, "", "#" + encodeURIComponent(S.channel)); return showGift(giftHash[1]); }
     if (c === "reports") { history.replaceState(null, "", "#" + encodeURIComponent(S.channel)); return openSettings("reports"); }
     const invite = c.match(/^invite\/([a-z0-9]{6,16})$/i);
     if (invite) return send({ type: "invite_info", code: invite[1] });
@@ -5250,6 +5342,12 @@
       setTimeout(() => toast(back[1] === "success" ? "thanks for subscribing! ⚡ Turbo switches on in a moment" : "checkout cancelled, no charge made"), 1200);
       if (back[1] === "success") setTimeout(() => confetti(["⚡", "✨", "💖", "🎉", "🚀"]), 1500);
     }
+    const giftAt = location.hash.match(/^#gift\/([A-Za-z0-9]{8,24})$/);
+    if (giftAt) { history.replaceState(null, "", "#globals"); pendingGift = giftAt[1]; }
+    if (location.hash === "#gift-success") {
+      history.replaceState(null, "", "#globals");
+      setTimeout(() => { toast("thanks! your gift link is ready in Settings → TMC Turbo 🎁"); openSettings("turbo"); }, 1500);
+    }
     const inv = decodeURIComponent(location.hash.slice(1)).match(/^invite\/([a-z0-9]{6,16})$/i);
     if (inv) pendingInvite = inv[1];
     if (inAndroidApp || inDesktopApp) $$(".android-link").forEach((e) => e.classList.add("hidden"));
@@ -5259,6 +5357,8 @@
       S.gifSearch = !!cfg.gifSearch;
       S.turboPaid = !!cfg.turboPaid;
       S.turboPrice = cfg.turboPrice;
+      S.turboGift = !!cfg.turboGift;
+      S.turboGiftPrice = cfg.turboGiftPrice;
       $("#register-form .invite").classList.toggle("hidden", !cfg.inviteRequired);
       $("#register-form [name=invite]").required = !!cfg.inviteRequired;
     } catch { /* ignore */ }

@@ -1,6 +1,17 @@
 {
   "releases": [
     {
+      "version": "2.13.0",
+      "name": "Present",
+      "date": "December 2026",
+      "items": [
+        "Gift TMC Turbo: buy 1 month, 3 months or a year for a friend from the Turbo page, then send them the gift link",
+        "Gift links show up in chat as a 🎁 card: tap to open and redeem",
+        "Gifted Turbo lasts for its time and doesn't renew. Your Turbo page shows when it ends and lists the gifts you've bought",
+        "Admins can make free gift links for giveaways (Settings → Admin → Gift codes)"
+      ]
+    },
+    {
       "version": "2.12.0",
       "name": "Keyring",
       "date": "December 2026",

@@ -168,6 +168,14 @@ const SCHEMA = [
      user_id TEXT,
      kind TEXT NOT NULL,
      expires INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS gifts (
+     code TEXT PRIMARY KEY,
+     buyer_id TEXT NOT NULL,
+     months INTEGER NOT NULL,
+     created INTEGER NOT NULL,
+     stripe_session TEXT UNIQUE,
+     redeemed_by TEXT,
+     redeemed_at INTEGER)`,
   `CREATE TABLE IF NOT EXISTS group_chats (
      id TEXT PRIMARY KEY,
      name TEXT NOT NULL DEFAULT '',
@@ -260,6 +268,7 @@ const ADDED_COLUMNS = [
   ["server_channels", "slowmode", "INTEGER NOT NULL DEFAULT 0"], // seconds between messages (staff are exempt)
   ["servers", "word_filter", "TEXT"], // JSON list of blocked words
   ["messages", "sticker", "TEXT"], // {id, name} of a server sticker
+  ["users", "turbo_gift_until", "INTEGER"], // Turbo from a gift runs out at this time (unless you also subscribe)
   ["messages", "poll", "TEXT"], // {question, options: [{id, text}], multi, endsAt, endedAt}
 ];
 const POLL_DURATIONS = [0, 3600e3, 4 * 3600e3, 8 * 3600e3, 86400e3, 3 * 86400e3, 7 * 86400e3]; // 0 = until the author ends it
@@ -269,6 +278,8 @@ const EMOJI_NAME_RE = /^[A-Za-z0-9_]{2,32}$/;
 const MAX_EMOJI_PER_SERVER = 50;
 const MAX_STICKERS_PER_SERVER = 20;
 const MAX_SOUNDS_PER_SERVER = 24;
+const GIFT_MONTHS = [1, 3, 12];
+const MONTH_MS = 30 * 86400e3;
 const REPORT_REASONS = ["spam", "harassment", "hate", "sexual", "violence", "self-harm", "other"];
 const BUILTIN_SOUNDS = ["airhorn", "boing", "ding", "drumroll", "sad", "applause"];
 const SLOWMODES = [0, 5, 10, 30, 60, 300, 900, 3600];
@@ -334,7 +345,9 @@ export default {
 
   // nightly backup to R2 (only if a BACKUPS bucket is connected, see README)
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(env.HUB.get(env.HUB.idFromName("main")).backupToR2());
+    const hub = env.HUB.get(env.HUB.idFromName("main"));
+    ctx.waitUntil(hub.backupToR2());
+    ctx.waitUntil(hub.expireGifts()); // gifted Turbo that ran out
   },
 };
 
@@ -1061,6 +1074,7 @@ export class Hub extends DurableObject {
       recoveryCodesLeft: u.recovery ? JSON.parse(u.recovery).length : 0,
       hasRecoveryKey: !!u.reset_key,
       turboBilling: !!u.stripe_subscription,
+      turboGiftUntil: u.turbo_gift_until || null,
       blocked: this.all("SELECT blocked FROM blocks WHERE blocker = ?", u.id).map((r) => r.blocked),
     };
   }
@@ -1400,6 +1414,7 @@ export class Hub extends DurableObject {
       return json({
         inviteRequired: !!this.env.INVITE_CODE, featureVersion: this.featureVersion(), gifSearch: !!this.env.GIPHY_API_KEY,
         turboPaid: this.stripeReady(), turboPrice: this.env.TURBO_PRICE_LABEL || null,
+        turboGift: this.giftReady(), turboGiftPrice: this.env.TURBO_GIFT_PRICE_LABEL || null,
       });
     }
     if (path === "/api/register" && method === "POST") return this.register(await readJson(req));
@@ -1463,6 +1478,17 @@ export class Hub extends DurableObject {
     if (path === "/api/turbo" && method === "POST") return this.setTurbo(u, await readJson(req));
     if (path === "/api/turbo/checkout" && method === "POST") return this.turboCheckout(u, url.origin);
     if (path === "/api/turbo/portal" && method === "POST") return this.turboPortal(u, url.origin);
+    if (path === "/api/gifts" && method === "GET") return json({ gifts: this.giftsOf(u.id) });
+    if (path === "/api/gifts/checkout" && method === "POST") return this.giftCheckout(u, await readJson(req), url.origin);
+    if (path === "/api/admin/gifts" && method === "POST") {
+      if (!this.isAdmin(u)) fail(403, "admins only");
+      // free gift codes for giveaways
+      const asked = Number((await readJson(req)).months);
+      return json(this.makeGift(u.id, GIFT_MONTHS.includes(asked) ? asked : 1, null));
+    }
+    const gift = path.match(/^\/api\/gifts\/([A-Za-z0-9]{8,24})(\/redeem)?$/);
+    if (gift && method === "GET" && !gift[2]) return json(this.giftInfo(u, gift[1]));
+    if (gift && method === "POST" && gift[2]) return this.redeemGift(u, gift[1]);
     // ----- backups (site admins) -----
     if (path.startsWith("/api/admin/")) {
       if (!this.isAdmin(u)) fail(403, "admins only");
@@ -1962,6 +1988,70 @@ export class Hub extends DurableObject {
   }
 
   // ----- TMC Turbo payments (Stripe, optional) -----
+  // ----- gift Turbo -----
+  giftReady() {
+    return this.stripeReady() && !!this.env.STRIPE_GIFT_PRICE_ID;
+  }
+  makeGift(buyerId, months, stripeSession) {
+    if (stripeSession) {
+      const existing = this.one("SELECT * FROM gifts WHERE stripe_session = ?", stripeSession);
+      if (existing) return this.giftView(existing); // Stripe can send the same event twice
+    }
+    const code = base32(randomBytes(10)).slice(0, 16).toUpperCase();
+    this.sql.exec("INSERT INTO gifts (code, buyer_id, months, created, stripe_session) VALUES (?, ?, ?, ?, ?)", code, buyerId, months, Date.now(), stripeSession);
+    return this.giftView(this.one("SELECT * FROM gifts WHERE code = ?", code));
+  }
+  giftView(g) {
+    return { code: g.code, months: g.months, created: g.created, redeemedBy: g.redeemed_by, redeemedAt: g.redeemed_at };
+  }
+  giftsOf(userId) {
+    return this.all("SELECT * FROM gifts WHERE buyer_id = ? ORDER BY created DESC LIMIT 50", userId).map((g) => this.giftView(g));
+  }
+  giftInfo(u, code) {
+    const g = this.one("SELECT * FROM gifts WHERE code = ?", code.toUpperCase());
+    if (!g) fail(404, "that gift link doesn't work");
+    const from = this.user(g.buyer_id);
+    return { code: g.code, months: g.months, from: from ? from.id : null, fromName: from?.display_name || from?.username || "someone", redeemed: !!g.redeemed_by, mine: g.redeemed_by === u.id, yours: g.buyer_id === u.id };
+  }
+  redeemGift(u, code) {
+    const g = this.one("SELECT * FROM gifts WHERE code = ?", code.toUpperCase());
+    if (!g) fail(404, "that gift link doesn't work");
+    if (g.redeemed_by) fail(400, g.redeemed_by === u.id ? "you already redeemed this one ⚡" : "someone already redeemed this gift");
+    if (u.stripe_subscription && u.turbo_since) fail(400, "you're already subscribed to Turbo: pass this gift on to a friend!");
+    if (u.turbo_since && !u.turbo_gift_until) fail(400, "you already have Turbo: pass this gift on to a friend!");
+    const until = Math.max(Date.now(), u.turbo_gift_until || 0) + g.months * MONTH_MS;
+    this.sql.exec("UPDATE users SET turbo_since = COALESCE(turbo_since, ?), turbo_gift_until = ? WHERE id = ?", Date.now(), until, u.id);
+    this.sql.exec("UPDATE gifts SET redeemed_by = ?, redeemed_at = ? WHERE code = ?", u.id, Date.now(), g.code);
+    this.pushUser(u.id);
+    const buyer = this.user(g.buyer_id);
+    if (buyer && buyer.id !== u.id) this.notify(buyer.id, { type: "error", text: `${u.display_name || u.username} redeemed your Turbo gift 🎁` });
+    return json({ me: this.privateUser(this.user(u.id)) });
+  }
+  /** gifted Turbo that ran out (and isn't covered by a subscription) switches off */
+  expireGifts(onlyUserId) {
+    const rows = this.all(`SELECT id FROM users WHERE turbo_gift_until IS NOT NULL AND turbo_gift_until < ? ${onlyUserId ? "AND id = ?" : ""}`, Date.now(), ...(onlyUserId ? [onlyUserId] : []));
+    for (const r of rows) {
+      this.sql.exec("UPDATE users SET turbo_gift_until = NULL, turbo_since = CASE WHEN stripe_subscription IS NULL THEN NULL ELSE turbo_since END WHERE id = ?", r.id);
+      this.pushUser(r.id);
+    }
+  }
+  async giftCheckout(u, b, origin) {
+    if (!this.giftReady()) fail(400, "gifting isn't set up");
+    const months = GIFT_MONTHS.includes(b.months) ? b.months : 1;
+    const session = await this.stripe("checkout/sessions", {
+      mode: "payment",
+      "line_items[0][price]": this.env.STRIPE_GIFT_PRICE_ID,
+      "line_items[0][quantity]": String(months),
+      client_reference_id: u.id,
+      "metadata[gift_from]": u.id,
+      "metadata[gift_months]": String(months),
+      success_url: `${origin}/#gift-success`,
+      cancel_url: `${origin}/#turbo-cancel`,
+      ...(u.stripe_customer ? { customer: u.stripe_customer } : {}),
+    });
+    return json({ url: session.url });
+  }
+
   stripeReady() {
     return !!(this.env.STRIPE_SECRET_KEY && this.env.STRIPE_PRICE_ID && this.env.STRIPE_WEBHOOK_SECRET);
   }
@@ -2017,13 +2107,20 @@ export class Hub extends DurableObject {
     const setTurbo = (userId, on, extra = {}) => {
       const u = userId && this.user(userId);
       if (!u) return;
+      const gifted = u.turbo_gift_until && u.turbo_gift_until > Date.now();
       this.sql.exec(
         "UPDATE users SET turbo_since = ?, stripe_customer = COALESCE(?, stripe_customer), stripe_subscription = ? WHERE id = ?",
-        on ? u.turbo_since || Date.now() : null, extra.customer ?? null, on ? extra.subscription ?? u.stripe_subscription : null, u.id,
+        on || gifted ? u.turbo_since || Date.now() : null, extra.customer ?? null, on ? extra.subscription ?? u.stripe_subscription : null, u.id,
       );
       this.pushUser(u.id);
     };
-    if (event.type === "checkout.session.completed" && obj.mode === "subscription") {
+    if (event.type === "checkout.session.completed" && obj.mode === "payment" && obj.metadata?.gift_from) {
+      if (obj.payment_status === "paid" || obj.payment_status === undefined) {
+        const months = GIFT_MONTHS.includes(Number(obj.metadata.gift_months)) ? Number(obj.metadata.gift_months) : 1;
+        const g = this.makeGift(obj.metadata.gift_from, months, obj.id || null);
+        this.notify(obj.metadata.gift_from, { type: "gift_ready", gift: g });
+      }
+    } else if (event.type === "checkout.session.completed" && obj.mode === "subscription") {
       setTurbo(obj.client_reference_id || obj.metadata?.user_id, true, { customer: obj.customer, subscription: obj.subscription });
     } else if (event.type?.startsWith("customer.subscription.")) {
       const userId = obj.metadata?.user_id || this.one("SELECT id FROM users WHERE stripe_customer = ?", obj.customer)?.id;
@@ -2062,13 +2159,14 @@ export class Hub extends DurableObject {
     const a = ws.deserializeAttachment();
     // make sure the session wasn't revoked while the socket slept
     const live = this.one("SELECT user_id FROM sessions WHERE token = ? AND expires > ?", a.session, Date.now());
-    const u = live && this.user(a.userId);
+    let u = live && this.user(a.userId);
     if (!u) return ws.close(4001, "logged out");
     if (u.banned_at) return ws.close(4003, "banned");
     const err = (text) => ws.send(JSON.stringify({ type: "error", text }));
 
     switch (d.type) {
       case "hello": {
+        if (u.turbo_gift_until && u.turbo_gift_until < Date.now()) { this.expireGifts(u.id); u = this.user(u.id); }
         const wasOnline = this.presence(u) !== "offline";
         ws.serializeAttachment({ ...a, ready: true });
         ws.send(
