@@ -2473,7 +2473,7 @@
     showTab(tab || "account");
   }
   function showSettingsList() {
-    if (draft && isDirty()) return flashSaveBar();
+    if (draft && isDirty()) return flashSaveBar(showSettingsList);
     draft = null;
     $(".save-bar")?.remove();
     $("#settings").classList.remove("page-open");
@@ -2481,19 +2481,21 @@
   }
   function closeSettings() {
     if (draft && isDirty()) {
-      flashSaveBar();
+      flashSaveBar(closeSettings);
       return;
     }
     draft = null;
     $(".save-bar")?.remove();
+    $("#settings-msave").classList.add("hidden");
     $("#settings").classList.add("hidden");
   }
   function showTab(tab) {
     if (tab === "logout") return logoutDialog();
-    if (draft && isDirty() && tab !== settingsTab) return flashSaveBar();
+    if (draft && isDirty() && tab !== settingsTab) return flashSaveBar(() => showTab(tab));
     settingsTab = tab;
     draft = null;
     $(".save-bar")?.remove();
+    $("#settings-msave").classList.add("hidden");
     $$(".settings-nav button").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
     $("#settings").classList.add("page-open");
     $("#settings-mtitle").textContent = TAB_TITLES[tab] || "";
@@ -2510,6 +2512,7 @@
   $("#settings-close").addEventListener("click", closeSettings);
   $("#settings-mclose").addEventListener("click", closeSettings);
   $("#settings-back").addEventListener("click", showSettingsList);
+  $("#settings-msave").addEventListener("click", () => saveProfile());
 
   /** called when the server pushes a new "me" — refresh what's safe to refresh */
   function refreshSettingsLive() {
@@ -2980,6 +2983,7 @@
   const isDirty = () => draft && PROFILE_FIELDS.some((k) => (draft[k] ?? "") !== (currentProfile()[k] ?? ""));
 
   function profileTab() {
+    if (isMobile()) return mobileProfileTab();
     draft = currentProfile();
     const text = (key, label, max, opts = {}) => {
       const inp = h(opts.area ? "textarea" : "input", { maxlength: max, placeholder: opts.placeholder || "" });
@@ -3025,6 +3029,11 @@
   function onDraftChange() {
     updatePreview();
     const dirty = isDirty();
+    if (isMobile()) {
+      // phones: a Save button in the top bar, like Discord's app
+      $("#settings-msave").classList.toggle("hidden", !dirty);
+      return;
+    }
     const bar = $(".save-bar");
     if (dirty && !bar) {
       document.body.append(h("div", { class: "save-bar" },
@@ -3034,7 +3043,14 @@
     } else if (!dirty && bar) bar.remove();
   }
 
-  function flashSaveBar() {
+  function flashSaveBar(then) {
+    if (isMobile()) {
+      // phones: no save bar, so ask
+      return modal("Unsaved changes", [h("p", { text: "You changed your profile but didn't save it." })], [
+        { text: "Discard", cls: "outline-danger", run: () => { draft = null; $("#settings-msave").classList.add("hidden"); setTimeout(() => then?.(), 0); } },
+        { text: "Save", cls: "brand", run: () => { saveProfile(); } },
+      ]);
+    }
     const bar = $(".save-bar");
     if (!bar) return;
     bar.animate([{ transform: "translate(-50%, 0)" }, { transform: "translate(-52%, 0)" }, { transform: "translate(-48%, 0)" }, { transform: "translate(-50%, 0)" }], { duration: 300 });
@@ -3048,6 +3064,7 @@
     for (const k of PROFILE_FIELDS) if ((draft[k] ?? "") !== (cur[k] ?? "")) changes[k] = draft[k];
     if (await patchMe(changes)) {
       $(".save-bar")?.remove();
+      $("#settings-msave").classList.add("hidden");
       draft = currentProfile();
       toast("profile saved ✨");
       showTab("profile");
@@ -3055,6 +3072,7 @@
   }
 
   function updatePreview() {
+    if ($("#mp-hero")) { renderMobileHero(); renderBannerColor(); return; }
     const box = $("#profile-preview");
     if (!box || !draft) return;
     const u = {
@@ -3091,6 +3109,101 @@
     fill(bc,
       h("button", { class: "btn brand", text: "Change Banner", onclick: () => pickImage("banner") }),
       S.me.banner ? h("button", { class: "btn link", text: "Remove Banner", onclick: () => removeImage("banner") }) : null);
+  }
+
+  // ----- the phone profile editor: big preview on top, then a card of fields (like Discord's app) -----
+  const draftUser = () => ({
+    ...S.me,
+    displayName: draft.displayName.trim() || S.me.username,
+    pronouns: draft.pronouns.trim(),
+    customStatus: draft.customStatus.trim(),
+    bannerColor: S.me.turbo ? draft.bannerColor : null,
+  });
+  function imageMenu(kind, anchor) {
+    const has = kind === "avatar" ? S.me.avatar : S.me.banner;
+    const items = [{ icon: "image", text: kind === "avatar" ? "Change Avatar" : "Change Banner Image", run: () => pickImage(kind) }];
+    if (has) items.push({ icon: "trash", text: kind === "avatar" ? "Remove Avatar" : "Remove Banner Image", danger: true, run: () => removeImage(kind) });
+    if (kind === "banner") items.push({ icon: "palette", text: "Banner Colour", run: () => $("#banner-color-field")?.scrollIntoView({ behavior: "smooth", block: "center" }) });
+    showMenu(anchor, items);
+  }
+  function badgesOf(u) {
+    const list = [];
+    if (u.admin) list.push(["🛡️", "TMC Chatz admin"]);
+    if (u.turbo) list.push(["⚡", "TMC Turbo"]);
+    return list;
+  }
+  function renderMobileHero() {
+    const hero = $("#mp-hero");
+    if (!hero || !draft) return;
+    const ta = $("#mp-thumb-avatar"), tb = $("#mp-thumb-banner");
+    if (ta) fill(ta, avatarEl(S.me, 36, null));
+    if (tb) Object.assign(tb.style, { backgroundImage: "", ...bannerStyle(S.me) });
+    for (const [kind, has] of [["avatar", S.me.avatar], ["banner", S.me.banner]]) {
+      const t = $(`#mp-thumb-${kind}`)?.nextElementSibling;
+      if (t) t.textContent = has ? "Change or remove" : kind === "avatar" ? "Upload an avatar" : "Upload a banner image";
+    }
+    const u = draftUser();
+    const badges = badgesOf(u);
+    fill(hero,
+      h("button", { class: "mp-banner" + (u.banner ? " has-image" : ""), style: bannerStyle(u), "aria-label": "Change banner", onclick: (e) => imageMenu("banner", e.currentTarget) },
+        h("span", { class: "mp-pencil" }, ic("pencil"))),
+      h("div", { class: "mp-head" },
+        h("button", { class: "mp-av", "aria-label": "Change avatar", onclick: (e) => imageMenu("avatar", e.currentTarget) },
+          avatarEl(u, 96, myStatus()), h("span", { class: "mp-av-pencil" }, ic("pencil"))),
+        h("button", { class: "mp-bubble" + (u.customStatus ? "" : " empty"), onclick: () => { const i = $('[data-key="customStatus"]'); i?.focus(); i?.scrollIntoView({ block: "center" }); } },
+          u.customStatus || "+ Add Status")),
+      h("div", { class: "mp-name", text: u.displayName }),
+      h("div", { class: "mp-sub" },
+        h("span", { text: u.username + (u.pronouns ? ` • ${u.pronouns}` : "") }),
+        badges.length ? h("span", { class: "mp-badges" }, ...badges.map(([e, t]) => h("span", { title: t, text: e }))) : null));
+  }
+  function mobileProfileTab() {
+    draft = currentProfile();
+    const field = (key, label, max, opts = {}) => {
+      const inp = h(opts.area ? "textarea" : "input", { maxlength: max, placeholder: opts.placeholder || "", rows: opts.area ? 4 : null });
+      inp.value = draft[key];
+      inp.dataset.key = key;
+      const counter = opts.area ? h("span", { class: "mp-count", text: `${max - inp.value.length}` }) : null;
+      const clear = opts.area ? null : h("button", { type: "button", class: "mp-clear", "aria-label": `Clear ${label}`, onclick: () => { inp.value = ""; inp.dispatchEvent(new Event("input")); inp.focus(); } }, ic("x"));
+      const sync = () => {
+        draft[key] = inp.value;
+        if (counter) counter.textContent = max - inp.value.length;
+        clear?.classList.toggle("hidden", !inp.value);
+        onDraftChange();
+      };
+      inp.addEventListener("input", sync);
+      clear?.classList.toggle("hidden", !inp.value);
+      return h("div", { class: "mp-field" },
+        h("label", { class: "mp-label", text: label }),
+        h("div", { class: "mp-input" + (opts.area ? " area" : "") }, inp, clear, counter),
+        opts.hint ? h("p", { class: "hint", text: opts.hint }) : null);
+    };
+    const row = (iconEl, label, value, onclick) => h("button", { class: "mp-row", onclick },
+      iconEl, h("span", { class: "mp-row-text", text: value }), ic("chevron-right", "mp-chev"));
+    const badges = badgesOf(S.me);
+    const thumb = (kind) => h("span", { class: "mp-thumb" + (kind === "avatar" ? " round" : ""), id: `mp-thumb-${kind}` });
+    return [
+      h("div", { class: "pe-tabs mp-tabs" }, h("span", { class: "active", text: "Main Profile" })),
+      h("div", { id: "mp-hero", class: "mp-hero" }),
+      h("div", { class: "mp-card" },
+        field("displayName", "Display Name", 32, { placeholder: S.me.username }),
+        field("pronouns", "Pronouns", 40, { placeholder: "Add your pronouns" }),
+        field("customStatus", "Custom Status", 128, { placeholder: "what's happening? 🍕" }),
+        h("div", { class: "mp-field" }, h("label", { class: "mp-label", text: "Badges" }),
+          h("div", { class: "mp-row static" },
+            badges.length
+              ? h("span", { class: "mp-badge-list" }, ...badges.map(([e, t]) => h("span", { class: "mp-badge" }, h("b", { text: e }), t)))
+              : h("span", { class: "mp-row-text muted", text: "No badges yet. Get TMC Turbo for the ⚡ badge" }))),
+        field("bio", "Bio", 190, { area: true, placeholder: "tell everyone how cool you are", hint: "You can use **bold**, _italics_ and links." }),
+        h("div", { class: "mp-field" }, h("label", { class: "mp-label", text: "Avatar" }),
+          row(thumb("avatar"), "Avatar", S.me.avatar ? "Change or remove" : "Upload an avatar", (e) => imageMenu("avatar", e.currentTarget))),
+        h("div", { class: "mp-field" }, h("label", { class: "mp-label", text: "Profile Banner" }),
+          row(thumb("banner"), "Banner", S.me.banner ? "Change or remove" : "Upload a banner image", (e) => imageMenu("banner", e.currentTarget))),
+        h("div", { class: "mp-field", id: "banner-color-field" })),
+      S.me.turbo ? null : h("div", { class: "mp-promo" },
+        h("p", { text: "See what your profile could look like with TMC Turbo! Custom banner colours, animated avatars and a ⚡ badge." }),
+        h("button", { class: "btn turbo big", onclick: () => showTab("turbo") }, ic("zap"), "Get TMC Turbo")),
+    ];
   }
 
   function renderBannerColor() {

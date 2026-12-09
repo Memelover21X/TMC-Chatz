@@ -1245,3 +1245,71 @@ input.switch::after {
 input.switch:checked { background: var(--green); }
 input.switch:checked::after { transform: translateX(16px); }
 input.switch:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+
+/* ---------- phone profile editor (like Discord's app: big preview, then a card of fields) ---------- */
+.mhead-save { margin-left: auto; background: none; border: none; color: var(--brand); font-size: 17px; font-weight: 700; padding: 6px 10px; }
+:root[data-theme="dark"] .mhead-save { color: #949cf7; }
+.mp-tabs { margin: -20px -16px 0; padding: 0 16px; }
+.mp-tabs span { padding-top: 12px; }
+.settings-body[data-tab="profile"] { --mp-bg: var(--bg-0); }
+@media (max-width: 760px) {
+  .settings.page-open .settings-content:has(.settings-body[data-tab="profile"]) { background: var(--bg-0); }
+  .settings-content:has(.settings-body[data-tab="profile"]) .settings-mhead { background: var(--bg-1); }
+}
+.mp-hero { margin: 0 -16px; padding-bottom: 20px; --ring: var(--bg-0); }
+.mp-banner {
+  position: relative; display: block; width: 100%; height: 130px; border: none; padding: 0; background-size: cover; background-position: center;
+}
+.mp-banner.has-image { height: 160px; }
+.mp-pencil, .mp-av-pencil {
+  position: absolute; display: grid; place-items: center; border-radius: 50%; color: #fff; background: rgba(0, 0, 0, .55);
+}
+.mp-pencil { top: 12px; right: 12px; width: 36px; height: 36px; }
+.mp-pencil .ic { width: 18px; height: 18px; }
+.mp-head { display: flex; align-items: flex-start; gap: 10px; padding: 0 16px; margin-top: -48px; position: relative; }
+.mp-av { position: relative; background: none; border: none; padding: 0; border-radius: 50%; flex-shrink: 0; }
+.mp-av .av { width: 96px; height: 96px; border: 6px solid var(--bg-0); box-sizing: content-box; }
+.mp-av .av .status-dot { border-width: 5px; width: 26%; height: 26%; right: 2px; bottom: 2px; --ring: var(--bg-0); }
+.mp-av-pencil { top: 4px; right: 0; width: 32px; height: 32px; background: var(--bg-1); color: var(--text-strong); box-shadow: 0 0 0 3px var(--bg-0); }
+.mp-av-pencil .ic { width: 16px; height: 16px; }
+.mp-bubble {
+  position: relative; margin-top: 62px; max-width: calc(100% - 120px); padding: 10px 16px; border-radius: 18px;
+  background: var(--bg-2); border: 1px solid var(--line); color: var(--text-strong); font-size: 15px; text-align: left;
+  overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+}
+.mp-bubble::before { content: ""; position: absolute; left: -16px; top: -12px; width: 12px; height: 12px; border-radius: 50%; background: var(--bg-2); border: 1px solid var(--line); }
+.mp-bubble.empty { color: var(--muted); }
+.mp-name { padding: 14px 16px 2px; font-size: 26px; font-weight: 800; color: var(--text-strong); overflow-wrap: anywhere; }
+.mp-sub { padding: 0 16px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--text); font-size: 15px; }
+.mp-badges { display: inline-flex; gap: 6px; padding: 3px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg-1); font-size: 16px; }
+.mp-card { background: var(--bg-1); border: 1px solid var(--line); border-radius: 16px; padding: 18px 16px 6px; }
+.mp-field { margin-bottom: 20px; }
+.mp-label { display: block; color: var(--muted); font-size: 15px; font-weight: 600; margin-bottom: 8px; }
+.mp-input { position: relative; display: flex; align-items: center; background: var(--bg-0); border: 1px solid var(--line); border-radius: 14px; }
+.mp-input:focus-within { border-color: var(--brand); }
+.mp-input input, .mp-input textarea {
+  flex: 1; min-width: 0; background: none; border: none; outline: none; padding: 14px 16px; font-size: 16px; color: var(--text-strong);
+}
+.mp-input textarea { resize: none; padding-bottom: 28px; line-height: 1.35; }
+.mp-clear { flex-shrink: 0; width: 24px; height: 24px; margin-right: 12px; border-radius: 50%; border: none; background: var(--muted); color: var(--bg-0); display: grid; place-items: center; padding: 0; }
+.mp-clear .ic { width: 14px; height: 14px; stroke-width: 3; }
+.mp-count { position: absolute; right: 14px; bottom: 8px; color: var(--muted); font-size: 13px; }
+.mp-field .hint { margin-top: 6px; }
+.mp-row {
+  display: flex; align-items: center; gap: 14px; width: 100%; padding: 12px 16px; min-height: 58px; text-align: left;
+  background: var(--bg-0); border: 1px solid var(--line); border-radius: 14px; color: var(--text-strong); font-size: 16px;
+}
+.mp-row.static { cursor: default; }
+.mp-row:not(.static):active { background: var(--hover); }
+.mp-row-text { flex: 1; min-width: 0; }
+.mp-row-text.muted { color: var(--muted); font-size: 14px; }
+.mp-chev { width: 20px; height: 20px; color: var(--muted); }
+.mp-thumb { width: 36px; height: 36px; border-radius: 8px; flex-shrink: 0; background-size: cover; background-position: center; }
+.mp-thumb.round { border-radius: 50%; }
+.mp-thumb .av { width: 36px; height: 36px; }
+.mp-badge-list { display: flex; flex-wrap: wrap; gap: 8px; }
+.mp-badge { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; color: var(--text); }
+.mp-badge b { font-size: 22px; font-weight: 400; }
+#banner-color-field.mp-field .field-label { font-size: 15px; text-transform: none; letter-spacing: 0; font-weight: 600; margin-bottom: 8px; display: block; }
+.mp-promo { margin-top: 16px; padding: 16px; border-radius: 16px; border: 1px solid transparent; background: linear-gradient(var(--bg-1), var(--bg-1)) padding-box, var(--turbo) border-box; }
+.mp-promo p { margin: 0 0 12px; color: var(--text); }
