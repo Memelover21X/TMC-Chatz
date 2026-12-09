@@ -26,6 +26,9 @@ contextBridge.exposeInMainWorld("TMCApp", {
   setStartsWithWindows: (on) => ipcRenderer.send("tmc:autostart", !!on),
 });
 
+// the global mute shortcut (Ctrl+Shift+M)
+ipcRenderer.on("tmc:toggle-mute", () => window.dispatchEvent(new Event("tmc-toggle-mute")));
+
 // a notification was clicked: go to that chat
 ipcRenderer.on("tmc:open", (_e, hash) => {
   if (typeof hash === "string" && hash.startsWith("#")) location.hash = hash;

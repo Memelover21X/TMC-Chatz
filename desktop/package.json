@@ -1,8 +1,8 @@
 {
   "name": "tmc-chatz-desktop",
   "productName": "TMC Chatz",
-  "version": "1.1.0",
-  "codename": "Signed",
+  "version": "1.2.0",
+  "codename": "Clear Line",
   "description": "TMC Chatz for Windows",
   "main": "main.js",
   "private": true,

@@ -1723,3 +1723,14 @@ img.sticker { display: block; width: 160px; height: 160px; object-fit: contain; 
 .watch-fill { position: absolute; inset: 0 auto 0 0; background: #ff3d3d; border-radius: 3px; }
 .watch-time { font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; min-width: 84px; text-align: right; }
 .call-stage:has(#watch-panel) .stage-grid { flex: 0 0 auto; max-height: 26vh; }
+
+/* ---------- Voice & Video ---------- */
+.mic-test { display: flex; align-items: center; gap: 12px; }
+.mic-meter { flex: 1; height: 10px; border-radius: 5px; background: var(--bg-1); overflow: hidden; }
+.mic-level { width: 0; height: 100%; background: var(--green); transition: width .05s; }
+.ptt-settings .row { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
+.ptt-settings .field-label { width: 110px; }
+.range { flex: 1; accent-color: var(--brand); }
+.type-choice + .type-choice { margin-top: 6px; }
+.ctrl.ptt-btn { width: auto; border-radius: 26px; padding: 0 18px; gap: 8px; display: flex; font-weight: 700; font-size: 14px; }
+.ctrl.ptt-btn.on { background: var(--green); color: #fff; }

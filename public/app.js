@@ -3638,7 +3638,7 @@
 
   const TAB_TITLES = {
     account: "My Account", profile: "Profiles", privacy: "Privacy & Safety", appearance: "Appearance",
-    notifications: "Notifications", turbo: "TMC Turbo", admin: "Admin", reports: "Reports", whatsnew: "What's New", about: "About",
+    notifications: "Notifications", voice: "Voice & Video", turbo: "TMC Turbo", admin: "Admin", reports: "Reports", whatsnew: "What's New", about: "About",
   };
   /** no tab on a phone: show the list of settings pages first */
   function openSettings(tab) {
@@ -3678,7 +3678,7 @@
     body.dataset.tab = tab;
     if (tab === "turbo") setTimeout(renderMyGifts, 0);
     fill(body, ...{
-      account: accountTab, profile: profileTab, privacy: privacyTab, appearance: appearanceTab, notifications: notificationsTab,
+      account: accountTab, profile: profileTab, privacy: privacyTab, appearance: appearanceTab, notifications: notificationsTab, voice: voiceTab,
       turbo: turboTab, admin: adminTab, whatsnew: whatsNewTab, about: aboutTab, reports: reportsTab,
     }[tab]());
     if (tab === "profile") { updatePreview(); renderExtrasEditor(); }
@@ -5107,11 +5107,12 @@
     if (!navigator.mediaDevices?.getUserMedia) return toast("calls need a secure (https) connection");
     let local;
     try {
-      local = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: video ? CAM : false });
+      local = await navigator.mediaDevices.getUserMedia({ audio: micConstraints(), video: video ? camConstraints() : false });
+      local = await prepareLocal(local);
     } catch (e) {
       if (video) {
         try {
-          local = await navigator.mediaDevices.getUserMedia({ audio: true });
+          local = await prepareLocal(await navigator.mediaDevices.getUserMedia({ audio: micConstraints() }));
           toast("couldn't use your camera, joining with voice only");
         } catch { /* handled below */ }
       }
@@ -5120,7 +5121,7 @@
     let ice = [{ urls: "stun:stun.l.google.com:19302" }];
     try { ice = (await api("/api/ice")).iceServers; } catch { /* STUN only */ }
     S.call = {
-      room, local, ice, peers: new Map(), chains: new Map(),
+      room, local, ice, peers: new Map(), chains: new Map(), cleanup: local.cleanup,
       camTrack: local.getVideoTracks()[0] || null, screenTrack: null, facing: "user",
     };
     applyLocalAudio();
@@ -5140,6 +5141,7 @@
     if (tellServer) send({ type: "voice_leave" });
     for (const id of [...S.call.peers.keys()]) closePeer(id);
     for (const t of S.call.local.getTracks()) t.stop();
+    S.call.cleanup?.();
     S.call.camTrack?.stop();
     S.call.screenTrack?.stop();
     stopMeter(S.me.id);
@@ -5150,9 +5152,171 @@
     renderCallUI();
   }
 
+  // ---------- Voice & Video settings (saved on this device) ----------
+  const AV_DEFAULTS = { mic: "", cam: "", noise: "standard", mode: "voice", pttKey: "Backquote", pttDelay: 200, blur: false };
+  const avPrefs = () => { try { return { ...AV_DEFAULTS, ...JSON.parse(localStorage.getItem("tmc-av") || "{}") }; } catch { return { ...AV_DEFAULTS }; } };
+  const setAv = (patch) => localStorage.setItem("tmc-av", JSON.stringify({ ...avPrefs(), ...patch }));
+  function micConstraints() {
+    const p = avPrefs();
+    const on = p.noise !== "off";
+    return { echoCancellation: true, noiseSuppression: on, autoGainControl: true, ...(p.mic ? { deviceId: { ideal: p.mic } } : {}) };
+  }
+  function camConstraints(facing = "user") {
+    const p = avPrefs();
+    return { ...CAM, facingMode: facing, ...(p.cam && facing === "user" ? { deviceId: { ideal: p.cam } } : {}) };
+  }
+  /** "Strong": a low-rumble filter and a noise gate on top of the browser's own noise suppression */
+  async function prepareLocal(stream) {
+    const out = new MediaStream(stream.getVideoTracks());
+    for (const v of stream.getVideoTracks()) { stream.removeTrack(v); out.removeTrack(v); out.addTrack(await blurred(v)); }
+    const mic = stream.getAudioTracks()[0];
+    if (!mic || avPrefs().noise !== "strong" || !window.AudioWorkletNode) {
+      if (mic) out.addTrack(mic);
+      return out;
+    }
+    try {
+      const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      await ctx.audioWorklet.addModule("/gate-worklet.js");
+      const src = ctx.createMediaStreamSource(new MediaStream([mic]));
+      const lowCut = ctx.createBiquadFilter();
+      lowCut.type = "highpass";
+      lowCut.frequency.value = 90;
+      const gate = new AudioWorkletNode(ctx, "tmc-noise-gate");
+      const dest = ctx.createMediaStreamDestination();
+      src.connect(lowCut).connect(gate).connect(dest);
+      ctx.resume?.();
+      out.addTrack(dest.stream.getAudioTracks()[0]);
+      out.cleanup = () => { mic.stop(); ctx.close().catch(() => {}); };
+    } catch {
+      out.addTrack(mic);
+    }
+    return out;
+  }
+  /** background blur: the device's own (Windows Studio Effects, macOS, ChromeOS) if it has it, otherwise soft edges */
+  async function blurred(track) {
+    if (!track || !avPrefs().blur) return track;
+    try {
+      if (track.getCapabilities?.().backgroundBlur?.includes?.(true)) {
+        await track.applyConstraints({ advanced: [{ backgroundBlur: true }] });
+        return track;
+      }
+    } catch { /* fall back below */ }
+    const video = h("video", { muted: true, playsinline: true, autoplay: true });
+    video.muted = true;
+    video.srcObject = new MediaStream([track]);
+    await video.play().catch(() => {});
+    const { width = 1280, height = 720 } = track.getSettings();
+    const canvas = h("canvas", { width: Math.round(width / 2), height: Math.round(height / 2) });
+    const g = canvas.getContext("2d");
+    let on = true;
+    const draw = () => {
+      if (!on) return;
+      const W = canvas.width, H = canvas.height;
+      g.filter = "blur(14px)";
+      g.drawImage(video, 0, 0, W, H);
+      g.filter = "none";
+      g.save();
+      g.beginPath();
+      g.ellipse(W / 2, H * 0.52, W * 0.24, H * 0.46, 0, 0, Math.PI * 2);
+      g.clip();
+      g.drawImage(video, 0, 0, W, H);
+      g.restore();
+      requestAnimationFrame(draw);
+    };
+    draw();
+    const out = canvas.captureStream(24).getVideoTracks()[0];
+    const stop = out.stop.bind(out);
+    out.stop = () => { on = false; track.stop(); stop(); };
+    return out;
+  }
+  // push-to-talk: hold your key (or the button on a phone) to talk
+  let pttDown = false, pttTimer = 0;
+  function setPtt(down) {
+    clearTimeout(pttTimer);
+    if (down) { pttDown = true; applyLocalAudio(); $(".ptt-btn")?.classList.add("on"); }
+    else pttTimer = setTimeout(() => { pttDown = false; applyLocalAudio(); $(".ptt-btn")?.classList.remove("on"); }, avPrefs().pttDelay);
+  }
+  const typingIn = (e) => e.target.closest?.("input, textarea, [contenteditable]") && e.key.length === 1;
+  addEventListener("keydown", (e) => { if (S.call && avPrefs().mode === "ptt" && e.code === avPrefs().pttKey && !e.repeat && !typingIn(e)) setPtt(true); });
+  addEventListener("keyup", (e) => { if (S.call && avPrefs().mode === "ptt" && e.code === avPrefs().pttKey) setPtt(false); });
+  addEventListener("blur", () => { if (pttDown) setPtt(false); });
+  // the Windows app's global mute shortcut (Ctrl+Shift+M)
+  addEventListener("tmc-toggle-mute", () => { if (S.call) toggleMute(); });
+  function pttButton() {
+    const b = h("button", { class: "ctrl ptt-btn" + (pttDown ? " on" : ""), title: "Hold to talk", "aria-label": "Hold to talk" }, ic("mic"), h("span", { text: "Hold to talk" }));
+    b.addEventListener("pointerdown", (e) => { e.preventDefault(); b.setPointerCapture(e.pointerId); setPtt(true); });
+    for (const ev of ["pointerup", "pointercancel"]) b.addEventListener(ev, () => setPtt(false));
+    return b;
+  }
+  const keyName = (code) => code.replace(/^Key/, "").replace(/^Digit/, "").replace("Backquote", "` (backtick)").replace(/^(Shift|Control|Alt)(Left|Right)$/, "$2 $1");
+  function voiceTab() {
+    const p = avPrefs();
+    const micSel = h("select", { class: "input" }, h("option", { value: "", text: "Default microphone" }));
+    const camSel = h("select", { class: "input" }, h("option", { value: "", text: "Default camera" }));
+    navigator.mediaDevices?.enumerateDevices?.().then((list) => {
+      for (const d of list) {
+        if (d.kind === "audioinput" && d.deviceId !== "default") micSel.append(h("option", { value: d.deviceId, text: d.label || "Microphone", selected: d.deviceId === p.mic }));
+        if (d.kind === "videoinput") camSel.append(h("option", { value: d.deviceId, text: d.label || "Camera", selected: d.deviceId === p.cam }));
+      }
+    }).catch(() => {});
+    micSel.addEventListener("change", () => { setAv({ mic: micSel.value }); toast("microphone saved (used next time you join a call)"); });
+    camSel.addEventListener("change", () => setAv({ cam: camSel.value }));
+    const choice = (key, value, title, sub) => h("label", { class: "type-choice" },
+      h("span", { class: "tc-text" }, h("b", { text: title }), sub ? h("small", { text: sub }) : null),
+      Object.assign(h("input", { type: "radio", name: `av-${key}`, checked: p[key] === value }), { onchange: () => { setAv({ [key]: value }); showTab("voice"); if (S.call) { applyLocalAudio(); renderCallUI(); } } }));
+    // mic test: a live level meter
+    const meter = h("div", { class: "mic-meter" }, h("div", { class: "mic-level" }));
+    let testing = null;
+    const test = h("button", { class: "btn", text: "Let's Check", onclick: async () => {
+      if (testing) { testing(); return; }
+      try {
+        const raw = await navigator.mediaDevices.getUserMedia({ audio: micConstraints() });
+        const st = await prepareLocal(raw);
+        const ctx = new AudioContext(), an = ctx.createAnalyser();
+        ctx.createMediaStreamSource(st).connect(an);
+        const buf = new Float32Array(an.fftSize);
+        let raf;
+        const tick = () => { an.getFloatTimeDomainData(buf); const rms = Math.sqrt(buf.reduce((n, x) => n + x * x, 0) / buf.length); $(".mic-level", meter).style.width = Math.min(100, rms * 400) + "%"; raf = requestAnimationFrame(tick); };
+        tick();
+        test.textContent = "Stop Testing";
+        testing = () => { cancelAnimationFrame(raf); st.getTracks().forEach((t) => t.stop()); st.cleanup?.(); ctx.close(); testing = null; test.textContent = "Let's Check"; $(".mic-level", meter).style.width = "0"; };
+      } catch { toast("couldn't use your microphone"); }
+    } });
+    const keyBtn = h("button", { class: "btn", text: keyName(p.pttKey), onclick: () => {
+      keyBtn.textContent = "press a key…";
+      const grab = (e) => { e.preventDefault(); setAv({ pttKey: e.code }); removeEventListener("keydown", grab, true); keyBtn.textContent = keyName(e.code); };
+      addEventListener("keydown", grab, true);
+    } });
+    const delay = h("input", { type: "range", min: 0, max: 1000, step: 50, value: p.pttDelay, class: "range" });
+    const delayVal = h("span", { class: "hint", text: `${p.pttDelay} ms` });
+    delay.addEventListener("input", () => { setAv({ pttDelay: Number(delay.value) }); delayVal.textContent = `${delay.value} ms`; });
+    return [
+      h("h2", { text: "Voice & Video" }),
+      h("div", { class: "field" }, h("span", { class: "field-label", text: "Microphone" }), micSel),
+      h("div", { class: "field" }, h("span", { class: "field-label", text: "Mic Test" }), h("div", { class: "row mic-test" }, test, meter),
+        h("p", { class: "hint", text: "Talk and watch the bar. With Strong noise suppression, background noise should barely move it." })),
+      h("div", { class: "field" }, h("span", { class: "field-label", text: "Noise Suppression" }),
+        choice("noise", "off", "Off", "Your mic as it is"),
+        choice("noise", "standard", "Standard", "Your browser's built-in noise suppression"),
+        choice("noise", "strong", "Strong", "Also cuts low rumble and silences keyboard clicks and background noise between words")),
+      h("div", { class: "field" }, h("span", { class: "field-label", text: "Input Mode" }),
+        choice("mode", "voice", "Voice Activity", "Your mic is on whenever you're not muted"),
+        choice("mode", "ptt", "Push to Talk", "Hold a key (or the Hold to talk button on a phone) to talk")),
+      p.mode === "ptt" ? h("div", { class: "field ptt-settings" },
+        h("div", { class: "row" }, h("span", { class: "field-label", text: "Shortcut" }), keyBtn),
+        h("div", { class: "row" }, h("span", { class: "field-label", text: "Release delay" }), delay, delayVal),
+        h("p", { class: "hint", text: "Push to talk works while TMC Chatz is the window you're using." })) : null,
+      h("div", { class: "field" }, h("span", { class: "field-label", text: "Camera" }), camSel),
+      h("label", { class: "toggle-row" }, h("div", {}, h("div", { class: "section-label", text: "Blur my background" }),
+        h("p", { text: "Uses your device's own background blur if it has one (like Windows Studio Effects); otherwise it softly blurs everything around the middle of the picture." })),
+        Object.assign(h("input", { type: "checkbox", class: "switch", checked: p.blur }), { onchange: (e) => { setAv({ blur: e.target.checked }); toast("used next time you turn your camera on"); } })),
+      inDesktopApp ? h("p", { class: "hint", style: { marginTop: "16px" }, text: "Windows app: press Ctrl+Shift+M anywhere (even in a game) to mute or unmute yourself in a call." }) : null,
+    ];
+  }
+
   const currentVideo = () => S.call?.screenTrack || S.call?.camTrack || null;
   function applyLocalAudio() {
-    for (const t of S.call?.local.getAudioTracks() || []) t.enabled = !(S.selfMute || S.selfDeaf);
+    for (const t of S.call?.local.getAudioTracks() || []) t.enabled = !(S.selfMute || S.selfDeaf) && (avPrefs().mode !== "ptt" || pttDown);
     for (const p of S.call?.peers.values() || []) p.audio.muted = S.selfDeaf;
   }
   function pushMyVoiceState() {
@@ -5188,7 +5352,7 @@
       S.call.camTrack = null;
     } else {
       try {
-        S.call.camTrack = (await navigator.mediaDevices.getUserMedia({ video: { ...CAM, facingMode: S.call.facing } })).getVideoTracks()[0];
+        S.call.camTrack = await blurred((await navigator.mediaDevices.getUserMedia({ video: camConstraints(S.call.facing) })).getVideoTracks()[0]);
       } catch {
         return toast("couldn't use your camera. Allow camera access and try again 📷");
       }
@@ -5200,7 +5364,7 @@
     S.call.facing = S.call.facing === "user" ? "environment" : "user";
     S.call.camTrack.stop();
     try {
-      S.call.camTrack = (await navigator.mediaDevices.getUserMedia({ video: { ...CAM, facingMode: S.call.facing } })).getVideoTracks()[0];
+      S.call.camTrack = await blurred((await navigator.mediaDevices.getUserMedia({ video: { ...CAM, facingMode: S.call.facing } })).getVideoTracks()[0]);
     } catch {
       S.call.camTrack = null;
     }
@@ -5493,6 +5657,7 @@
       canShareScreen ? ctrl("screen", S.call.screenTrack ? "Stop sharing" : "Share your screen", !!S.call.screenTrack, toggleScreen) : null,
       ctrl(S.selfMute || S.selfDeaf ? "mic-off" : "mic", S.selfMute || S.selfDeaf ? "Unmute" : "Mute", false, toggleMute, S.selfMute || S.selfDeaf ? "muted" : ""),
       ctrl(S.selfDeaf ? "headphones-off" : "headphones", S.selfDeaf ? "Undeafen" : "Deafen", false, toggleDeafen, S.selfDeaf ? "muted" : ""),
+      avPrefs().mode === "ptt" ? pttButton() : null,
       ctrl("music", "Soundboard", false, (e) => openSoundboard(e.currentTarget), "sb-btn"),
       ctrl("tv", watch.state ? "Watch Together: change video" : "Watch Together", !!watch.state, () => watchDialog()),
       ctrl("phone-off", "Disconnect", false, () => leaveCall(), "hangup"));

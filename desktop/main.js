@@ -5,7 +5,7 @@
 // and updating itself from GitHub Releases.
 const {
   app, BrowserWindow, Tray, Menu, Notification, shell, ipcMain, session,
-  desktopCapturer, dialog, nativeImage, nativeTheme, net,
+  desktopCapturer, dialog, nativeImage, nativeTheme, net, globalShortcut,
 } = require("electron");
 const path = require("path");
 const fs = require("fs");
@@ -331,6 +331,7 @@ async function installUpdate(url, version) {
 // ---------------------------------------------------------------------------
 app.on("second-instance", showWindow);
 app.on("before-quit", () => { quitting = true; });
+app.on("will-quit", () => globalShortcut.unregisterAll());
 app.on("window-all-closed", () => {}); // stay in the tray
 
 app.whenReady().then(() => {
@@ -338,6 +339,8 @@ app.whenReady().then(() => {
   setUpBridge();
   createWindow();
   createTray();
+  // mute / unmute yourself in a call from anywhere (even while gaming)
+  globalShortcut.register("CommandOrControl+Shift+M", () => win?.webContents.send("tmc:toggle-mute"));
   setTimeout(() => checkForUpdates(false), 8000);
   setInterval(() => checkForUpdates(false), 6 * 60 * 60 * 1000);
 });

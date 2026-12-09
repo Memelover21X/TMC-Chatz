@@ -1,6 +1,18 @@
 {
   "releases": [
     {
+      "version": "3.5.0",
+      "name": "Clear Line",
+      "date": "December 2026",
+      "items": [
+        "New Voice & Video settings: pick your microphone and camera, and test your mic with a live level bar",
+        "Noise suppression: Off, Standard, or Strong (cuts low rumble and silences keyboard clicks and background noise between words)",
+        "Push to talk: hold a key you choose to talk, with a release delay. On phones there's a Hold to talk button in calls",
+        "Background blur for your camera (uses your device's own blur when it has one)",
+        "Windows app 1.2.0: press Ctrl+Shift+M anywhere, even in a game, to mute or unmute yourself"
+      ]
+    },
+    {
       "version": "3.4.0",
       "name": "Watch Party",
       "date": "December 2026",
