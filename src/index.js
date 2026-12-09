@@ -388,7 +388,11 @@ const ADDED_COLUMNS = [
   ["users", "birthday", "TEXT"], // "MM-DD" (no year)
   ["users", "read_receipts", "INTEGER NOT NULL DEFAULT 0"], // show "Seen" in DMs (only when both people turn it on)
   ["servers", "birthdays", "TEXT"], // {on, channel}: wish members a happy birthday
+  ["server_channels", "forum_tags", "TEXT"], // forum channels: [{id, name}]
+  ["threads", "tags", "TEXT"], // a forum post's tags (JSON list of tag ids)
+  ["threads", "solved", "INTEGER NOT NULL DEFAULT 0"], // a forum post marked solved / answered
 ];
+const MAX_FORUM_TAGS = 12;
 /** "MM-DD", a day that exists in some year (29 Feb is fine) */
 function validBirthday(s) {
   const m = /^(\d{2})-(\d{2})$/.exec(s || "");
@@ -1059,6 +1063,23 @@ export class Hub extends DurableObject {
     const now = Date.now();
     return this.all("SELECT * FROM server_events WHERE server_id = ? AND (COALESCE(ends_at, starts_at + 21600000) > ?) ORDER BY starts_at LIMIT 25", serverId, now).map((e) => this.eventView(e));
   }
+  static forumTags(c) {
+    try {
+      const t = JSON.parse(c.forum_tags || "[]");
+      return Array.isArray(t) ? t : [];
+    } catch {
+      return [];
+    }
+  }
+  isForum(channel) {
+    return channel.startsWith("ch:") && this.one("SELECT type FROM server_channels WHERE id = ?", channel.slice(3))?.type === "forum";
+  }
+  /** a forum post: its thread, plus the opening message */
+  forumPostView(t) {
+    const first = this.one("SELECT user_id, text, ts, attachments FROM messages WHERE id = ?", t.parent_id);
+    const atts = first?.attachments ? JSON.parse(first.attachments) : [];
+    return { ...this.threadView(t), authorId: first?.user_id || t.owner_id, text: (first?.text || "").slice(0, 300), image: atts.find((a) => /^image\//.test(a.mime || ""))?.url || null };
+  }
   static birthdaysOf(s) {
     try {
       const b = JSON.parse(s.birthdays || "null");
@@ -1135,7 +1156,8 @@ export class Hub extends DurableObject {
     return channel.startsWith("t:") ? this.one("SELECT channel FROM threads WHERE id = ?", channel.slice(2))?.channel || "" : channel;
   }
   threadView(t) {
-    return { id: t.id, key: `t:${t.id}`, channel: t.channel, parentId: t.parent_id, name: t.name, ownerId: t.owner_id, count: t.count, lastTs: t.last_ts };
+    return { id: t.id, key: `t:${t.id}`, channel: t.channel, parentId: t.parent_id, name: t.name, ownerId: t.owner_id, count: t.count, lastTs: t.last_ts,
+      created: t.created, tags: t.tags ? JSON.parse(t.tags) : [], solved: !!t.solved };
   }
   staffHere(u, channel) {
     channel = this.baseOf(channel);
@@ -1236,7 +1258,8 @@ export class Hub extends DurableObject {
         .filter((c) => !forUser || allowed(Hub.perms(c).view))
         .map((c) => {
           const p = Hub.perms(c);
-          return { key: `ch:${c.id}`, name: c.name, topic: c.topic, type: c.type || "text", perms: p, canSend: !forUser || allowed(p.send), slowmode: c.slowmode || 0, categoryId: c.category_id || null };
+          return { key: `ch:${c.id}`, name: c.name, topic: c.topic, type: c.type || "text", perms: p, canSend: !forUser || allowed(p.send), slowmode: c.slowmode || 0, categoryId: c.category_id || null,
+            ...(c.type === "forum" ? { tags: Hub.forumTags(c) } : {}) };
         }),
       categories: this.all("SELECT id, name FROM server_categories WHERE server_id = ? ORDER BY position", s.id),
       welcome: this.welcomeOf(s.id),
@@ -1673,7 +1696,7 @@ export class Hub extends DurableObject {
   }
   /** post a plain message for someone (forwarding, scheduled messages); returns false if they can't post there */
   postMessage(u, channel, { text = "", attachments = [], forwarded = null } = {}) {
-    if (!this.canSend(u, channel)) return false;
+    if (!this.canSend(u, channel) || this.isForum(channel)) return false;
     text = this.gateEmoji(u, clean(text, u.turbo_since ? MAX_TEXT_TURBO : MAX_TEXT), channel);
     if (!this.staffHere(u, channel) && findBlockedWord(text, this.wordFilterFor(channel))) return false;
     const ts = Date.now();
@@ -3540,7 +3563,9 @@ export class Hub extends DurableObject {
         );
         const hasMore = rows.length > HISTORY_PAGE;
         const messages = rows.slice(0, HISTORY_PAGE).reverse().map((r) => this.message(r));
-        ws.send(JSON.stringify({ type: "history", channel, messages, hasMore, older: !!d.before, seen: this.seenIn(u, channel) }));
+        // a thread starts with the message it hangs off (a forum post's opening message)
+        const tp = channel.startsWith("t:") && !hasMore ? this.one("SELECT m.* FROM threads t JOIN messages m ON m.id = t.parent_id WHERE t.id = ?", channel.slice(2)) : null;
+        ws.send(JSON.stringify({ type: "history", channel, messages, hasMore, older: !!d.before, seen: this.seenIn(u, channel), ...(tp ? { starter: this.message(tp) } : {}) }));
         return;
       }
 
@@ -3551,6 +3576,7 @@ export class Hub extends DurableObject {
           if (tsid && this.timedOutUntil(tsid, u.id)) return err("you're timed out here for now ⏳");
           return err(Hub.dmMembers(channel) ? "you can only message your friends 👋" : "that chat doesn't exist");
         }
+        if (this.isForum(channel)) return err("this is a forum: start a new post instead");
         let text = clean(d.text, u.turbo_since ? MAX_TEXT_TURBO : MAX_TEXT);
         // images & GIFs uploaded beforehand: must be yours and not already sent
         const ids = [...new Set((Array.isArray(d.attachments) ? d.attachments : []).map(String))].slice(0, MAX_ATTACHMENTS_PER_MESSAGE);
@@ -3743,6 +3769,75 @@ export class Hub extends DurableObject {
         const t = this.threadView(this.one("SELECT * FROM threads WHERE id = ?", id));
         this.sendTo(row.channel, { type: "thread", thread: t });
         ws.send(JSON.stringify({ type: "open", channel: t.key, thread: t }));
+        return;
+      }
+      // ----- forum channels: every post is a thread with a title and tags -----
+      case "forum_posts": {
+        const channel = String(d.channel ?? "");
+        if (!this.isForum(channel) || !this.canRead(u, channel)) return err("you can't see that forum");
+        const order = d.sort === "new" ? "created DESC" : "last_ts DESC";
+        const posts = this.all(`SELECT * FROM threads WHERE channel = ? ORDER BY ${order} LIMIT 150`, channel).map((t) => this.forumPostView(t));
+        ws.send(JSON.stringify({ type: "forum_posts", channel, posts }));
+        return;
+      }
+      case "forum_post": {
+        const channel = String(d.channel ?? "");
+        if (!this.isForum(channel)) return err("that isn't a forum");
+        if (!this.canSend(u, channel)) {
+          const tsid = this.channelServer(channel);
+          return err(tsid && this.timedOutUntil(tsid, u.id) ? "you're timed out here for now ⏳" : "you can't post in this forum");
+        }
+        const title = oneLine(d.title, 80);
+        const text = this.gateEmoji(u, clean(d.text, u.turbo_since ? MAX_TEXT_TURBO : MAX_TEXT), channel);
+        if (!title) return err("give your post a title");
+        if (!text) return err("write something in your post");
+        const ids = [...new Set((Array.isArray(d.attachments) ? d.attachments : []).map(String))].slice(0, MAX_ATTACHMENTS_PER_MESSAGE);
+        const attachments = [];
+        for (const mid of ids) {
+          const m = this.one("SELECT id, mime, w, h, size, duration, name FROM media WHERE id = ? AND user_id = ? AND kind = 'attachment' AND channel IS NULL", mid, u.id);
+          if (m) attachments.push({ id: m.id, url: `/api/media/${m.id}`, mime: m.mime, w: m.w, h: m.h, size: m.size, duration: m.duration, ...(m.name ? { name: m.name } : {}) });
+        }
+        if (!this.staffHere(u, channel)) {
+          const bad = findBlockedWord(`${title} ${text}`, this.wordFilterFor(channel));
+          if (bad) return err("that post has a word that's blocked here 🚫");
+          const slow = this.slowmodeOf(channel);
+          const last = slow ? this.one("SELECT MAX(created) AS t FROM threads WHERE channel = ? AND owner_id = ?", channel, u.id)?.t : null;
+          if (last && Date.now() - last < slow * 1000) return err(`slowmode is on: you can post again in ${Math.ceil((slow * 1000 - (Date.now() - last)) / 1000)}s 🐢`);
+        }
+        if (this.tooFast(u.id)) return err("whoa, slow down there speedy 🐢");
+        const am = this.automodCheck(u, channel, `${title}\n${text}`);
+        if (am) return err(this.automodHit(u, channel, am, text));
+        const c = this.one("SELECT * FROM server_channels WHERE id = ?", channel.slice(3));
+        const valid = new Set(Hub.forumTags(c).map((t) => t.id));
+        const tags = [...new Set((Array.isArray(d.tags) ? d.tags : []).map(String))].filter((t) => valid.has(t)).slice(0, 5);
+        const ts = Date.now();
+        const mid = `${ts.toString(36)}${b64url(randomBytes(6))}`;
+        this.sql.exec("INSERT INTO messages (id, channel, user_id, kind, text, ts, attachments) VALUES (?, ?, ?, 'text', ?, ?, ?)",
+          mid, channel, u.id, text, ts, attachments.length ? JSON.stringify(attachments) : null);
+        for (const a of attachments) this.sql.exec("UPDATE media SET channel = ? WHERE id = ?", channel, a.id);
+        const tid = randomId();
+        this.sql.exec("INSERT INTO threads (id, channel, parent_id, name, owner_id, created, last_ts, count, tags) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)",
+          tid, channel, mid, title, u.id, ts, ts, JSON.stringify(tags));
+        this.markRead(u, channel, ts);
+        if (/https?:\/\//.test(text)) this.ctx.waitUntil(this.addPreview(mid, channel, text));
+        const t = this.one("SELECT * FROM threads WHERE id = ?", tid);
+        this.pushForMessage(u, { channel, text: `📌 ${title}`, kind: "text", attachments, replyTo: null });
+        this.sendTo(channel, { type: "thread", thread: this.threadView(t) });
+        this.sendTo(channel, { type: "message", message: this.message(this.one("SELECT * FROM messages WHERE id = ?", mid)) });
+        ws.send(JSON.stringify({ type: "open", channel: `t:${tid}`, thread: this.threadView(t) }));
+        return;
+      }
+      case "forum_post_update": {
+        const t = this.one("SELECT * FROM threads WHERE id = ?", String(d.id ?? ""));
+        if (!t || !this.isForum(t.channel) || (t.owner_id !== u.id && !this.staffHere(u, t.channel))) return err("only the post's author and the server's mods can change that");
+        if (Array.isArray(d.tags)) {
+          const c = this.one("SELECT * FROM server_channels WHERE id = ?", t.channel.slice(3));
+          const valid = new Set(Hub.forumTags(c).map((x) => x.id));
+          this.sql.exec("UPDATE threads SET tags = ? WHERE id = ?", JSON.stringify([...new Set(d.tags.map(String))].filter((x) => valid.has(x)).slice(0, 5)), t.id);
+        }
+        if (typeof d.solved === "boolean") this.sql.exec("UPDATE threads SET solved = ? WHERE id = ?", d.solved ? 1 : 0, t.id);
+        if (d.name) { const name = oneLine(d.name, 80); if (name) this.sql.exec("UPDATE threads SET name = ? WHERE id = ?", name, t.id); }
+        this.sendTo(t.channel, { type: "thread", thread: this.threadView(this.one("SELECT * FROM threads WHERE id = ?", t.id)) });
         return;
       }
       case "thread_rename": {
@@ -4735,7 +4830,7 @@ export class Hub extends DurableObject {
         const count = this.one("SELECT COUNT(*) AS n, COALESCE(MAX(position), 0) AS p FROM server_channels WHERE server_id = ?", s.id);
         if (count.n >= MAX_CHANNELS_PER_SERVER) return err("that's a lot of channels already 😅");
         const id = randomId();
-        const type = d.channelType === "voice" ? "voice" : "text";
+        const type = ["voice", "forum"].includes(d.channelType) ? d.channelType : "text";
         const cat = d.categoryId && this.one("SELECT id FROM server_categories WHERE id = ? AND server_id = ?", String(d.categoryId), s.id);
         this.sql.exec("INSERT INTO server_channels (id, server_id, name, topic, position, type, category_id) VALUES (?, ?, ?, ?, ?, ?, ?)", id, s.id, name, oneLine(d.topic, 120), count.p + 1, type, cat ? cat.id : null);
         this.audit(s.id, u.id, "channel_create", null, { channel: name, type });
@@ -4811,6 +4906,18 @@ export class Hub extends DurableObject {
           if (this.one("SELECT id FROM server_channels WHERE server_id = ? AND name = ? AND id != ?", s.id, name, c.id)) return err("that channel already exists");
           this.sql.exec("UPDATE server_channels SET name = ?, topic = ? WHERE id = ?", name, oneLine(d.topic, 120), c.id);
           if (SLOWMODES.includes(d.slowmode)) this.sql.exec("UPDATE server_channels SET slowmode = ? WHERE id = ?", d.slowmode, c.id);
+          if (c.type === "forum" && Array.isArray(d.tags)) {
+            // keep the ids of tags that stay (posts point at them), give new ones an id
+            const old = Hub.forumTags(c);
+            const tags = [];
+            for (const t of d.tags.slice(0, MAX_FORUM_TAGS)) {
+              const name = oneLine(t?.name, 20);
+              if (!name || tags.some((x) => x.name.toLowerCase() === name.toLowerCase())) continue;
+              const keep = t.id && old.find((o) => o.id === String(t.id));
+              tags.push({ id: keep ? keep.id : randomId().slice(0, 8), name });
+            }
+            this.sql.exec("UPDATE server_channels SET forum_tags = ? WHERE id = ?", JSON.stringify(tags), c.id);
+          }
           if (d.perms && typeof d.perms === "object") {
             const valid = new Set(this.all("SELECT id FROM server_roles WHERE server_id = ?", s.id).map((r) => r.id));
             const list = (v) => (Array.isArray(v) ? [...new Set(v.map(String))].filter((id) => valid.has(id)) : null);

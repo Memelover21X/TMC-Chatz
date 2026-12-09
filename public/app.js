@@ -240,6 +240,9 @@
   S.mutes = {}; // chat key or "server:<id>" -> until (null = until you unmute)
   S.mutuals = new Map(); // userId -> { friends: [ids], servers: [ids] } (asked for when you open a profile)
   S.seen = new Map(); // DM key -> when the other person last read it (read receipts)
+  S.forum = new Map(); // forum channel key -> posts
+  S.starters = new Map(); // thread key -> the message it hangs off (shown at the top)
+  let forumSort = "active", forumTag = null, forumQuery = "";
   S.detached = new Set(); // chats where you're looking at older messages (from search / a reply jump)
   const muteActive = (k) => k in S.mutes && (S.mutes[k] === null || S.mutes[k] > Date.now());
   /** muted directly, or its server is muted */
@@ -861,6 +864,7 @@
           renderChannels();
           renderMembers();
           if (spaceOf(S.channel) === m.server.id && S.msgs.has(S.channel)) renderMessages(true);
+          if (spaceOf(S.channel) === m.server.id && isForumChannel(S.channel) && !document.activeElement?.classList.contains("fv-search")) { renderHeader(); renderForum(); }
         }
         break;
       }
@@ -939,6 +943,11 @@
       case "sound":
         playSound(m.sound, m.from);
         break;
+      case "forum_posts": {
+        S.forum.set(m.channel, m.posts);
+        if (S.channel === m.channel) renderForum();
+        break;
+      }
       case "mutuals": {
         S.mutuals.set(m.userId, m);
         if (popoutFor === m.userId) refreshPopout();
@@ -959,7 +968,17 @@
           if (sv) sv.threads = [m.thread, ...(sv.threads || []).filter((t) => t.id !== m.thread.id)];
           renderChannels();
         }
-        if (S.channel === m.thread.key) renderHeader();
+        if (S.channel === m.thread.key) {
+          S.threads.set(m.thread.key, { ...S.threads.get(m.thread.key), ...m.thread });
+          renderHeader();
+          if (isForumChannel(m.thread.channel) && S.msgs.has(S.channel)) renderMessages(true);
+        }
+        if (S.forum.has(m.thread.channel)) {
+          const posts = S.forum.get(m.thread.channel);
+          const i = posts.findIndex((x) => x.id === m.thread.id);
+          if (i >= 0) { posts[i] = { ...posts[i], ...m.thread }; if (S.channel === m.thread.channel) renderForum(); }
+          else refreshForum(m.thread.channel);
+        }
         break;
       }
       case "server_bans":
@@ -1113,6 +1132,7 @@
         }
         const cur = S.msgs.get(m.channel) || [];
         if (m.seen !== undefined) m.seen ? S.seen.set(m.channel, m.seen) : S.seen.delete(m.channel);
+        if (m.starter) S.starters.set(m.channel, m.starter);
         S.msgs.set(m.channel, m.older ? [...m.messages, ...cur] : m.messages);
         S.hasMore.set(m.channel, m.hasMore);
         if (!m.older) S.detached.delete(m.channel);
@@ -1177,6 +1197,10 @@
         break;
       }
       case "message_delete": {
+        if (S.forum.has(m.channel)) {
+          S.forum.set(m.channel, S.forum.get(m.channel).filter((x) => x.parentId !== m.id));
+          if (S.channel === m.channel) renderForum();
+        }
         const list = S.msgs.get(m.channel);
         if (list) S.msgs.set(m.channel, list.filter((x) => x.id !== m.id));
         if (m.channel === S.channel) renderMessages(true);
@@ -1323,7 +1347,7 @@
     const channelRow = (key, name, opts = {}) => {
       const mentions = S.mentions.get(key);
       return h("li", { class: (key === S.channel ? "active" : "") + (isUnread(key) ? " unread" : "") + (isMuted(key) ? " muted-ch" : ""), onclick: () => openChannel(key), title: opts.topic || name },
-        h("span", { class: "ch-hash" }, ic("hash")), h("span", { class: "ch-name", text: name }),
+        h("span", { class: "ch-hash" }, ic(opts.icon || "hash")), h("span", { class: "ch-name", text: name }),
         mentions ? h("span", { class: "badge", text: mentions }) : null,
         opts.gear ? h("button", { class: "ch-gear", title: "Edit Channel", onclick: (e) => { e.stopPropagation(); opts.gear(); } }, ic("settings")) : null);
     };
@@ -1450,8 +1474,8 @@
       : null;
     const rowFor = (c) => (c.type === "voice"
       ? [dragHandlers(voiceChannelRow(sv, c), sv, { kind: "channel", key: c.key }, { key: c.key })]
-      : [dragHandlers(channelRow(c.key, c.name, { topic: c.topic, gear: owner ? () => channelEditDialog(sv, c) : null }), sv, { kind: "channel", key: c.key }, { key: c.key }),
-          ...(sv.threads || []).filter((t) => t.channel === c.key).slice(0, 5).map((t) =>
+      : [dragHandlers(channelRow(c.key, c.name, { topic: c.topic, icon: c.type === "forum" ? "message" : "hash", gear: owner ? () => channelEditDialog(sv, c) : null }), sv, { kind: "channel", key: c.key }, { key: c.key }),
+          ...(c.type === "forum" ? [] : sv.threads || []).filter((t) => t.channel === c.key).slice(0, 5).map((t) =>
             h("li", { class: "thread-row" + (t.key === S.channel ? " active" : "") + (isUnread(t.key) ? " unread" : ""), title: t.name, onclick: () => openChannel(t.key) },
               h("span", { class: "thread-elbow" }), h("span", { class: "ch-name", text: t.name })))]);
     const out = eventsRow ? [eventsRow] : [];
@@ -1551,7 +1575,16 @@
       fill(icon, ic("message"));
       topic = t ? `in ${baseKey(c) === GLOBAL ? "#globals" : isGroup(baseKey(c)) ? channelTitle(baseKey(c)) : "#" + channelTitle(baseKey(c))} · ${t.count} message${t.count === 1 ? "" : "s"}` : "";
       const sv = serverOfChannel(c);
-      if (t && (t.ownerId === S.me.id || (sv && isStaff(sv)))) {
+      if (t && isForumChannel(t.channel)) {
+        const ch = sv?.channels.find((x) => x.key === t.channel);
+        const tags = (t.tags || []).map((id) => ch?.tags?.find((x) => x.id === id)?.name).filter(Boolean);
+        topic = [t.solved ? "✅ Solved" : null, tags.length ? tags.join(" · ") : null, `in #${ch?.name || "forum"}`, `${t.count} repl${t.count === 1 ? "y" : "ies"}`].filter(Boolean).join(" · ");
+        if (t.ownerId === S.me.id || (sv && isStaff(sv))) {
+          menuBtn.classList.remove("hidden");
+          menuBtn.title = "Post Options";
+          menuBtn.onclick = () => forumPostDialog(t);
+        }
+      } else if (t && (t.ownerId === S.me.id || (sv && isStaff(sv)))) {
         menuBtn.classList.remove("hidden");
         menuBtn.title = "Rename Thread";
         menuBtn.onclick = () => {
@@ -1574,7 +1607,7 @@
         menuBtn.onclick = (e) => { e.stopPropagation(); groupMenu(g, menuBtn); };
       }
     } else {
-      fill(icon, ic(c === "friends" ? "users" : isVoiceChannel(c) ? "volume" : "hash"));
+      fill(icon, ic(c === "friends" ? "users" : isVoiceChannel(c) ? "volume" : isForumChannel(c) ? "message" : "hash"));
       if (c === GLOBAL) topic = S.channels.find((x) => x.name === GLOBAL)?.topic || "";
       if (isServerChannel(c)) {
         const sv = serverOfChannel(c);
@@ -1625,6 +1658,7 @@
     if (!validChannel(name)) name = "friends";
     if (name === "friends") return openFriends();
     $("#friends-view").classList.add("hidden");
+    $("#forum-view").classList.add("hidden");
     S.lastIn.set(spaceOf(name), name);
     if (isVoiceChannel(name)) {
       S.channel = name;
@@ -1635,6 +1669,25 @@
       renderChannels();
       renderMembers();
       renderStage();
+      return;
+    }
+    if (isForumChannel(name)) {
+      S.channel = name;
+      S.editing = null;
+      S.unread.delete(name);
+      S.mentions.delete(name);
+      markRead(name);
+      history.replaceState(null, "", "#" + encodeURIComponent(name));
+      $("#messages").classList.add("hidden");
+      $(".composer-wrap").classList.add("hidden");
+      $("#forum-view").classList.remove("hidden");
+      forumTag = null; forumQuery = "";
+      renderChannels();
+      renderMembers();
+      renderStage();
+      renderHeader();
+      renderForum();
+      send({ type: "forum_posts", channel: name, sort: forumSort === "new" ? "new" : "active" });
       return;
     }
     $("#messages").classList.remove("hidden");
@@ -1782,7 +1835,8 @@
     const close = modal("Create Channel", [
       h("div", { class: "field" }, h("span", { class: "field-label", text: "Channel Type" }),
         choice("text", "#", "Text", "Send messages, images, GIFs and emoji"),
-        choice("voice", "🔊", "Voice", "Hang out together with voice, video and screen share")),
+        choice("voice", "🔊", "Voice", "Hang out together with voice, video and screen share"),
+        choice("forum", "💬", "Forum", "Posts with titles and tags, each with its own replies. Great for help, ideas and bug reports")),
       field("Channel Name", name), field("Topic", topic)],
       [{ text: "Cancel" }, { text: "Create Channel", cls: "brand", run: go }]);
     name.addEventListener("keydown", (e) => e.key === "Enter" && (go(), close()));
@@ -1811,7 +1865,11 @@
     const slow = c.type === "voice" ? null : h("select", { class: "input" }, ...[[0, "Off"], [5, "5 seconds"], [10, "10 seconds"], [30, "30 seconds"], [60, "1 minute"], [300, "5 minutes"], [900, "15 minutes"], [3600, "1 hour"]]
       .map(([v, t]) => h("option", { value: v, text: t, selected: (c.slowmode || 0) === v })));
     const post = c.type === "voice" ? null : rolePicker(sv, "Read-only", "Only these roles (plus the owner and mods) can send messages. Great for #announcements.", c.perms?.send);
+    const tagBox = c.type === "forum" ? h("input", { class: "input", maxlength: 300, value: (c.tags || []).map((t) => t.name).join(", "), placeholder: "help, idea, bug, solved…" }) : null;
+    const tagsValue = () => tagBox.value.split(",").map((x) => x.trim()).filter(Boolean).map((n) => ({ id: (c.tags || []).find((t) => t.name.toLowerCase() === n.toLowerCase())?.id, name: n }));
     modal(`Edit #${c.name}`, [field("Channel Name", name), field("Topic", topic),
+      tagBox ? h("div", { class: "field" }, h("span", { class: "field-label", text: "Forum Tags" }), tagBox,
+        h("p", { class: "hint", text: "Up to 12, separated by commas. People pick up to 5 when they post, and everyone can filter by them." })) : null,
       slow ? h("div", { class: "field" }, h("span", { class: "field-label", text: "Slowmode" }), slow,
         h("p", { class: "hint", text: "How long people wait between messages. The owner and mods aren't slowed down." })) : null,
       h("div", { class: "field-label", style: { marginTop: "6px" }, text: "Permissions" }), view.el, post?.el,
@@ -1819,7 +1877,7 @@
         [h("p", { text: "All messages in this channel will be deleted for everyone." })],
         [{ text: "Cancel" }, { text: "Delete Channel", cls: "danger", run: () => send({ type: "channel_delete", key: c.key }) }]) })],
       [{ text: "Cancel" }, { text: "Save", cls: "brand", run: () => send({ type: "channel_update", key: c.key, name: name.value, topic: topic.value,
-        perms: { view: view.value(), send: post ? post.value() : c.perms?.send || null }, slowmode: slow ? Number(slow.value) : undefined }) }]);
+        perms: { view: view.value(), send: post ? post.value() : c.perms?.send || null }, slowmode: slow ? Number(slow.value) : undefined, ...(tagBox ? { tags: tagsValue() } : {}) }) }]);
   }
 
   function serverSettingsDialog(sv) {
@@ -2203,6 +2261,108 @@
 
   // ---------- Shield: AutoMod ----------
   let automodFor = null;
+  // ---------- forum channels ----------
+  function isForumChannel(key) {
+    return typeof key === "string" && key.startsWith("ch:") && serverOfChannel(key)?.channels.find((c) => c.key === key)?.type === "forum";
+  }
+  let forumTimer = 0;
+  function refreshForum(channel) {
+    clearTimeout(forumTimer);
+    forumTimer = setTimeout(() => send({ type: "forum_posts", channel, sort: forumSort === "new" ? "new" : "active" }), 250);
+  }
+  function forumTagChips(t) {
+    const ch = serverOfChannel(t.channel)?.channels.find((x) => x.key === t.channel);
+    const tags = (t.tags || []).map((id) => ch?.tags?.find((x) => x.id === id)).filter(Boolean);
+    if (!tags.length && !t.solved) return null;
+    return h("div", { class: "fp-tags" }, t.solved ? h("span", { class: "fp-tag solved" }, ic("check"), "Solved") : null, ...tags.map((x) => h("span", { class: "fp-tag", text: x.name })));
+  }
+  function renderForum() {
+    const c = S.channel, view = $("#forum-view");
+    if (!isForumChannel(c)) return;
+    const sv = serverOfChannel(c), ch = sv.channels.find((x) => x.key === c);
+    const all = S.forum.get(c);
+    const q = forumQuery.trim().toLowerCase();
+    const posts = (all || []).filter((p) => (!forumTag || (forumTag === "solved" ? p.solved : p.tags.includes(forumTag))) && (!q || `${p.name} ${p.text}`.toLowerCase().includes(q)))
+      .sort((a, b) => (forumSort === "new" ? b.created - a.created : b.lastTs - a.lastTs));
+    const canPost = ch.canSend !== false && !(sv.timeouts?.[S.me.id] > Date.now()) && sv.acceptedRules !== false;
+    const search = h("input", { class: "input fv-search", placeholder: "Search posts", value: forumQuery });
+    search.addEventListener("input", () => { forumQuery = search.value; renderForumList(); });
+    const sort = h("select", { class: "input fv-sort", "aria-label": "Sort posts" },
+      h("option", { value: "active", text: "Recent activity", selected: forumSort !== "new" }), h("option", { value: "new", text: "Newest posts", selected: forumSort === "new" }));
+    sort.onchange = () => { forumSort = sort.value; renderForum(); };
+    const chip = (id, label) => h("button", { class: "fv-chip" + (forumTag === id ? " on" : ""), onclick: () => { forumTag = forumTag === id ? null : id; renderForum(); } }, label);
+    const list = h("div", { class: "fv-list" });
+    function renderForumList() {
+      const qq = forumQuery.trim().toLowerCase();
+      const shownPosts = posts.filter((p) => !qq || `${p.name} ${p.text}`.toLowerCase().includes(qq));
+      if (!all) return fill(list, h("div", { class: "load-more", text: "loading…" }));
+      if (!shownPosts.length) {
+        return fill(list, h("div", { class: "fv-empty" }, h("div", { class: "fv-empty-ic" }, ic("message")),
+          h("h3", { text: all.length ? "No posts match" : "No posts yet" }),
+          h("p", { text: all.length ? "Try another tag or search." : canPost ? "Start the first one!" : "Posts will show up here." })));
+      }
+      fill(list, ...shownPosts.map((p) => {
+        const u = userOf(p.authorId);
+        return h("button", { class: "fv-post" + (isUnread(p.key) ? " unread" : ""), onclick: () => { S.threads.set(p.key, { ...S.threads.get(p.key), ...p }); openChannel(p.key); } },
+          h("div", { class: "fv-post-main" },
+            forumTagChips(p),
+            h("div", { class: "fv-title", text: p.name }),
+            h("div", { class: "fv-snippet" }, h("b", { text: `${nameOf(u)}: ` }), plainEmoji(p.text).replace(/\*\*([^*]+)\*\*/g, "$1").replace(/(^|\W)_([^_]+)_(?=\W|$)/g, "$1$2").replace(/`([^`]+)`/g, "$1").slice(0, 160)),
+            h("div", { class: "fv-meta" }, avatarEl(u, 18, null),
+              h("span", {}, ic("message"), `${p.count}`), h("span", { text: `· ${sinceShort(p.lastTs)}` }))),
+          p.image ? h("img", { class: "fv-thumb", src: p.image, alt: "", loading: "lazy" }) : null);
+      }));
+    }
+    fill(view,
+      h("div", { class: "fv-head" },
+        h("div", { class: "fv-tools" }, search, sort,
+          canPost ? h("button", { class: "btn brand", onclick: () => newForumPost(ch) }, ic("plus"), "New Post") : null),
+        (ch.tags || []).length ? h("div", { class: "fv-chips" }, chip("solved", "✅ Solved"), ...ch.tags.map((t) => chip(t.id, t.name))) : null,
+        ch.topic ? h("p", { class: "hint fv-topic", text: ch.topic }) : null),
+      list);
+    renderForumList();
+  }
+  function sinceShort(ts) {
+    const s = Math.max(0, (Date.now() - ts) / 1000);
+    if (s < 60) return "just now";
+    if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+    if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
+    if (s < 30 * 86400) return `${Math.floor(s / 86400)}d ago`;
+    return dateFmt.format(new Date(ts));
+  }
+  function tagToggles(ch, chosen) {
+    const picked = new Set(chosen || []);
+    const box = h("div", { class: "fv-chips" }, ...(ch.tags || []).map((t) => {
+      const b = h("button", { type: "button", class: "fv-chip" + (picked.has(t.id) ? " on" : ""), text: t.name });
+      b.onclick = () => { if (picked.has(t.id)) picked.delete(t.id); else if (picked.size < 5) picked.add(t.id); else return toast("up to 5 tags"); b.classList.toggle("on", picked.has(t.id)); };
+      return b;
+    }));
+    return { el: box, value: () => [...picked] };
+  }
+  function newForumPost(ch) {
+    const title = h("input", { class: "input", maxlength: 80, placeholder: "What's your post about?" });
+    const body = h("textarea", { class: "input", rows: 6, maxlength: S.me.turbo ? 4000 : 2000, placeholder: "Add the details. You can use **bold**, _italics_ and links." });
+    const tags = tagToggles(ch, []);
+    modal(`New Post in #${ch.name}`, [field("Title", title), field("Message", body),
+      (ch.tags || []).length ? h("div", { class: "field" }, h("span", { class: "field-label", text: "Tags" }), tags.el) : null],
+    [{ text: "Cancel" }, { text: "Post", cls: "brand", run: () => {
+      if (!title.value.trim() || !body.value.trim()) { toast(!title.value.trim() ? "give your post a title" : "write something in your post"); return false; }
+      send({ type: "forum_post", channel: ch.key, title: title.value, text: body.value, tags: tags.value() });
+    } }], { wide: true });
+    if (innerWidth > 760) title.focus();
+  }
+  function forumPostDialog(t) {
+    const ch = serverOfChannel(t.channel)?.channels.find((x) => x.key === t.channel);
+    const name = h("input", { class: "input", maxlength: 80, value: t.name });
+    const solved = h("input", { type: "checkbox", class: "switch", checked: !!t.solved });
+    const tags = tagToggles(ch || {}, t.tags);
+    modal("Post Options", [field("Title", name),
+      (ch?.tags || []).length ? h("div", { class: "field" }, h("span", { class: "field-label", text: "Tags" }), tags.el) : null,
+      h("label", { class: "toggle-row", style: { margin: "10px 0" } }, h("div", {}, h("div", { class: "section-label", text: "✅ Solved" }),
+        h("p", { text: "Mark it answered, so people know it's sorted." })), solved)],
+    [{ text: "Cancel" }, { text: "Save", cls: "brand", run: () => send({ type: "forum_post_update", id: t.id, name: name.value, tags: tags.value(), solved: solved.checked }) }]);
+  }
+
   function birthdaysDialog(sv) {
     const cfg = sv.birthdays || { on: false, channel: null };
     const texts = sv.channels.filter((c) => c.type === "text");
@@ -2841,6 +3001,7 @@ def tmc():
     history.replaceState(null, "", "#friends");
     $("#messages").classList.add("hidden");
     $(".composer-wrap").classList.add("hidden");
+    $("#forum-view").classList.add("hidden");
     $("#friends-view").classList.remove("hidden");
     $("#call-stage").classList.add("hidden");
     $(".chat-main").classList.remove("with-call");
@@ -3322,6 +3483,13 @@ def tmc():
           g ? groupAvatar(g, 80) : null,
           h("h1", { text: channelTitle() }),
           h("p", { text: "Welcome to the beginning of this group chat. Only the people in it can see it." })));
+      } else if (isThread(S.channel) && S.starters.get(S.channel)) {
+        const st = S.starters.get(S.channel), t = S.threads.get(S.channel);
+        const forum = t && isForumChannel(t.channel);
+        nodes.push(h("div", { class: "thread-starter" + (forum ? " forum" : "") },
+          forum ? h("h1", { class: "ts-title", text: t.name }) : h("div", { class: "ts-label", text: "Thread started from" }),
+          forum ? forumTagChips(t) : null,
+          Object.assign(messageEl(st, false), { className: "msg starter-msg" })));
       } else if (isServerChannel(S.channel)) {
         nodes.push(h("div", { class: "chan-welcome" },
           h("div", { class: "big-hash", text: "#" }),
@@ -4373,7 +4541,7 @@ def tmc():
     out.push({ key: GLOBAL, label: "#globals", icon: "globe" });
     for (const sv of S.servers.values()) {
       if (sv.acceptedRules === false || sv.timeouts?.[S.me.id] > Date.now()) continue;
-      for (const c of sv.channels) if (c.type !== "voice" && c.canSend !== false) out.push({ key: c.key, label: `#${c.name}`, sub: sv.name, icon: "hash" });
+      for (const c of sv.channels) if (c.type === "text" && c.canSend !== false) out.push({ key: c.key, label: `#${c.name}`, sub: sv.name, icon: "hash" });
     }
     return out;
   }

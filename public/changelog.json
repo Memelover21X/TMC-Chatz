@@ -1,6 +1,17 @@
 {
   "releases": [
     {
+      "id": "2026-12-09-forums",
+      "name": "Forums",
+      "date": "9 December 2026",
+      "items": [
+        "Forum channels: a new channel type where every post has a title, tags and its own replies",
+        "Browse posts by recent activity or newest, search them, and filter by tag",
+        "Post authors and mods can edit tags and mark a post ✅ Solved",
+        "Threads now show the message they started from at the top"
+      ]
+    },
+    {
       "id": "2026-12-09-closer",
       "name": "Closer",
       "date": "9 December 2026",
