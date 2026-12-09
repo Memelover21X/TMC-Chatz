@@ -1,6 +1,17 @@
 {
   "releases": [
     {
+      "version": "4.4.6",
+      "name": "Loading Screen",
+      "date": "December 2026",
+      "items": [
+        "A loading screen with the new logo on the website and in the Android and Windows apps",
+        "Shown while TMC Chatz starts, when the connection drops for more than a few seconds, and for slower saves (server settings, bots, AutoMod, downloading your data)",
+        "When TMC Chatz is updated, the site now updates itself behind the loading screen (never while you're typing or in a call)",
+        "Windows app 1.6.0 and the Android app show it while downloading an app update"
+      ]
+    },
+    {
       "version": "4.4.5",
       "name": "New Mark",
       "date": "December 2026",

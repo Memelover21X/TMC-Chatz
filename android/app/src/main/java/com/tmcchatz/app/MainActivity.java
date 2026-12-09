@@ -14,6 +14,8 @@ import android.view.Gravity;
 import android.widget.Button;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.content.res.ColorStateList;
 import android.widget.TextView;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
@@ -104,6 +106,8 @@ public class MainActivity extends Activity {
     private long backgroundAt = 0;
     private View lockView;
     private Runnable unlockOk, unlockFailed;
+    private View loadingView; // the loading screen (start-up and app updates)
+    private TextView loadingTitle, loadingSub;
     private String pendingShare; // something shared from another app, waiting for the page to pick it up
 
     // full-screen video
@@ -123,6 +127,7 @@ public class MainActivity extends Activity {
         root.addView(web, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         setContentView(root);
         keepClearOfSystemBars(root);
+        showLoading("Starting TMC Chatz…", "");
         setupWebView();
 
         if (android.os.Build.VERSION.SDK_INT >= 33) {
@@ -642,6 +647,8 @@ public class MainActivity extends Activity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 CookieManager.getInstance().flush();
+                // the page has its own loading screen from here on (same look), so ours can go
+                if (!updating) hideLoading();
             }
         });
 
@@ -792,7 +799,60 @@ public class MainActivity extends Activity {
         b.show();
     }
 
+    // ----- the loading screen -----
+    boolean updating = false;
+
+    /** cover the app with the loading screen (the logo, a spinner and what's happening) */
+    public void showLoading(String title, String sub) {
+        if (loadingView == null) {
+            float dp = getResources().getDisplayMetrics().density;
+            LinearLayout box = new LinearLayout(this);
+            box.setOrientation(LinearLayout.VERTICAL);
+            box.setGravity(Gravity.CENTER);
+            box.setBackgroundResource(R.drawable.loading_bg);
+            box.setClickable(true);
+            FrameLayout mark = new FrameLayout(this);
+            ProgressBar ring = new ProgressBar(this);
+            ring.setIndeterminate(true);
+            ring.setIndeterminateTintList(ColorStateList.valueOf(Color.parseColor("#8F7CFF")));
+            mark.addView(ring, new FrameLayout.LayoutParams((int) (112 * dp), (int) (112 * dp), Gravity.CENTER));
+            ImageView icon = new ImageView(this);
+            icon.setImageResource(R.mipmap.ic_launcher);
+            mark.addView(icon, new FrameLayout.LayoutParams((int) (84 * dp), (int) (84 * dp), Gravity.CENTER));
+            box.addView(mark, new LinearLayout.LayoutParams((int) (112 * dp), (int) (112 * dp)));
+            loadingTitle = new TextView(this);
+            loadingTitle.setTextColor(Color.parseColor("#F2F3F5"));
+            loadingTitle.setTextSize(18);
+            loadingTitle.setTypeface(null, android.graphics.Typeface.BOLD);
+            loadingTitle.setPadding(0, (int) (18 * dp), 0, (int) (4 * dp));
+            loadingTitle.setGravity(Gravity.CENTER);
+            box.addView(loadingTitle);
+            loadingSub = new TextView(this);
+            loadingSub.setTextColor(Color.parseColor("#949BA4"));
+            loadingSub.setTextSize(14);
+            loadingSub.setGravity(Gravity.CENTER);
+            loadingSub.setPadding((int) (32 * dp), 0, (int) (32 * dp), 0);
+            box.addView(loadingSub);
+            loadingView = box;
+        }
+        loadingTitle.setText(title);
+        loadingSub.setText(sub == null ? "" : sub);
+        loadingSub.setVisibility(sub == null || sub.isEmpty() ? View.GONE : View.VISIBLE);
+        if (loadingView.getParent() == null) rootView.addView(loadingView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        loadingView.animate().cancel();
+        loadingView.setAlpha(1f);
+        loadingView.setVisibility(View.VISIBLE);
+        loadingView.bringToFront();
+        if (lockView != null && locked) lockView.bringToFront(); // App Lock stays on top
+    }
+
+    public void hideLoading() {
+        if (loadingView == null || loadingView.getVisibility() != View.VISIBLE) return;
+        loadingView.animate().alpha(0f).setDuration(220).withEndAction(() -> loadingView.setVisibility(View.GONE)).start();
+    }
+
     private void showOffline() {
+        hideLoading();
         web.loadData(
                 "<html><body style='background:#313338;color:#949ba4;font-family:sans-serif;" +
                         "display:flex;align-items:center;justify-content:center;height:100vh;margin:0;text-align:center'>" +

@@ -77,7 +77,10 @@ function createWindow() {
   win.setMenu(null);
   if (settings.maximized) win.maximize();
   win.webContents.setUserAgent(`${win.webContents.getUserAgent()} TMCChatzDesktop/${app.getVersion()}`);
-  win.loadURL(CHAT_URL);
+  // the loading screen first (it's in the app, so it shows at once), then the chat behind it.
+  // The website shows the same screen from its first frame, so the switch is seamless.
+  win.loadFile(path.join(__dirname, "splash.html"));
+  win.webContents.once("did-finish-load", () => win && win.loadURL(CHAT_URL));
 
   win.once("ready-to-show", () => {
     if (!process.argv.includes("--hidden")) win.show();
@@ -353,12 +356,34 @@ async function checkForUpdates(manual = false) {
 async function installUpdate(url, version) {
   const file = path.join(os.tmpdir(), `TMC-Chatz-Setup-${version}.exe`);
   win?.setProgressBar(2); // indeterminate
+  // the loading screen, with the download's progress
+  if (win) {
+    await win.loadFile(path.join(__dirname, "splash.html"), { query: { mode: "update", v: version } }).catch(() => {});
+    win.show();
+  }
   try {
     const res = await net.fetch(url, { headers: { "User-Agent": "TMCChatz-Windows" } });
     if (!res.ok) throw new Error(`download failed (${res.status})`);
-    fs.writeFileSync(file, Buffer.from(await res.arrayBuffer()));
+    const total = Number(res.headers.get("content-length")) || 0;
+    const parts = [];
+    let got = 0, shown = -1;
+    const reader = res.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      parts.push(Buffer.from(value));
+      got += value.length;
+      const pct = total ? Math.floor((got / total) * 100) : 0;
+      if (total && pct !== shown) {
+        shown = pct;
+        win?.setProgressBar(got / total);
+        win?.webContents.executeJavaScript(`window.setProgress && setProgress(${pct})`).catch(() => {});
+      }
+    }
+    fs.writeFileSync(file, Buffer.concat(parts));
   } catch (err) {
     win?.setProgressBar(-1);
+    win?.loadURL(CHAT_URL); // back to the chat
     dialog.showMessageBox(win, { type: "warning", title: "TMC Chatz", message: "The update didn't download", detail: String(err.message || err) });
     return;
   }

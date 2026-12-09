@@ -137,6 +137,65 @@
     editing: null,
   };
   const botNames = new Map(); // "bot:<id>" -> name, learnt from their messages
+  // ---------- the loading screen (start-up, reconnecting, updates, slow actions) ----------
+  const loading = (() => {
+    const el = document.getElementById("splash");
+    const text = document.getElementById("splash-text"), sub = document.getElementById("splash-sub"), retry = document.getElementById("splash-retry");
+    const active = new Map(); // key -> {text, sub, …}, newest last
+    const waiting = new Map(); // key -> timer, for ones shown after a delay
+    let slowTimer = null;
+    retry.addEventListener("click", () => location.reload());
+    const paint = () => {
+      const last = [...active.values()].pop();
+      clearTimeout(slowTimer);
+      if (!last) { el.classList.add("leaving"); setTimeout(() => { if (!active.size) el.classList.add("hidden"); }, 260); return; }
+      text.textContent = last.text;
+      sub.textContent = last.sub || "";
+      retry.classList.add("hidden");
+      el.classList.toggle("boot", !!last.boot);
+      el.classList.remove("hidden", "leaving");
+      // still going after a while: say so, and offer a way out
+      slowTimer = setTimeout(() => {
+        if (!active.size) return;
+        sub.textContent = last.slowSub || "This is taking longer than usual. Check your internet connection.";
+        if (last.boot || last.retry) retry.classList.remove("hidden");
+      }, last.slowAfter || 12000);
+    };
+    return {
+      /** show it (after `delay` ms, so quick things don't flash up) */
+      show(key, label, { sub: s2 = "", delay = 0, boot = false, slowAfter, slowSub, retry: r = false } = {}) {
+        const item = { text: label, sub: s2, boot, slowAfter, slowSub, retry: r };
+        if (!delay) { clearTimeout(waiting.get(key)); waiting.delete(key); active.delete(key); active.set(key, item); return paint(); }
+        if (active.has(key)) { active.set(key, item); return paint(); } // already showing: just update it
+        if (waiting.has(key)) return; // already on its way: keep the first timer (retries mustn't keep pushing it back)
+        waiting.set(key, setTimeout(() => { waiting.delete(key); active.delete(key); active.set(key, item); paint(); }, delay));
+      },
+      hide(key) {
+        clearTimeout(waiting.get(key));
+        waiting.delete(key);
+        if (active.delete(key)) paint();
+      },
+      get busy() { return active.size > 0; },
+    };
+  })();
+  /** show the loading screen until a matching message arrives (or an error, or it times out) */
+  const busyWaits = [];
+  function busyUntil(label, match, { timeout = 20000, sub } = {}) {
+    const key = `busy:${Math.random()}`;
+    loading.show(key, label, { delay: 350, sub });
+    const w = { key, match, timer: setTimeout(() => done(), timeout) };
+    const done = () => { clearTimeout(w.timer); loading.hide(key); const i = busyWaits.indexOf(w); if (i >= 0) busyWaits.splice(i, 1); };
+    w.done = done;
+    busyWaits.push(w);
+  }
+  /** show the loading screen while a promise runs */
+  async function busy(label, promise, opts = {}) {
+    const key = `busy:${Math.random()}`;
+    loading.show(key, label, { delay: 350, ...opts });
+    try { return await promise; } finally { loading.hide(key); }
+  }
+  loading.show("boot", "Starting TMC Chatz…", { boot: true });
+
   const userOf = (id) =>
     S.users.get(id) || (typeof id === "string" && id.startsWith("bot:")
       ? { id, username: botNames.get(id) || "bot", displayName: botNames.get(id) || "Bot", presence: "offline", bot: true }
@@ -447,6 +506,8 @@
   // =====================================================================
   let ticket = null;
   function showAuth(which = "login") {
+    loading.hide("boot");
+    loading.hide("conn");
     $("#app").classList.add("hidden");
     $("#settings").classList.add("hidden");
     $("#auth").classList.remove("hidden");
@@ -632,6 +693,7 @@
       S.ws.close();
     }
     setConn("connecting…");
+    if (loading.busy) loading.show("boot", "Connecting…", { boot: true, sub: "Getting your chats" });
     const sock = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/ws`);
     S.ws = sock;
     sock.onopen = () => sock.send(JSON.stringify({ type: "hello" }));
@@ -646,6 +708,8 @@
         return;
       }
       setConn("reconnecting…");
+      // lost the connection: if it isn't back in a few seconds, say so
+      loading.show("conn", "Reconnecting…", { delay: 4000, sub: "Your messages are safe, hang on a moment", retry: true, slowAfter: 20000 });
       // the socket might have failed because we're logged out
       try {
         await api("/api/me");
@@ -663,6 +727,7 @@
     S.threads.set(t.key, t);
   }
   function handle(m) {
+    for (const w of [...busyWaits]) if (m.type === "error" || w.match(m)) w.done();
     for (const msg of m.messages || []) noteThread(msg.thread);
     noteThread(m.message?.thread);
     noteThread(m.thread);
@@ -670,6 +735,8 @@
     for (const sv of m.servers || []) (sv.threads || []).forEach(noteThread);
     switch (m.type) {
       case "ready": {
+        setTimeout(() => { loading.hide("boot"); loading.hide("conn"); }, 150);
+        checkForSiteUpdate();
         S.openReports = m.openReports || 0;
         S.scheduled = m.scheduled || [];
         setTimeout(renderReportsTab, 0);
@@ -1729,7 +1796,7 @@
       h("div", { class: "field-label", text: `Members — ${sv.members.length}` }), members,
       h("div", { class: "field-label", style: { marginTop: "14px" }, text: "Bans" }), bans,
     ].filter(Boolean), owner
-      ? [{ text: "Cancel" }, { text: "Save", cls: "brand", run: () => send({ type: "server_update", id: sv.id, name: name.value, wordFilter: filterBox.value.split(/[\n,]/) }) }]
+      ? [{ text: "Cancel" }, { text: "Save", cls: "brand", run: () => { send({ type: "server_update", id: sv.id, name: name.value, wordFilter: filterBox.value.split(/[\n,]/) }); busyUntil("Saving server settings…", (m) => m.type === "server" && m.server?.id === sv.id); } }]
       : [{ text: "Done", cls: "brand" }], { wide: true });
   }
 
@@ -2112,6 +2179,7 @@
       if (b) am[a][b] = val; else am[a] = val;
     }
     send({ type: "automod_save", serverId: sv.id, automod: am });
+    busyUntil("Saving AutoMod…", (m) => m.type === "automod" && m.serverId === sv.id);
   }
 
   // ---------- Shield: invites ----------
@@ -2335,7 +2403,7 @@
     const palette = h("div", { class: "bot-palette" }, ...BOT_BLOCKS.map((blk) => h("button", { class: "bot-chip", title: blk.desc, onclick: () => openBlock(blk) }, ic(blk.icon), blk.label)));
     const testText = h("input", { class: "input", placeholder: `try a message, like ${b.prefix}hello`, value: `${b.prefix}hello` });
     const testJoin = h("button", { class: "btn small-btn", onclick: () => send({ type: "bot_test", id, script: code.value, prefix: prefix.value, event: "join" }) }, "Pretend someone joined");
-    const save = () => send({ type: "bot_update", id, name: name.value, prefix: prefix.value, enabled: on.checked, script: code.value, timezone: tz.value });
+    const save = () => { send({ type: "bot_update", id, name: name.value, prefix: prefix.value, enabled: on.checked, script: code.value, timezone: tz.value }); busyUntil("Checking and saving your bot…", (m) => (m.type === "bot_saved" || m.type === "bot_check") && m.id === id); };
     modal(`🤖 ${b.name}`, [
       h("div", { class: "bot-top" }, pic, field("Name", name), field("Commands start with", prefix),
         h("label", { class: "toggle-row bot-on" }, h("span", { class: "section-label", text: "On" }), on)),
@@ -2549,6 +2617,7 @@ def tmc():
     modal(`${sv.name}: Webhooks`, [
       h("p", { class: "hint", text: "A webhook is a secret link other apps and scripts can use to post in a channel: GitHub, a game server, a bot you wrote. Anyone with the link can post, so keep it private. They work with most tools made for Discord webhooks." }),
       h("div", { class: "btn-row" }, h("button", { class: "btn brand", disabled: !textChannels.length, onclick: () => {
+        busyUntil("Making a webhook…", (m) => m.type === "webhook_secret");
         send({ type: "webhook_create", serverId: sv.id, channel: (textChannels.find((c) => c.key === S.channel) || textChannels[0]).key, name: "Captain Hook" });
       } }, ic("plus"), "New Webhook")),
       h("div", { id: "hook-list", class: "hook-list" }, h("p", { class: "hint", text: "loading…" })),
@@ -4928,7 +4997,7 @@ def tmc():
     btn.disabled = true;
     toast("packing up your data… 📦");
     try {
-      const r = await fetch("/api/me/export", { credentials: "same-origin" });
+      const r = await busy("Packing up your data…", fetch("/api/me/export", { credentials: "same-origin" }), { sub: "Gathering your messages and files" });
       if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || "that didn't work, try again");
       const blob = await r.blob();
       const name = /filename="([^"]+)"/.exec(r.headers.get("content-disposition") || "")?.[1] || "tmc-chatz-data.zip";
@@ -5282,6 +5351,29 @@ def tmc():
           : h("button", { class: "btn outline-danger small-btn", text: "Ban", onclick: () => banDialog(u, (reason, purge) => send({ type: "admin_ban", userId: u.id, reason, purge }), "They'll be logged out everywhere and can't log back in.", "Also delete their messages in #globals") }))),
     ), users.length ? null : h("p", { class: "hint", text: "no one matches" }));
   }
+
+  // ----- new versions of the site: reload into them, behind the loading screen -----
+  let updateWaiting = null;
+  async function checkForSiteUpdate() {
+    try {
+      const cfg = await fetch("/api/config", { cache: "no-store" }).then((r) => r.json());
+      const n = cfg.featureVersion?.number;
+      if (featureVersion?.number && n && n > featureVersion.number) updateWaiting = n;
+    } catch { /* offline: try again later */ }
+    applySiteUpdate();
+  }
+  function applySiteUpdate() {
+    if (!updateWaiting) return;
+    // not while you're typing, in a call, or in the middle of something
+    const ae = document.activeElement;
+    const typing = !!$("#input")?.value.trim() || (ae?.matches?.("input, textarea") && ae.id !== "input" && !!ae.value);
+    if (typing || S.call || !$("#modal-backdrop")?.classList.contains("hidden") || loading.busy) return;
+    loading.show("update", "Updating TMC Chatz…", { sub: `Getting the newest version (${updateWaiting})`, slowAfter: 15000, retry: true });
+    setTimeout(() => location.reload(), 700);
+  }
+  setInterval(checkForSiteUpdate, 5 * 60_000);
+  setInterval(applySiteUpdate, 20_000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) checkForSiteUpdate(); });
 
   // ----- About: the two version tracks -----
   let featureVersion = null; // from /api/config

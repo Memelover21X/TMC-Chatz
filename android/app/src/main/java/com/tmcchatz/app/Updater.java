@@ -145,7 +145,11 @@ final class Updater {
                 .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
                 .setDestinationInExternalFilesDir(activity, Environment.DIRECTORY_DOWNLOADS, name);
         long id = dm.enqueue(req);
-        Toast.makeText(activity, "Downloading update…", Toast.LENGTH_SHORT).show();
+        // the loading screen while it downloads (Android's installer takes over after)
+        if (activity instanceof MainActivity) {
+            ((MainActivity) activity).updating = true;
+            ((MainActivity) activity).showLoading("Updating TMC Chatz…", "Downloading version " + versionName + ". Android will ask you to install it.");
+        }
 
         Context app = activity.getApplicationContext();
         BroadcastReceiver done = new BroadcastReceiver() {
@@ -153,6 +157,10 @@ final class Updater {
             public void onReceive(Context ctx, Intent intent) {
                 if (intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1) != id) return;
                 app.unregisterReceiver(this);
+                if (activity instanceof MainActivity) {
+                    ((MainActivity) activity).updating = false;
+                    ((MainActivity) activity).hideLoading();
+                }
                 Uri apk = dm.getUriForDownloadedFile(id);
                 if (apk == null) {
                     Toast.makeText(app, "Update download failed", Toast.LENGTH_LONG).show();

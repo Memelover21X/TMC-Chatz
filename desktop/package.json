@@ -1,8 +1,8 @@
 {
   "name": "tmc-chatz-desktop",
   "productName": "TMC Chatz",
-  "version": "1.5.0",
-  "codename": "New Mark",
+  "version": "1.6.0",
+  "codename": "Loading Screen",
   "description": "TMC Chatz for Windows",
   "main": "main.js",
   "private": true,
@@ -25,6 +25,7 @@
       "preload.js",
       "config.json",
       "offline.html",
+      "splash.html",
       "assets/**",
       "games.json"
     ],

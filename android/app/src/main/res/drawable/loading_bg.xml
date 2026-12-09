@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- the loading screen's background: dark, with a soft glow of the logo's colours -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item><shape android:shape="rectangle"><solid android:color="#15161C" /></shape></item>
+    <item><shape android:shape="rectangle"><gradient android:type="radial" android:gradientRadius="420dp" android:centerX="0.15" android:centerY="0.1" android:startColor="#476F7CFF" android:endColor="#006F7CFF" /></shape></item>
+    <item><shape android:shape="rectangle"><gradient android:type="radial" android:gradientRadius="400dp" android:centerX="0.85" android:centerY="0.9" android:startColor="#38C25EE0" android:endColor="#00C25EE0" /></shape></item>
+</layer-list>

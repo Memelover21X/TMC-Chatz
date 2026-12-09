@@ -16,6 +16,15 @@
   <script src="/theme.js"></script>
 </head>
 <body>
+  <!-- loading screen: shown from the first frame while TMC Chatz starts, and when something takes a while -->
+  <div id="splash" class="splash boot" role="status" aria-live="polite">
+    <div class="splash-inner">
+      <div class="splash-mark"><img src="/icons/logo.svg" alt="" width="84" height="84" /><span class="splash-ring"></span></div>
+      <div class="splash-text" id="splash-text">Starting TMC Chatz…</div>
+      <div class="splash-sub" id="splash-sub"></div>
+      <button type="button" class="splash-retry hidden" id="splash-retry">Try again</button>
+    </div>
+  </div>
   <!-- ======================= Log in / Register ======================= -->
   <div id="auth" class="auth hidden">
     <div class="auth-card">
