@@ -1,6 +1,16 @@
 {
   "releases": [
     {
+      "id": "2026-12-09-boosts",
+      "name": "Boosts",
+      "date": "9 December 2026",
+      "items": [
+        "Server Boosts: TMC Turbo members get 2 boosts to give to servers they're in",
+        "Boosted servers level up (2, 5 and 10 boosts) for more emoji, stickers and sounds, an animated icon, 25 or 50 MB uploads for everyone, and a custom invite link",
+        "Open Server Boost from the server menu or tap the 🚀 badge next to a boosted server's name"
+      ]
+    },
+    {
       "id": "2026-12-09-forums",
       "name": "Forums",
       "date": "9 December 2026",

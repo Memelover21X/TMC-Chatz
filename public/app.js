@@ -1368,7 +1368,9 @@
         h("button", { class: "btn brand", onclick: addServerDialog }, ic("plus"), "Create or Join a Server")));
     } else if (space !== "home") {
       const sv = S.servers.get(space);
-      fill(header, h("span", { class: "sh-name", text: sv.name }), h("span", { class: "chev" }, ic("chevron-down")));
+      fill(header, h("span", { class: "sh-name", text: sv.name }),
+        sv.boost?.level ? h("span", { class: "boost-badge", title: `Boost Level ${sv.boost.level} · ${sv.boost.count} boosts`, onclick: (e) => { e.stopPropagation(); boostDialog(sv); } }, "🚀", `${sv.boost.level}`) : null,
+        h("span", { class: "chev" }, ic("chevron-down")));
       header.classList.add("clickable");
       header.onclick = (e) => { e.stopPropagation(); serverMenu(sv, header); };
       fill(body, ...serverChannelList(sv, channelRow));
@@ -1777,6 +1779,7 @@
 
   function serverMenu(sv, anchor) {
     const items = [{ icon: "user-plus", text: "Invite People", run: () => inviteDialog(sv) },
+      { icon: "🚀", text: sv.boost?.level ? `Server Boost · Level ${sv.boost.level}` : "Server Boost", run: () => boostDialog(sv) },
       ...(sv.welcome?.enabled || sv.roles?.some((r) => r.selfAssign) ? [{ icon: "sparkles", text: "Welcome & Roles", run: () => welcomeScreen(sv) }] : []),
       muteActive(`server:${sv.id}`)
         ? { icon: "bell", text: "Unmute Server", run: () => send({ type: "mute", target: `server:${sv.id}`, minutes: 0 }) }
@@ -2361,6 +2364,48 @@
       h("label", { class: "toggle-row", style: { margin: "10px 0" } }, h("div", {}, h("div", { class: "section-label", text: "✅ Solved" }),
         h("p", { text: "Mark it answered, so people know it's sorted." })), solved)],
     [{ text: "Cancel" }, { text: "Save", cls: "brand", run: () => send({ type: "forum_post_update", id: t.id, name: name.value, tags: tags.value(), solved: solved.checked }) }]);
+  }
+
+  // ---------- Server Boosts ----------
+  function boostDialog(sv) {
+    sv = S.servers.get(sv.id) || sv;
+    const b = sv.boost || { count: 0, level: 0, levels: [0, 2, 5, 10], allPerks: [], boosters: [], mine: 0 };
+    const next = b.levels[b.level + 1];
+    const prevAt = b.levels[b.level];
+    const pct = next ? Math.min(100, ((b.count - prevAt) / (next - prevAt)) * 100) : 100;
+    const left = Math.max(0, (S.me.boostSlots || 0) - (S.me.boostsUsed || 0));
+    const mb = (n) => `${Math.round(n / 1048576)} MB`;
+    const perkList = (p, i) => [
+      `${p.emoji} emoji, ${p.stickers} stickers, ${p.sounds} sounds`,
+      p.animatedIcon ? "Animated server icon" : null,
+      p.upload ? `${mb(p.upload)} uploads for everyone` : null,
+      p.vanity ? "Custom invite link" : null,
+    ].filter(Boolean);
+    const levelCard = (i) => h("div", { class: "bl-card" + (b.level >= i ? " got" : "") },
+      h("div", { class: "bl-head" }, h("b", { text: `Level ${i}` }), h("span", { class: "hint", text: `${b.levels[i]} boosts` }), b.level >= i ? h("span", { class: "bl-tick" }, ic("check")) : null),
+      h("ul", {}, ...perkList(b.allPerks[i] || {}, i).map((x) => h("li", { text: x }))));
+    const vanity = owns(sv) && b.perks?.vanity ? h("input", { class: "input", maxlength: 24, value: sv.invite }) : null;
+    const boosters = b.boosters.map(userOf).filter(Boolean);
+    const buttons = [];
+    if (b.mine) buttons.push({ text: "Remove My Boost", cls: "outline-danger", run: () => send({ type: "unboost", serverId: sv.id }) });
+    buttons.push(!S.me.turbo
+      ? { text: "Get TMC Turbo", cls: "turbo", run: () => openSettings("turbo") }
+      : left ? { text: `Boost This Server (${left} left)`, cls: "brand", run: () => send({ type: "boost", serverId: sv.id }) }
+      : { text: "Close", cls: "brand" });
+    modal(`🚀 Boost ${sv.name}`, [
+      h("div", { class: "boost-hero" },
+        h("div", { class: "bh-level", text: b.level ? `Level ${b.level}` : "No level yet" }),
+        h("div", { class: "bh-count", text: `${b.count} boost${b.count === 1 ? "" : "s"}` }),
+        h("div", { class: "bh-bar" }, h("i", { style: { width: `${pct}%` } })),
+        h("p", { class: "hint", text: next ? `${next - b.count} more for Level ${b.level + 1}` : "Max level reached. Thank you, boosters! 💜" })),
+      h("p", { class: "hint", text: S.me.turbo ? `TMC Turbo gives you ${S.me.boostSlots} boosts to give to any servers you're in. You have ${left} left.` : "Boosts come with TMC Turbo: every subscriber gets 2 to give to servers they love." }),
+      h("div", { class: "bl-grid" }, levelCard(1), levelCard(2), levelCard(3)),
+      boosters.length ? h("div", { class: "field" }, h("span", { class: "field-label", text: `Boosters — ${boosters.length}` }),
+        h("div", { class: "booster-list" }, ...boosters.map((u) => h("span", { class: "booster" }, avatarEl(u, 22, null), nameOf(u))))) : null,
+      vanity ? h("div", { class: "field" }, h("span", { class: "field-label", text: "Custom Invite Link" }),
+        h("div", { class: "btn-row" }, h("span", { class: "hint", text: `${location.host}/#invite/` }), vanity,
+          h("button", { class: "btn", text: "Save", onclick: () => send({ type: "vanity", serverId: sv.id, code: vanity.value }) }))) : null,
+    ], [{ text: "Cancel" }, ...buttons], { wide: true });
   }
 
   function birthdaysDialog(sv) {
@@ -3971,7 +4016,9 @@ def tmc():
   const IMAGE_ACCEPT = () => (inAndroidApp ? "image/*" : "image/png,image/jpeg,image/webp,image/gif");
   // picking several at once needs app 1.2.0+ (older versions only return the first)
   const canPickMany = () => !inAndroidApp || typeof window.TMCApp?.supportsMultiplePick === "function";
-  const maxBytes = () => (S.me?.turbo ? 50 : 8) * 1024 * 1024;
+  /** biggest upload here: 8 MB, 50 MB with Turbo, or more in a boosted server */
+  const maxBytes = () => Math.max((S.me?.turbo ? 50 : 8) * 1024 * 1024, (isServerChannel(S.channel) && serverOfChannel(S.channel)?.boost?.perks?.upload) || 0);
+  const limitText = () => (maxBytes() > 8 * 1024 * 1024 ? fmtSize(maxBytes()) : "8 MB (50 MB with TMC Turbo ⚡)");
   const BLOCKED_FILES = /\.(exe|scr|bat|cmd|com|msi|msp|vbs|vbe|js|jse|wsf|wsh|ps1|psm1|jar|lnk|pif|hta|reg|cpl|dll|sys|apk|appx|msix|iso|img|vhd|vhdx|docm|xlsm|pptm)$/i;
   const isPicture = (f) => /^image\/(png|jpe?g|webp|gif)$/i.test(f.type);
   /** a file that isn't a picture: sent as it is (videos play in the chat, everything else downloads) */
@@ -3979,7 +4026,7 @@ def tmc():
     const name = file.name || "file";
     if (BLOCKED_FILES.test(name)) throw new Error(`${name}: for everyone's safety you can't send programs or scripts. Zip it first if you really need to`);
     if (!file.size) throw new Error(`${name} is empty`);
-    if (file.size > maxBytes()) throw new Error(`${name} is ${fmtSize(file.size)}: the limit is ${S.me.turbo ? "50 MB" : "8 MB (50 MB with TMC Turbo ⚡)"}`);
+    if (file.size > maxBytes()) throw new Error(`${name} is ${fmtSize(file.size)}: the limit here is ${limitText()}`);
     return { blob: file, name, file: true };
   }
   const fmtSize = (n) => (n > 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB");
@@ -4003,7 +4050,7 @@ def tmc():
     const big = Math.max(w, hgt) > 1600;
     if (file.type === "image/gif" || (!big && file.size < 1_500_000)) {
       bmp.close?.();
-      if (file.size > maxBytes()) throw new Error(`${file.name || "that file"} is ${fmtSize(file.size)}: the limit is ${S.me.turbo ? "50 MB" : "8 MB (50 MB with TMC Turbo ⚡)"}`);
+      if (file.size > maxBytes()) throw new Error(`${file.name || "that file"} is ${fmtSize(file.size)}: the limit here is ${limitText()}`);
       return { blob: file, w, h: hgt };
     }
     const scale = Math.min(1, 1600 / Math.max(w, hgt));
@@ -4049,7 +4096,7 @@ def tmc():
   function uploadOne(p, onProgress) {
     return new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest();
-      xhr.open("POST", `/api/attachments?w=${p.w || ""}&h=${p.h || ""}&d=${p.d || ""}${p.file ? `&name=${encodeURIComponent(p.name)}` : ""}`);
+      xhr.open("POST", `/api/attachments?w=${p.w || ""}&h=${p.h || ""}&d=${p.d || ""}${p.file ? `&name=${encodeURIComponent(p.name)}` : ""}&channel=${encodeURIComponent(S.channel || "")}`);
       xhr.setRequestHeader("content-type", p.blob.type || "application/octet-stream");
       xhr.upload.onprogress = (e) => e.lengthComputable && onProgress(e.loaded / e.total);
       xhr.onload = () => {
@@ -6631,11 +6678,12 @@ def tmc():
       ["⚡", "Turbo badge", "A shiny ⚡ by your name and a glowing profile card."],
       ["📝", "Longer messages", "Up to 4,000 characters instead of 2,000."],
       ["🖼️", "Bigger uploads", "Send pictures, videos and files up to 50 MB instead of 8 MB."],
+      ["🚀", "2 Server Boosts", "Boost your favourite servers to unlock more emoji, bigger uploads and a custom invite link for everyone there."],
     ];
     const rows = [
       ["Display name styles", false, true], ["Avatar decorations", false, true], ["Profile effects", false, true], ["Nameplates", false, true],
       ["Per-server profiles", false, true], ["Custom banner colour", false, true], ["Animated avatar & banner", false, true],
-      ["Message length", "2,000", "4,000"], ["Upload size", "8 MB", "50 MB"], ["Turbo badge", false, true],
+      ["Message length", "2,000", "4,000"], ["Upload size", "8 MB", "50 MB"], ["Turbo badge", false, true], ["Server Boosts", false, "2"],
       ["Chats, servers, calls & screen share", true, true],
     ];
     const cell = (v) => h("td", {}, v === true ? h("span", { class: "tb-yes" }, ic("check")) : v === false ? h("span", { class: "tb-no" }, ic("x")) : h("b", { text: v }));

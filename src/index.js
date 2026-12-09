@@ -323,6 +323,11 @@ const SCHEMA = [
      key TEXT NOT NULL,
      value TEXT NOT NULL,
      PRIMARY KEY (bot_id, key))`,
+  `CREATE TABLE IF NOT EXISTS server_boosts (
+     id TEXT PRIMARY KEY,
+     user_id TEXT NOT NULL,
+     server_id TEXT NOT NULL,
+     created INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS webhooks (
      id TEXT PRIMARY KEY,
      server_id TEXT NOT NULL,
@@ -393,6 +398,15 @@ const ADDED_COLUMNS = [
   ["threads", "solved", "INTEGER NOT NULL DEFAULT 0"], // a forum post marked solved / answered
 ];
 const MAX_FORUM_TAGS = 12;
+// Server Boosts: every TMC Turbo member gets 2 to give to servers they're in
+const BOOSTS_PER_TURBO = 2;
+const BOOST_LEVELS = [0, 2, 5, 10]; // boosts needed for level 0, 1, 2, 3
+const BOOST_PERKS = [
+  { emoji: 50, stickers: 20, sounds: 24, upload: 0, animatedIcon: false, vanity: false },
+  { emoji: 100, stickers: 30, sounds: 36, upload: 0, animatedIcon: true, vanity: false },
+  { emoji: 150, stickers: 40, sounds: 48, upload: 25 * 1024 * 1024, animatedIcon: true, vanity: true },
+  { emoji: 250, stickers: 60, sounds: 72, upload: 50 * 1024 * 1024, animatedIcon: true, vanity: true },
+];
 /** "MM-DD", a day that exists in some year (29 Feb is fine) */
 function validBirthday(s) {
   const m = /^(\d{2})-(\d{2})$/.exec(s || "");
@@ -1063,6 +1077,40 @@ export class Hub extends DurableObject {
     const now = Date.now();
     return this.all("SELECT * FROM server_events WHERE server_id = ? AND (COALESCE(ends_at, starts_at + 21600000) > ?) ORDER BY starts_at LIMIT 25", serverId, now).map((e) => this.eventView(e));
   }
+  /** boosts that count: from members who still have Turbo */
+  activeBoosts(serverId) {
+    return this.all(
+      `SELECT b.id, b.user_id, b.created FROM server_boosts b JOIN users u ON u.id = b.user_id
+       JOIN server_members m ON m.server_id = b.server_id AND m.user_id = b.user_id
+       WHERE b.server_id = ? AND u.turbo_since IS NOT NULL AND u.banned_at IS NULL ORDER BY b.created`, serverId);
+  }
+  boostLevel(count) {
+    let level = 0;
+    for (let i = 1; i < BOOST_LEVELS.length; i++) if (count >= BOOST_LEVELS[i]) level = i;
+    return level;
+  }
+  boostPerks(serverId) {
+    return BOOST_PERKS[serverId ? this.boostLevel(this.activeBoosts(serverId).length) : 0];
+  }
+  /** boosts this person has given (to servers they're still in) */
+  boostsUsed(userId) {
+    return this.one("SELECT COUNT(*) AS n FROM server_boosts b JOIN server_members m ON m.server_id = b.server_id AND m.user_id = b.user_id WHERE b.user_id = ?", userId).n;
+  }
+  boostView(serverId, forUser) {
+    const list = this.activeBoosts(serverId);
+    const level = this.boostLevel(list.length);
+    return {
+      count: list.length, level, perks: BOOST_PERKS[level], levels: BOOST_LEVELS, allPerks: BOOST_PERKS,
+      boosters: [...new Set(list.map((b) => b.user_id))],
+      mine: forUser ? this.one("SELECT COUNT(*) AS n FROM server_boosts WHERE server_id = ? AND user_id = ?", serverId, forUser).n : 0,
+    };
+  }
+  /** the biggest file this person can send in this chat (Turbo, or the server's boost level) */
+  uploadLimit(u, channel) {
+    const own = u.turbo_since ? MAX_ATTACHMENT_TURBO : MAX_ATTACHMENT;
+    const sid = channel ? this.channelServer(channel) : null;
+    return sid && this.canRead(u, channel) ? Math.max(own, this.boostPerks(sid).upload) : own;
+  }
   static forumTags(c) {
     try {
       const t = JSON.parse(c.forum_tags || "[]");
@@ -1264,6 +1312,7 @@ export class Hub extends DurableObject {
       categories: this.all("SELECT id, name FROM server_categories WHERE server_id = ? ORDER BY position", s.id),
       welcome: this.welcomeOf(s.id),
       birthdays: Hub.birthdaysOf(s),
+      boost: this.boostView(s.id, forUser),
       events: this.eventsOf(s.id),
       botCommands: this.botCommandsOf(s.id),
       discover: { on: !!s.discoverable, description: s.description || "", tags: s.tags ? JSON.parse(s.tags) : [], hidden: !!s.discover_hidden },
@@ -1614,6 +1663,8 @@ export class Hub extends DurableObject {
       turboGiftUntil: u.turbo_gift_until || null,
       blocked: this.all("SELECT blocked FROM blocks WHERE blocker = ?", u.id).map((r) => r.blocked),
       readReceipts: !!u.read_receipts,
+      boostSlots: u.turbo_since ? BOOSTS_PER_TURBO : 0,
+      boostsUsed: this.boostsUsed(u.id),
     };
   }
 
@@ -2629,13 +2680,14 @@ export class Hub extends DurableObject {
     return { moved, left };
   }
   async uploadAttachment(req, u, url) {
-    const limit = u.turbo_since ? MAX_ATTACHMENT_TURBO : MAX_ATTACHMENT;
+    const limit = this.uploadLimit(u, url.searchParams.get("channel") || "");
+    const tooBig = () => fail(413, limit >= MAX_ATTACHMENT_TURBO ? "that file is over 50 MB 😅" : limit > MAX_ATTACHMENT ? `that file is over ${Math.round(limit / 1048576)} MB (this server's boost limit)` : "that file is over 8 MB (TMC Turbo allows 50 MB ⚡)");
     const declared = Number(req.headers.get("content-length") || 0);
-    if (declared > limit) fail(413, u.turbo_since ? "that file is over 50 MB 😅" : "that file is over 8 MB (TMC Turbo allows 50 MB ⚡)");
+    if (declared > limit) tooBig();
     const recent = this.one("SELECT COUNT(*) AS n FROM media WHERE user_id = ? AND kind = 'attachment' AND created > ?", u.id, Date.now() - 60_000).n;
     if (recent >= 30) fail(429, "that's a lot of uploads, give it a minute 🐢");
     const buf = new Uint8Array(await req.arrayBuffer());
-    if (buf.byteLength > limit) fail(413, u.turbo_since ? "that file is over 50 MB 😅" : "that file is over 8 MB (TMC Turbo allows 50 MB ⚡)");
+    if (buf.byteLength > limit) tooBig();
     if (!buf.byteLength) fail(400, "that file is empty");
     const head = buf.subarray(0, 16);
     const declaredType = String(req.headers.get("content-type") || "");
@@ -3266,7 +3318,7 @@ export class Hub extends DurableObject {
       if (buf.byteLength > MAX_UPLOAD) fail(413, "that image is too big (max 1.5 MB)");
       const mime = sniffImage(new Uint8Array(buf, 0, Math.min(16, buf.byteLength)));
       if (!mime) fail(415, "that doesn't look like a JPG, PNG, WebP or GIF");
-      if (mime === "image/gif" && !u.turbo_since) fail(403, "animated icons need TMC Turbo ⚡");
+      if (mime === "image/gif" && !u.turbo_since && !this.boostPerks(s.id).animatedIcon) fail(403, "animated icons need TMC Turbo ⚡ or a Level 1 Server Boost 🚀");
       const id = randomId();
       this.sql.exec("INSERT INTO media (id, user_id, mime, data, created) VALUES (?, ?, ?, ?, ?)", id, u.id, mime, buf, Date.now());
       if (s.icon) this.deleteMedia(s.icon);
@@ -3282,8 +3334,9 @@ export class Hub extends DurableObject {
     const kind = ["sticker", "sound"].includes(url.searchParams.get("kind")) ? url.searchParams.get("kind") : "emoji";
     const name = String(url.searchParams.get("name") || "").trim();
     if (!EMOJI_NAME_RE.test(name)) fail(400, "names: 2–32 letters, numbers or _");
-    const max = kind === "sticker" ? MAX_STICKERS_PER_SERVER : kind === "sound" ? MAX_SOUNDS_PER_SERVER : MAX_EMOJI_PER_SERVER;
-    if (this.one("SELECT COUNT(*) AS n FROM server_emoji WHERE server_id = ? AND kind = ?", serverId, kind).n >= max) fail(400, `servers can have up to ${max} ${kind === "emoji" ? "emoji" : kind + "s"}`);
+    const perks = this.boostPerks(serverId);
+    const max = kind === "sticker" ? perks.stickers : kind === "sound" ? perks.sounds : perks.emoji;
+    if (this.one("SELECT COUNT(*) AS n FROM server_emoji WHERE server_id = ? AND kind = ?", serverId, kind).n >= max) fail(400, `this server can have up to ${max} ${kind === "emoji" ? "emoji" : kind + "s"}${this.boostLevel(this.activeBoosts(serverId).length) < 3 ? " (Server Boosts give more 🚀)" : ""}`);
     if (this.one("SELECT 1 AS x FROM server_emoji WHERE server_id = ? AND kind = ? AND lower(name) = ?", serverId, kind, name.toLowerCase())) fail(400, "there's already one with that name");
     const buf = await req.arrayBuffer();
     const limit = kind === "emoji" ? 256 * 1024 : 512 * 1024;
@@ -3583,6 +3636,7 @@ export class Hub extends DurableObject {
         const attachments = [];
         for (const mid of ids) {
           const m = this.one("SELECT id, mime, w, h, size, duration, name FROM media WHERE id = ? AND user_id = ? AND kind = 'attachment' AND channel IS NULL", mid, u.id);
+          if (m && (m.size || 0) > this.uploadLimit(u, channel)) return err("that file is too big for this chat");
           if (m) attachments.push({ id: m.id, url: `/api/media/${m.id}`, mime: m.mime, w: m.w, h: m.h, size: m.size, duration: m.duration, ...(m.name ? { name: m.name } : {}) });
         }
         let poll = null;
@@ -3795,6 +3849,7 @@ export class Hub extends DurableObject {
         const attachments = [];
         for (const mid of ids) {
           const m = this.one("SELECT id, mime, w, h, size, duration, name FROM media WHERE id = ? AND user_id = ? AND kind = 'attachment' AND channel IS NULL", mid, u.id);
+          if (m && (m.size || 0) > this.uploadLimit(u, channel)) return err("that file is too big for this chat");
           if (m) attachments.push({ id: m.id, url: `/api/media/${m.id}`, mime: m.mime, w: m.w, h: m.h, size: m.size, duration: m.duration, ...(m.name ? { name: m.name } : {}) });
         }
         if (!this.staffHere(u, channel)) {
@@ -4689,6 +4744,44 @@ export class Hub extends DurableObject {
           "SELECT a.server_id FROM server_members a JOIN server_members b ON a.server_id = b.server_id WHERE a.user_id = ? AND b.user_id = ?", u.id, other.id,
         ).map((r) => r.server_id);
         ws.send(JSON.stringify({ type: "mutuals", userId: other.id, friends, servers }));
+        return;
+      }
+      // ----- Server Boosts -----
+      case "boost":
+      case "unboost": {
+        const s = this.one("SELECT * FROM servers WHERE id = ?", String(d.serverId ?? ""));
+        if (!s || !this.one("SELECT 1 AS x FROM server_members WHERE server_id = ? AND user_id = ?", s.id, u.id)) return err("you're not in that server");
+        // boosts left in servers you've since left are freed up
+        this.sql.exec("DELETE FROM server_boosts WHERE user_id = ? AND NOT EXISTS (SELECT 1 FROM server_members m WHERE m.server_id = server_boosts.server_id AND m.user_id = server_boosts.user_id)", u.id);
+        if (d.type === "boost") {
+          if (!u.turbo_since) return err("Server Boosts come with TMC Turbo ⚡");
+          if (this.boostsUsed(u.id) >= BOOSTS_PER_TURBO) return err(`you've used both your boosts: take one back from another server first`);
+          const before = this.boostLevel(this.activeBoosts(s.id).length);
+          this.sql.exec("INSERT INTO server_boosts (id, user_id, server_id, created) VALUES (?, ?, ?, ?)", randomId(), u.id, s.id, Date.now());
+          const after = this.boostLevel(this.activeBoosts(s.id).length);
+          this.audit(s.id, u.id, "boost");
+          const first = this.one("SELECT id FROM server_channels WHERE server_id = ? AND type = 'text' ORDER BY position LIMIT 1", s.id);
+          if (first) this.systemNote(`ch:${first.id}`, u.id, `boosted the server! 🚀${after > before ? ` ${s.name} reached **Level ${after}**!` : ""}`);
+        } else {
+          const b = this.one("SELECT id FROM server_boosts WHERE server_id = ? AND user_id = ? ORDER BY created DESC LIMIT 1", s.id, u.id);
+          if (!b) return;
+          this.sql.exec("DELETE FROM server_boosts WHERE id = ?", b.id);
+          this.audit(s.id, u.id, "unboost");
+        }
+        this.pushServer(s.id);
+        this.pushUser(u.id);
+        return;
+      }
+      case "vanity": {
+        const s = this.ownedServer(u, d.serverId);
+        if (!s) return err("only the server owner can change that");
+        if (!this.boostPerks(s.id).vanity) return err("a custom invite link needs Boost Level 2 🚀");
+        const code = String(d.code ?? "").trim().toLowerCase();
+        if (!/^[a-z0-9-]{3,24}$/.test(code)) return err("invite codes: 3–24 letters, numbers or dashes");
+        if (code !== s.invite && (this.one("SELECT 1 AS x FROM servers WHERE invite = ?", code) || this.one("SELECT 1 AS x FROM server_invites WHERE code = ?", code))) return err("that invite code is taken");
+        this.sql.exec("UPDATE servers SET invite = ? WHERE id = ?", code, s.id);
+        this.audit(s.id, u.id, "vanity", null, { code });
+        this.pushServer(s.id);
         return;
       }
       // ----- birthdays: a server can wish its members happy birthday -----
