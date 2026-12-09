@@ -199,6 +199,22 @@ function setUpBridge() {
   ipcMain.on("tmc:version", (e) => { e.returnValue = app.getVersion(); });
   ipcMain.on("tmc:looking", (e) => { e.returnValue = !!win && win.isVisible() && !win.isMinimized() && win.isFocused(); });
   ipcMain.on("tmc:check-updates", (e) => { if (trusted(e)) checkForUpdates(true); });
+  ipcMain.on("tmc:locked", (e, on) => {
+    if (!trusted(e)) return;
+    appLocked = !!on;
+    if (!appLocked) { const todo = afterUnlock; afterUnlock = []; todo.forEach((fn) => fn()); }
+  });
+  // just before asking for Windows Hello: bring the window to the front (Windows only shows the prompt for the app in front)
+  ipcMain.handle("tmc:focus", (e) => {
+    if (!trusted(e) || !win) return false;
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.setAlwaysOnTop(true);
+    win.focus();
+    win.moveTop();
+    setTimeout(() => win && win.setAlwaysOnTop(false), 400);
+    return true;
+  });
   ipcMain.on("tmc:theme", (e, theme) => {
     if (!trusted(e)) return;
     // matches the Windows title bar to the app's theme
@@ -315,8 +331,13 @@ const newer = (a, b) => {
   return false;
 };
 let checking = false;
+// App Lock: while the page is locked, update pop-ups wait (so the lock is always the first thing you see)
+let appLocked = null; // null = the page hasn't said yet
+let afterUnlock = [];
+const whenUnlocked = (fn) => (appLocked ? afterUnlock.push(fn) : fn());
 
 async function checkForUpdates(manual = false) {
+  if (appLocked && !manual) return whenUnlocked(() => checkForUpdates(manual));
   if (checking) return;
   checking = true;
   try {
@@ -407,7 +428,9 @@ app.whenReady().then(() => {
   createTray();
   // mute / unmute yourself in a call from anywhere (even while gaming)
   globalShortcut.register("CommandOrControl+Shift+M", () => win?.webContents.send("tmc:toggle-mute"));
-  setTimeout(() => checkForUpdates(false), 8000);
+  const firstCheck = Date.now();
+  const startCheck = () => (appLocked === null && Date.now() - firstCheck < 30000 ? setTimeout(startCheck, 1000) : checkForUpdates(false));
+  setTimeout(startCheck, 8000);
   setInterval(() => checkForUpdates(false), 6 * 60 * 60 * 1000);
   setInterval(detectGame, 20_000);
   win.webContents.on("did-finish-load", () => { lastActivity = undefined; setTimeout(detectGame, 3000); });

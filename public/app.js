@@ -753,7 +753,6 @@
         // unread badges saved on the server (so they survive restarts and sync across devices)
         S.unread = new Set(Object.keys(m.unread || {}));
         setTimeout(() => window.tmcShareReady?.(), 600);
-        if (inDesktopApp && dlock.on && !S.lockedOnce) { S.lockedOnce = true; lockDesktop(); }
         S.mutes = m.mutes || {};
         S.detached.clear();
         S.mentions = new Map(Object.entries(m.unread || {}).filter(([, v]) => v.mentions > 0).map(([k, v]) => [k, v.mentions]));
@@ -5060,21 +5059,29 @@ def tmc():
   }
   async function helloCheck() {
     if (!dlock.cred) return false;
+    // Windows only shows the Hello prompt for the window in front: bring it forward first
+    try { await TMCApp.focusWindow?.(); } catch {}
+    for (let i = 0; i < 10 && !document.hasFocus(); i++) await new Promise((r) => setTimeout(r, 100));
     const got = await navigator.credentials.get({ publicKey: {
       challenge: crypto.getRandomValues(new Uint8Array(32)), rpId: location.hostname, timeout: 60000, userVerification: "required",
-      allowCredentials: [{ type: "public-key", id: fromB64url(dlock.cred), transports: ["internal"] }],
+      allowCredentials: [{ type: "public-key", id: fromB64url(dlock.cred), transports: ["internal"] }], hints: ["client-device"],
     } });
     return !!got;
   }
   function lockDesktop() {
-    if (dlock.locked || !S.me) return;
+    if (dlock.locked) return;
     dlock.locked = true;
+    try { TMCApp.setLocked?.(true); } catch {}
     const pw = h("input", { class: "input", type: "password", placeholder: "your TMC Chatz password", autocomplete: "current-password" });
     const errEl = h("p", { class: "dlock-err" });
-    const unlock = () => { dlock.locked = false; cover.classList.add("leaving"); setTimeout(() => cover.remove(), 300); };
+    const unlock = () => { dlock.locked = false; try { TMCApp.setLocked?.(false); } catch {} cover.classList.add("leaving"); setTimeout(() => cover.remove(), 300); };
+    let asking = false;
     const tryHello = async () => {
+      if (asking) return;
+      asking = true;
       errEl.textContent = "";
       try { if (await helloCheck()) unlock(); } catch (e) { if (e?.name !== "NotAllowedError") errEl.textContent = "Windows Hello didn't work. Use your password instead."; }
+      asking = false;
     };
     const tryPassword = async () => {
       errEl.textContent = "";
@@ -5089,10 +5096,21 @@ def tmc():
         h("div", { class: "dlock-pw" }, pw, h("button", { class: "btn", onclick: tryPassword }, "Unlock")),
         errEl));
     document.body.append(cover);
-    if (dlock.cred) setTimeout(tryHello, 300); else setTimeout(() => pw.focus(), 100);
+    if (!dlock.cred) return setTimeout(() => pw.focus(), 100);
+    // ask for Windows Hello once you're looking at the window (not while it's hidden or behind something)
+    const looking = () => { try { return TMCApp.isLooking?.() !== false && !document.hidden; } catch { return !document.hidden; } };
+    const askWhenLooking = () => {
+      if (!dlock.locked) return;
+      if (looking()) { window.removeEventListener("tmc-looking", askWhenLooking); window.removeEventListener("focus", askWhenLooking); tryHello(); }
+    };
+    window.addEventListener("tmc-looking", askWhenLooking);
+    window.addEventListener("focus", askWhenLooking);
+    setTimeout(askWhenLooking, 150);
   }
   setTimeout(() => { // (after the rest of the page's code has run: inDesktopApp is defined further down)
   if (inDesktopApp) {
+    if (dlock.on) lockDesktop();
+    else { try { TMCApp.setLocked?.(false); } catch {} }
     // lock when you come back after being away long enough (minimised, in the tray, or another window)
     const away = () => { if (!dlock.awayAt) dlock.awayAt = Date.now(); };
     const back = () => {

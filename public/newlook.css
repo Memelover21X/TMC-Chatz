@@ -625,7 +625,7 @@ img.bot-av { object-fit: cover; padding: 0; }
 @media (max-width: 760px) { .insight-cols { grid-template-columns: 1fr; } }
 
 /* 4.4.5 App Lock (Windows app) */
-.dlock { position: fixed; inset: 0; z-index: 200; display: grid; place-items: center; padding: 20px;
+.dlock { position: fixed; inset: 0; z-index: 1000; /* above everything, the loading screen included */ display: grid; place-items: center; padding: 20px;
   background: radial-gradient(60% 50% at 20% 10%, rgba(111, 124, 255, .35), transparent 70%), radial-gradient(50% 45% at 85% 90%, rgba(194, 94, 224, .3), transparent 70%), rgba(10, 11, 16, .82);
   -webkit-backdrop-filter: blur(30px) saturate(140%); backdrop-filter: blur(30px) saturate(140%); animation: fade .25s; transition: opacity .3s; }
 .dlock.leaving { opacity: 0; }

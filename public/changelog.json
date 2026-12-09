@@ -1,6 +1,15 @@
 {
   "releases": [
     {
+      "version": "4.4.7",
+      "name": "Loading Screen",
+      "date": "December 2026",
+      "items": [
+        "Windows app (1.6.1): App Lock now comes first, before update pop-ups or anything else",
+        "Windows Hello asks straight away: the app brings itself to the front first, and waits until you're looking at it"
+      ]
+    },
+    {
       "version": "4.4.6",
       "name": "Loading Screen",
       "date": "December 2026",
