@@ -1,0 +1,27 @@
+/* TMC Chatz: apply the saved theme and chat text size before the page paints */
+(() => {
+  const root = document.documentElement;
+  const media = matchMedia("(prefers-color-scheme: light)");
+  const SIZES = { small: "13px", normal: "15px", large: "17px", huge: "19px" };
+  const get = (k, d) => { try { return localStorage.getItem(k) || d; } catch { return d; } };
+  window.TMCTheme = {
+    SIZES,
+    get theme() { return get("tmc-theme", "dark"); },
+    get size() { return get("tmc-font", "normal"); },
+    apply() {
+      const pref = this.theme;
+      const theme = pref === "system" ? (media.matches ? "light" : "dark") : pref;
+      root.dataset.theme = theme;
+      root.style.setProperty("--chat-font", SIZES[this.size] || SIZES.normal);
+      const meta = document.querySelector('meta[name="theme-color"]');
+      if (meta) meta.content = theme === "light" ? "#e3e5e8" : "#1e1f22";
+      try { window.TMCApp?.setTheme?.(theme); } catch {}
+    },
+    set(key, value) {
+      try { localStorage.setItem(key === "theme" ? "tmc-theme" : "tmc-font", value); } catch {}
+      this.apply();
+    },
+  };
+  media.addEventListener?.("change", () => window.TMCTheme.theme === "system" && window.TMCTheme.apply());
+  window.TMCTheme.apply();
+})();

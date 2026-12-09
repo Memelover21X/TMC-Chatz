@@ -50,6 +50,7 @@
   }
 
   /** replaceChildren, but skips null/false (for "cond ? node : null" children) */
+  const ic = (name, cls) => window.icon(name, cls);
   const fill = (el, ...kids) => el.replaceChildren(...kids.flat().filter((k) => k != null && k !== false));
 
   function hashColor(id, palette) {
@@ -220,7 +221,7 @@
       h("div", { class: "pc-section" }, h("h4", { text: "Member Since" }), h("p", { text: dateFmt.format(new Date(u.createdAt || Date.now())) })),
     );
     if (isMe && !preview) {
-      body.append(h("button", { class: "btn", text: "✏️ Edit Profile", onclick: () => { closePopout(); openSettings("profile"); } }));
+      body.append(h("button", { class: "btn", onclick: () => { closePopout(); openSettings("profile"); } }, ic("pencil"), "Edit Profile"));
     } else if (!isMe && !preview && S.me) {
       if (u.banned) body.append(h("p", { class: "pc-banned", text: "🚫 This account is banned" }));
       body.append(h("div", { class: "pc-actions" },
@@ -379,7 +380,7 @@
     const r = await api("/api/register", { method: "POST", body: data });
     form.reset();
     enterApp(r.me);
-    setTimeout(() => toast(isMobile() ? "welcome to TMC Chatz! 🎉 tap your avatar (top right) to set your status" : "welcome to TMC Chatz! 🎉 click your name bottom-left to set your status"), 600);
+    setTimeout(() => toast(isMobile() ? "welcome to TMC Chatz! 🎉 tap You (bottom right) to set your status" : "welcome to TMC Chatz! 🎉 click your name bottom-left to set your status"), 600);
   });
   wireForm("#recover-form", async (data, form) => {
     const r = await api("/api/recover", { method: "POST", body: data });
@@ -467,7 +468,10 @@
         renderChannels();
         renderMembers();
         renderUserPanel();
+        openingQuietly = mView !== null || !startInChat;
         openChannel(S.channel, true);
+        openingQuietly = false;
+        if (isMobile() && mView === null) startInChat ? setMobileView("chat") : mobileTab("home");
         if (pendingInvite) { send({ type: "invite_info", code: pendingInvite }); pendingInvite = null; }
         reportFocus();
         if (pushPref() === "on") enablePush(true); // keep this device's subscription fresh
@@ -522,6 +526,7 @@
       case "mutes":
         S.mutes = m.mutes;
         renderChannels();
+        if (settingsTab === "privacy") refreshSettingsLive();
         break;
       case "pins":
         renderPins(m);
@@ -748,12 +753,14 @@
     return others.length > 3 ? `${others.slice(0, 3).join(", ")} +${others.length - 3}` : others.join(", ");
   }
   const initials = (name) => name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => [...w][0]).join("").toUpperCase() || "?";
-  const groupAvatar = (g, size) => h("div", { class: "group-av av", text: "👥", style: { width: size + "px", height: size + "px", background: hashColor(g.id, AVATAR_COLORS), fontSize: Math.round(size * 0.5) + "px" } });
+  const groupAvatar = (g, size) => h("div", { class: "group-av av", style: { width: size + "px", height: size + "px", background: hashColor(g.id, AVATAR_COLORS), fontSize: Math.round(size * 0.5) + "px" } }, ic("users"));
   const isUnread = (key) => S.unread.has(key) && key !== S.channel && (!isMuted(key) || S.mentions.has(key));
   const owns = (sv) => sv && sv.ownerId === S.me.id;
 
+  /** which space the sidebar shows: on a phone's list screen you can browse without opening a chat */
+  const shownSpace = () => (isMobile() && mView === "list" && S.viewSpace ? S.viewSpace : spaceOf(S.channel));
   function renderRail() {
-    const space = spaceOf(S.channel);
+    const space = shownSpace();
     const sum = (keys) => keys.reduce((n, k) => n + (S.mentions.get(k) || 0), 0);
     const homeKeys = [...new Set([...S.dms.keys(), ...[...S.groups.values()].map((g) => g.key)])];
     const incoming = [...S.friends.values()].filter((f) => f.status === "incoming").length;
@@ -763,12 +770,16 @@
     fill($("#rail-top"),
       item("Home: friends & direct messages", h("div", { class: "rail-icon home", text: "TMC" }), space === "home",
         homeKeys.some(isUnread), sum(homeKeys) + incoming, () => openChannel(S.lastIn.get("home") || "friends")),
-      item("Globals: everyone's here", h("div", { class: "rail-icon globals", text: "🌍" }), space === "globals",
+      item("Globals: everyone's here", h("div", { class: "rail-icon globals" }, ic("globe")), space === "globals",
         isUnread(GLOBAL), S.mentions.get(GLOBAL) || 0, () => openChannel(GLOBAL)));
+    renderTabs({ home: sum(homeKeys) + incoming, homeUnread: homeKeys.some(isUnread) || incoming > 0, globals: S.mentions.get(GLOBAL) || 0,
+      servers: [...S.servers.values()].reduce((n, sv) => n + sum(sv.channels.map((c) => c.key)), 0),
+      serversUnread: [...S.servers.values()].some((sv) => sv.channels.some((c) => isUnread(c.key))) });
     fill($("#rail-servers"), ...[...S.servers.values()].map((sv) => {
       const keys = sv.channels.map((c) => c.key);
       return item(sv.name, sv.icon ? h("img", { class: "rail-icon server img", src: sv.icon, alt: sv.name }) : h("div", { class: "rail-icon server", text: initials(sv.name) }), space === sv.id,
         keys.some(isUnread), sum(keys), () => {
+          if (isMobile() && mView === "list") { S.viewSpace = sv.id; return renderChannels(); }
           const last = S.lastIn.get(sv.id);
           openChannel(keys.includes(last) ? last : keys[0]);
         });
@@ -779,7 +790,7 @@
   function renderChannels() {
     if (!S.me) return;
     renderRail();
-    const space = spaceOf(S.channel);
+    const space = shownSpace();
     const header = $("#server-header");
     const body = $("#sidebar-body");
     header.onclick = null;
@@ -787,30 +798,38 @@
     const channelRow = (key, name, opts = {}) => {
       const mentions = S.mentions.get(key);
       return h("li", { class: (key === S.channel ? "active" : "") + (isUnread(key) ? " unread" : "") + (isMuted(key) ? " muted-ch" : ""), onclick: () => openChannel(key), title: opts.topic || name },
-        h("span", { class: "ch-hash", text: "#" }), h("span", { class: "ch-name", text: name }),
+        h("span", { class: "ch-hash" }, ic("hash")), h("span", { class: "ch-name", text: name }),
         mentions ? h("span", { class: "badge", text: mentions }) : null,
-        opts.gear ? h("button", { class: "ch-gear", title: "Edit Channel", text: "⚙️", onclick: (e) => { e.stopPropagation(); opts.gear(); } }) : null);
+        opts.gear ? h("button", { class: "ch-gear", title: "Edit Channel", onclick: (e) => { e.stopPropagation(); opts.gear(); } }, ic("settings")) : null);
     };
 
     if (space === "globals") {
       fill(header, h("span", { class: "sh-name", text: "🌍 Globals" }));
       const g = S.channels.find((c) => c.name === GLOBAL);
       fill(body,
-        h("div", { class: "category" }, h("span", { text: "⌄ Text Channels" })),
+        h("div", { class: "category" }, h("span", { class: "cat-name" }, ic("chevron-down", "cat-chev"), "Text Channels")),
         h("ul", { class: "channel-list" }, channelRow(GLOBAL, GLOBAL, { topic: g?.topic })));
+    } else if (space !== "home" && !S.servers.has(space)) {
+      // phones: the Servers tab when you're not in any server yet
+      fill(header, h("span", { class: "sh-name", text: "Servers" }));
+      fill(body, h("div", { class: "servers-empty" },
+        h("div", { class: "se-icon" }, ic("grid")),
+        h("h3", { text: "No servers yet" }),
+        h("p", { text: "Servers are places for your friend groups, with their own channels and voice chats." }),
+        h("button", { class: "btn brand", onclick: addServerDialog }, ic("plus"), "Create or Join a Server")));
     } else if (space !== "home") {
       const sv = S.servers.get(space);
-      fill(header, h("span", { class: "sh-name", text: sv.name }), h("span", { class: "chev", text: "⌄" }));
+      fill(header, h("span", { class: "sh-name", text: sv.name }), h("span", { class: "chev" }, ic("chevron-down")));
       header.classList.add("clickable");
       header.onclick = (e) => { e.stopPropagation(); serverMenu(sv, header); };
       const text = sv.channels.filter((c) => c.type !== "voice"), voice = sv.channels.filter((c) => c.type === "voice");
       fill(body,
-        h("div", { class: "category" }, h("span", { text: "⌄ Text Channels" }),
-          owns(sv) ? h("button", { class: "icon-btn small", title: "Create Channel", text: "＋", onclick: () => createChannelDialog(sv, "text") }) : null),
+        h("div", { class: "category" }, h("span", { class: "cat-name" }, ic("chevron-down", "cat-chev"), "Text Channels"),
+          owns(sv) ? h("button", { class: "icon-btn small", title: "Create Channel", onclick: () => createChannelDialog(sv, "text") }, ic("plus")) : null),
         h("ul", { class: "channel-list" }, ...text.map((c) =>
           channelRow(c.key, c.name, { topic: c.topic, gear: owns(sv) ? () => channelEditDialog(sv, c) : null }))),
-        voice.length || owns(sv) ? h("div", { class: "category" }, h("span", { text: "⌄ Voice Channels" }),
-          owns(sv) ? h("button", { class: "icon-btn small", title: "Create Voice Channel", text: "＋", onclick: () => createChannelDialog(sv, "voice") }) : null) : null,
+        voice.length || owns(sv) ? h("div", { class: "category" }, h("span", { class: "cat-name" }, ic("chevron-down", "cat-chev"), "Voice Channels"),
+          owns(sv) ? h("button", { class: "icon-btn small", title: "Create Voice Channel", onclick: () => createChannelDialog(sv, "voice") }, ic("plus")) : null) : null,
         h("ul", { class: "channel-list voice-list" }, ...voice.map((c) => voiceChannelRow(sv, c))));
     } else {
       fill(header, h("span", { class: "sh-name", text: "Direct Messages" }));
@@ -825,10 +844,10 @@
       fill(body,
         h("ul", { class: "channel-list home-list" },
           h("li", { class: S.channel === "friends" ? "active" : "", onclick: () => openFriends() },
-            h("span", { class: "ch-hash", text: "👋" }), h("span", { class: "ch-name", text: "Friends" }),
+            h("span", { class: "ch-hash" }, ic("users")), h("span", { class: "ch-name", text: "Friends" }),
             incoming ? h("span", { class: "badge", text: incoming }) : null)),
-        h("div", { class: "category" }, h("span", { text: "⌄ Direct Messages" }),
-          h("button", { class: "icon-btn small", title: "New Group Chat", text: "＋", onclick: () => newGroupDialog() })),
+        h("div", { class: "category" }, h("span", { class: "cat-name" }, ic("chevron-down", "cat-chev"), "Direct Messages"),
+          h("button", { class: "icon-btn small", title: "New Group Chat", onclick: () => newGroupDialog() }, ic("plus"))),
         h("ul", { class: "channel-list dm-list" },
           ...list.map(([key, v]) => {
             const count = isMuted(key) ? 0 : S.mentions.get(key);
@@ -837,13 +856,13 @@
               const u = userOf(v.id);
               return h("li", { class: cls, onclick: () => openChannel(key), title: nameOf(u) },
                 avatarEl(u, 32, u.presence), h("span", { class: "dm-name", text: nameOf(u) }),
-                participantsOf(key).length ? h("span", { class: "in-call", title: "Call in progress", text: "📞" }) : null,
+                participantsOf(key).length ? h("span", { class: "in-call", title: "Call in progress" }, ic("phone")) : null,
                 count ? h("span", { class: "badge", text: count }) : null);
             }
             return h("li", { class: cls, onclick: () => openChannel(key), title: groupName(v.g) },
               groupAvatar(v.g, 32),
               h("span", { class: "dm-text" }, h("span", { class: "dm-name", text: groupName(v.g) }), h("span", { class: "dm-sub", text: `${v.g.members.length} members` })),
-              participantsOf(key).length ? h("span", { class: "in-call", title: "Call in progress", text: "📞" }) : null,
+              participantsOf(key).length ? h("span", { class: "in-call", title: "Call in progress" }, ic("phone")) : null,
               count ? h("span", { class: "badge", text: count }) : null);
           }),
           list.length ? null : h("li", { class: "dm-empty", text: "no friends yet: open Friends to add some 👋" })));
@@ -873,7 +892,7 @@
       topic = `@${u.username}`;
     } else if (isGroup(c)) {
       const g = groupOfChannel(c);
-      fill(icon, g ? groupAvatar(g, 24) : "👥");
+      fill(icon, g ? groupAvatar(g, 24) : ic("users"));
       topic = g ? `${g.members.length} members` : "";
       if (g) {
         menuBtn.classList.remove("hidden");
@@ -881,7 +900,7 @@
         menuBtn.onclick = (e) => { e.stopPropagation(); groupMenu(g, menuBtn); };
       }
     } else {
-      icon.textContent = c === "friends" ? "👋" : isVoiceChannel(c) ? "🔊" : "#";
+      fill(icon, ic(c === "friends" ? "users" : isVoiceChannel(c) ? "volume" : "hash"));
       if (c === GLOBAL) topic = S.channels.find((x) => x.name === GLOBAL)?.topic || "";
       if (isServerChannel(c)) {
         const sv = serverOfChannel(c);
@@ -905,7 +924,7 @@
     renderVoiceButtons();
     const textChat = c !== "friends" && !isVoiceChannel(c) && validChannel(c);
     for (const id of ["#search-btn", "#pins-btn", "#mute-chat-btn"]) $(id).classList.toggle("hidden", !textChat);
-    $("#mute-chat-btn").textContent = isMuted(c) ? "🔕" : "🔔";
+    fill($("#mute-chat-btn"), ic(isMuted(c) ? "bell-off" : "bell"));
     $("#mute-chat-btn").title = isMuted(c) ? "Unmute" : "Mute";
     renderJumpBar();
     const prefix = isDm(c) ? "@" : c === "friends" || isGroup(c) ? "" : "#";
@@ -913,6 +932,7 @@
   }
 
   function openChannel(name, force = false) {
+    if (isMobile() && !openingQuietly) setMobileView("chat");
     $("#sidebar").classList.remove("open");
     updateScrim();
     if (!validChannel(name)) name = "friends";
@@ -957,11 +977,13 @@
 
   // ---------- small reusable bits for the dialogs below ----------
   /** a menu (desktop dropdown / phone bottom sheet) */
+  /** menu icons: a name from icons.js, or an emoji */
+  const menuIcon = (x) => (/^[a-z-]+$/.test(x || "") ? ic(x, "mi") : h("span", { text: x || "" }));
   function showMenu(anchor, items) {
     const menu = $("#status-menu");
     fill(menu, ...items.map((it) => it === "-" ? h("div", { class: "menu-sep" })
       : h("button", { class: "menu-item" + (it.danger ? " danger-item" : ""), onclick: () => { menu.classList.add("hidden"); updateScrim(); it.run(); } },
-          h("span", { text: it.icon }), h("div", { text: it.text }))));
+          menuIcon(it.icon), h("div", { text: it.text }))));
     menu.classList.remove("hidden");
     place(menu, () => {
       const r = anchor.getBoundingClientRect();
@@ -1014,25 +1036,25 @@
   }
 
   function serverMenu(sv, anchor) {
-    const items = [{ icon: "👋", text: "Invite People", run: () => inviteDialog(sv) },
+    const items = [{ icon: "user-plus", text: "Invite People", run: () => inviteDialog(sv) },
       muteActive(`server:${sv.id}`)
-        ? { icon: "🔔", text: "Unmute Server", run: () => send({ type: "mute", target: `server:${sv.id}`, minutes: 0 }) }
-        : { icon: "🔕", text: "Mute Server", run: () => setTimeout(() => muteMenu(`server:${sv.id}`, $("#server-header")), 0) },
-      { icon: "✅", text: "Mark as Read", run: () => {
+        ? { icon: "bell", text: "Unmute Server", run: () => send({ type: "mute", target: `server:${sv.id}`, minutes: 0 }) }
+        : { icon: "bell-off", text: "Mute Server", run: () => setTimeout(() => muteMenu(`server:${sv.id}`, $("#server-header")), 0) },
+      { icon: "check", text: "Mark as Read", run: () => {
         const keys = sv.channels.map((c) => c.key);
         send({ type: "read", channels: keys });
         for (const k of keys) { S.unread.delete(k); S.mentions.delete(k); }
         renderChannels();
       } }];
-    if (!owns(sv) && isStaff(sv)) items.push({ icon: "🔨", text: "Moderation", run: () => serverSettingsDialog(sv) });
+    if (!owns(sv) && isStaff(sv)) items.push({ icon: "shield", text: "Moderation", run: () => serverSettingsDialog(sv) });
     if (owns(sv)) {
-      items.push({ icon: "➕", text: "Create Channel", run: () => createChannelDialog(sv) },
-        { icon: "⚙️", text: "Server Settings", run: () => serverSettingsDialog(sv) }, "-",
-        { icon: "🗑️", text: "Delete Server", danger: true, run: () => modal(`Delete ${sv.name}?`,
+      items.push({ icon: "plus-circle", text: "Create Channel", run: () => createChannelDialog(sv) },
+        { icon: "settings", text: "Server Settings", run: () => serverSettingsDialog(sv) }, "-",
+        { icon: "trash", text: "Delete Server", danger: true, run: () => modal(`Delete ${sv.name}?`,
           [h("p", { text: `This deletes ${sv.name}, all its channels and every message in them, for everyone. It can't be undone.` })],
           [{ text: "Cancel" }, { text: "Delete Server", cls: "danger", run: () => send({ type: "server_delete", id: sv.id }) }]) });
     } else {
-      items.push("-", { icon: "🚪", text: "Leave Server", danger: true, run: () => modal(`Leave ${sv.name}?`,
+      items.push("-", { icon: "log-out", text: "Leave Server", danger: true, run: () => modal(`Leave ${sv.name}?`,
         [h("p", { text: "You won't be able to rejoin unless you get invited again." })],
         [{ text: "Cancel" }, { text: "Leave Server", cls: "danger", run: () => send({ type: "server_leave", id: sv.id }) }]) });
     }
@@ -1181,16 +1203,16 @@
 
   function groupMenu(g, anchor) {
     showMenu(anchor, [
-      { icon: "✏️", text: "Rename Group", run: () => {
+      { icon: "pencil", text: "Rename Group", run: () => {
         const name = h("input", { class: "input", maxlength: 50, value: g.name, placeholder: groupName({ ...g, name: "" }) });
         modal("Rename Group", [name], [{ text: "Cancel" }, { text: "Save", cls: "brand", run: () => send({ type: "group_rename", groupId: g.id, name: name.value }) }]);
       } },
-      { icon: "➕", text: "Add Friends", run: () => {
+      { icon: "plus-circle", text: "Add Friends", run: () => {
         const { list, chosen } = friendPicker(g.members, MAX_GROUP - g.members.length);
         modal("Add friends to the group", [list], [{ text: "Cancel" }, { text: "Add", cls: "brand", run: () => chosen.size && send({ type: "group_add", groupId: g.id, userIds: [...chosen] }) }]);
       } },
       "-",
-      { icon: "🚪", text: "Leave Group", danger: true, run: () => modal(`Leave ${groupName(g)}?`, [h("p", { text: "You won't see new messages unless someone adds you back." })],
+      { icon: "log-out", text: "Leave Group", danger: true, run: () => modal(`Leave ${groupName(g)}?`, [h("p", { text: "You won't see new messages unless someone adds you back." })],
         [{ text: "Cancel" }, { text: "Leave Group", cls: "danger", run: () => send({ type: "group_leave", groupId: g.id }) }]) },
     ]);
   }
@@ -1199,6 +1221,7 @@
   // Friends page
   // =====================================================================
   function openFriends(tab) {
+    if (isMobile() && !openingQuietly) setMobileView("chat");
     if (tab) S.friendsTab = tab;
     S.channel = "friends";
     S.lastIn.set("home", "friends");
@@ -1281,14 +1304,14 @@
   function friendRow({ u, status }) {
     const sub = status === "incoming" ? "Incoming friend request" : status === "outgoing" ? "Outgoing friend request"
       : u.customStatus || (u.presence === "offline" ? "Offline" : STATUS_INFO[u.presence]?.label || "Online");
-    const btn = (cls, icon, title, fn) => h("button", { class: "round-btn " + cls, title, text: icon, onclick: (e) => { e.stopPropagation(); fn(); } });
+    const btn = (cls, icon, title, fn) => h("button", { class: "round-btn " + cls, title, onclick: (e) => { e.stopPropagation(); fn(); } }, ic(icon));
     const actions = h("div", { class: "friend-actions" });
     if (status === "friends") {
-      actions.append(btn("", "💬", "Message", () => openChannel(dmWith(u.id))), btn("no", "✕", "Remove Friend", () => removeFriendDialog(u)));
+      actions.append(btn("", "message", "Message", () => openChannel(dmWith(u.id))), btn("no", "x", "Remove Friend", () => removeFriendDialog(u)));
     } else if (status === "incoming") {
-      actions.append(btn("ok", "✓", "Accept", () => send({ type: "friend_accept", userId: u.id })), btn("no", "✕", "Decline", () => send({ type: "friend_remove", userId: u.id })));
+      actions.append(btn("ok", "check", "Accept", () => send({ type: "friend_accept", userId: u.id })), btn("no", "x", "Decline", () => send({ type: "friend_remove", userId: u.id })));
     } else {
-      actions.append(btn("no", "✕", "Cancel Request", () => send({ type: "friend_remove", userId: u.id })));
+      actions.append(btn("no", "x", "Cancel Request", () => send({ type: "friend_remove", userId: u.id })));
     }
     const row = h("div", { class: "friend-row", onclick: () => (status === "friends" ? openChannel(dmWith(u.id)) : showProfile(u.id, row)) },
       avatarEl(u, 36, status === "friends" ? u.presence : null),
@@ -1313,22 +1336,22 @@
     const mine = roleIn(sv, S.me.id), theirs = roleIn(sv, u.id);
     const canAct = sv && theirs && (mine === "owner" ? theirs !== "owner" : mine === "mod" && theirs === "member");
     if (canAct) {
-      items.push({ icon: "👢", text: `Kick from ${sv.name}`, run: () => confirmAction(`Kick ${nameOf(u)}?`, "They can rejoin if they get a new invite.", "Kick", () => send({ type: "server_kick", id: sv.id, userId: u.id })) },
-        { icon: "🔨", text: `Ban from ${sv.name}`, danger: true, run: () => banDialog(u, (reason, purge) => send({ type: "server_ban", id: sv.id, userId: u.id, reason, purge }), `They won't be able to rejoin ${sv.name}.`) });
+      items.push({ icon: "user-minus", text: `Kick from ${sv.name}`, run: () => confirmAction(`Kick ${nameOf(u)}?`, "They can rejoin if they get a new invite.", "Kick", () => send({ type: "server_kick", id: sv.id, userId: u.id })) },
+        { icon: "shield", text: `Ban from ${sv.name}`, danger: true, run: () => banDialog(u, (reason, purge) => send({ type: "server_ban", id: sv.id, userId: u.id, reason, purge }), `They won't be able to rejoin ${sv.name}.`) });
     }
     if (sv && mine === "owner" && theirs && theirs !== "owner") {
       items.push(theirs === "mod"
         ? { icon: "⬇️", text: "Remove moderator", run: () => send({ type: "server_role", id: sv.id, userId: u.id, role: "member" }) }
-        : { icon: "🔨", text: "Make moderator", run: () => send({ type: "server_role", id: sv.id, userId: u.id, role: "mod" }) });
+        : { icon: "shield", text: "Make moderator", run: () => send({ type: "server_role", id: sv.id, userId: u.id, role: "mod" }) });
     }
     if (items.length) items.push("-");
     items.push(isBlocked(u.id)
-      ? { icon: "✅", text: "Unblock", run: () => send({ type: "unblock", userId: u.id }) }
-      : { icon: "🚫", text: "Block", danger: true, run: () => confirmAction(`Block ${nameOf(u)}?`, "They won't be able to message you or send you friend requests, and you'll stop being friends. Their messages in shared chats get hidden.", "Block", () => send({ type: "block", userId: u.id })) });
+      ? { icon: "check", text: "Unblock", run: () => send({ type: "unblock", userId: u.id }) }
+      : { icon: "ban", text: "Block", danger: true, run: () => confirmAction(`Block ${nameOf(u)}?`, "They won't be able to message you or send you friend requests, and you'll stop being friends. Their messages in shared chats get hidden.", "Block", () => send({ type: "block", userId: u.id })) });
     if (amAdmin()) {
       items.push("-", u.banned
-        ? { icon: "♻️", text: "Unban from TMC Chatz", run: () => send({ type: "admin_unban", userId: u.id }) }
-        : { icon: "🛡️", text: "Ban from TMC Chatz", danger: true, run: () => banDialog(u, (reason, purge) => send({ type: "admin_ban", userId: u.id, reason, purge }), "They'll be logged out everywhere and can't log back in.", "Also delete their messages in #globals") });
+        ? { icon: "refresh", text: "Unban from TMC Chatz", run: () => send({ type: "admin_unban", userId: u.id }) }
+        : { icon: "shield", text: "Ban from TMC Chatz", danger: true, run: () => banDialog(u, (reason, purge) => send({ type: "admin_ban", userId: u.id, reason, purge }), "They'll be logged out everywhere and can't log back in.", "Also delete their messages in #globals") });
     }
     showMenu(anchor, items);
   }
@@ -1492,19 +1515,19 @@
 
     const actions = h("div", { class: "msg-actions" });
     for (const emoji of S.quick.slice(0, 4)) {
-      actions.append(h("button", { title: `React ${emoji}`, text: emoji, onclick: () => send({ type: "react", id: m.id, emoji }) }));
+      actions.append(h("button", { class: "quick-react", title: `React ${emoji}`, text: emoji, onclick: () => send({ type: "react", id: m.id, emoji }) }));
     }
     actions.append(h("button", {
-      title: "Add Reaction", text: "😀",
+      title: "Add Reaction",
       onclick: (e) => {
         actions.classList.add("pinned");
         openEmojiPicker(e.currentTarget, (emoji) => send({ type: "react", id: m.id, emoji }), () => actions.classList.remove("pinned"));
       },
-    }));
-    actions.append(h("button", { title: "Reply", text: "↩️", onclick: () => startReply(m) }));
-    if (canPinHere(m.channel)) actions.append(h("button", { title: m.pinned ? "Unpin" : "Pin", text: "📌", onclick: () => send({ type: m.pinned ? "unpin" : "pin", id: m.id }) }));
-    if (mine && m.kind === "text") actions.append(h("button", { title: "Edit", text: "✏️", onclick: () => startEdit(m.id) }));
-    if (canRemove(m)) actions.append(h("button", { title: mine ? "Delete" : "Delete (moderator)", text: "🗑️", onclick: (e) => confirmDelete(m, e.shiftKey) }));
+    }, ic("smile-plus")));
+    actions.append(h("button", { title: "Reply", onclick: () => startReply(m) }, ic("reply")));
+    if (canPinHere(m.channel)) actions.append(h("button", { title: m.pinned ? "Unpin" : "Pin", onclick: () => send({ type: m.pinned ? "unpin" : "pin", id: m.id }) }, ic("pin")));
+    if (mine && m.kind === "text") actions.append(h("button", { title: "Edit", onclick: () => startEdit(m.id) }, ic("pencil")));
+    if (canRemove(m)) actions.append(h("button", { title: mine ? "Delete" : "Delete (moderator)", onclick: (e) => confirmDelete(m, e.shiftKey) }, ic("trash")));
     row.append(actions);
     // phones: long-press (Android fires "contextmenu" for it) opens the message sheet
     row.addEventListener("contextmenu", (e) => {
@@ -1524,24 +1547,24 @@
     row?.classList.add("pressed");
     const item = (icon, label, fn, danger) =>
       h("button", { class: "menu-item" + (danger ? " danger" : ""), onclick: () => { closePopout(); setTimeout(fn, 0); } },
-        h("span", { text: icon }), h("div", { text: label }));
+        menuIcon(icon), h("div", { text: label }));
     fill(pop, h("div", { class: "msg-sheet" },
       h("div", { class: "sheet-handle" }),
       h("div", { class: "sheet-preview", text: `${nameOf(userOf(m.userId))}: ${m.text}` }),
       h("div", { class: "sheet-reacts" },
         ...S.quick.slice(0, 7).map((emoji) => h("button", { text: emoji, onclick: () => { send({ type: "react", id: m.id, emoji }); closePopout(); } })),
-        h("button", { text: "➕", title: "More emoji", onclick: () => { closePopout(); setTimeout(() => openEmojiPicker(document.body, (emoji) => send({ type: "react", id: m.id, emoji })), 0); } })),
+        h("button", { title: "More emoji", onclick: () => { closePopout(); setTimeout(() => openEmojiPicker(document.body, (emoji) => send({ type: "react", id: m.id, emoji })), 0); } }, ic("smile-plus"))),
       h("div", { class: "sheet-group" },
-        m.text ? item("📋", "Copy Text", () => copyText(m.text)) : null,
+        m.text ? item("copy", "Copy Text", () => copyText(m.text)) : null,
         ...(() => {
           const imgs = (m.attachments || []).filter((a) => a.mime?.startsWith("image/"));
-          return imgs.length ? [item("🖼️", imgs.length > 1 ? "View Images" : "View Image", () => openLightbox(imgs, 0))] : [];
+          return imgs.length ? [item("image", imgs.length > 1 ? "View Images" : "View Image", () => openLightbox(imgs, 0))] : [];
         })(),
-        item("👤", "View Profile", () => showProfile(m.userId, document.body)),
-        item("↩️", "Reply", () => startReply(m)),
-        canPinHere(m.channel) ? item("📌", m.pinned ? "Unpin Message" : "Pin Message", () => send({ type: m.pinned ? "unpin" : "pin", id: m.id })) : null,
-        mine && m.kind === "text" ? item("✏️", "Edit Message", () => startEdit(m.id)) : null,
-        canRemove(m) ? item("🗑️", mine ? "Delete Message" : "Delete Message (moderator)", () => confirmDelete(m, false), true) : null)));
+        item("user", "View Profile", () => showProfile(m.userId, document.body)),
+        item("reply", "Reply", () => startReply(m)),
+        canPinHere(m.channel) ? item("pin", m.pinned ? "Unpin Message" : "Pin Message", () => send({ type: m.pinned ? "unpin" : "pin", id: m.id })) : null,
+        mine && m.kind === "text" ? item("pencil", "Edit Message", () => startEdit(m.id)) : null,
+        canRemove(m) ? item("trash", mine ? "Delete Message" : "Delete Message (moderator)", () => confirmDelete(m, false), true) : null)));
     pop.classList.remove("hidden");
     place(pop, () => {});
   }
@@ -1567,7 +1590,7 @@
     fill($("#reply-bar"),
       h("span", {}, "Replying to ", h("b", { text: nameOf(u) })),
       h("span", { class: "reply-snippet", text: m.text ? m.text.slice(0, 80) : m.attachments?.length ? "🖼️ image" : "" }),
-      h("button", { class: "icon-btn small", title: "Cancel reply", text: "✕", onclick: clearReply }));
+      h("button", { class: "icon-btn small", title: "Cancel reply", onclick: clearReply }, ic("x")));
     $("#reply-bar").classList.remove("hidden");
     $("#input").focus();
   }
@@ -1671,18 +1694,18 @@
           showChat ? h("span", { class: "result-chat", text: ` in ${isDm(msg.channel) ? "@" : isGroup(msg.channel) ? "" : "#"}${channelTitle(msg.channel)}` }) : null,
           h("span", { class: "msg-time", text: ` ${stamp(msg.ts)}` })),
         text),
-      unpin ? h("button", { class: "icon-btn small", title: "Unpin", text: "✕", onclick: (e) => { e.stopPropagation(); unpin(); e.currentTarget.closest(".result-row").remove(); } }) : null);
+      unpin ? h("button", { class: "icon-btn small", title: "Unpin", onclick: (e) => { e.stopPropagation(); unpin(); e.currentTarget.closest(".result-row").remove(); } }, ic("x")) : null);
   }
 
   // ---------- mute ----------
   function muteMenu(target, anchor) {
     const set = (minutes) => send({ type: "mute", target, minutes });
     showMenu(anchor, [
-      { icon: "🔕", text: "For 15 minutes", run: () => set(15) },
-      { icon: "🔕", text: "For 1 hour", run: () => set(60) },
-      { icon: "🔕", text: "For 8 hours", run: () => set(480) },
-      { icon: "🔕", text: "For 24 hours", run: () => set(1440) },
-      { icon: "🔕", text: "Until I turn it back on", run: () => set(null) },
+      { icon: "bell-off", text: "For 15 minutes", run: () => set(15) },
+      { icon: "bell-off", text: "For 1 hour", run: () => set(60) },
+      { icon: "bell-off", text: "For 8 hours", run: () => set(480) },
+      { icon: "bell-off", text: "For 24 hours", run: () => set(1440) },
+      { icon: "bell-off", text: "Until I turn it back on", run: () => set(null) },
     ]);
   }
 
@@ -1833,11 +1856,11 @@
     tray.classList.toggle("hidden", !S.pending.length);
     fill(tray, ...S.pending.map((p, i) => h("div", { class: "tray-item" },
       h("img", { src: p.url, alt: p.name }),
-      h("button", { type: "button", class: "tray-x", title: "Remove", text: "✕", onclick: () => {
+      h("button", { type: "button", class: "tray-x", title: "Remove", onclick: () => {
         URL.revokeObjectURL(p.url);
         S.pending.splice(i, 1);
         renderTray();
-      } }),
+      } }, ic("x")),
       h("span", { class: "tray-size", text: fmtSize(p.blob.size) }))),
       uploading ? h("div", { class: "tray-status", id: "tray-status", text: "uploading…" }) : null);
   }
@@ -1961,9 +1984,9 @@
         h("div", { class: "lb-bar" },
           lightbox.list.length > 1 ? h("span", { text: `${lightbox.index + 1} / ${lightbox.list.length}` }) : null,
           h("a", { href: a.url, target: "_blank", rel: "noopener", text: "Open original", onclick: (e) => e.stopPropagation() }),
-          h("button", { class: "lb-close", text: "✕", title: "Close", onclick: closeLightbox })),
-        lightbox.list.length > 1 ? h("button", { class: "lb-nav prev", text: "‹", onclick: (e) => { e.stopPropagation(); lightbox.index = (lightbox.index + lightbox.list.length - 1) % lightbox.list.length; show(); } }) : null,
-        lightbox.list.length > 1 ? h("button", { class: "lb-nav next", text: "›", onclick: (e) => { e.stopPropagation(); lightbox.index = (lightbox.index + 1) % lightbox.list.length; show(); } }) : null);
+          h("button", { class: "lb-close", title: "Close", onclick: closeLightbox }, ic("x"))),
+        lightbox.list.length > 1 ? h("button", { class: "lb-nav prev", title: "Previous", onclick: (e) => { e.stopPropagation(); lightbox.index = (lightbox.index + lightbox.list.length - 1) % lightbox.list.length; show(); } }, ic("chevron-left")) : null,
+        lightbox.list.length > 1 ? h("button", { class: "lb-nav next", title: "Next", onclick: (e) => { e.stopPropagation(); lightbox.index = (lightbox.index + 1) % lightbox.list.length; show(); } }, ic("chevron-right")) : null);
     };
     show();
     box.classList.remove("hidden");
@@ -2235,10 +2258,11 @@
       h("div", { class: "up-names" },
         h("div", { class: "up-name", text: nameOf(me) }),
         h("div", { class: "up-sub", text: me.customStatus || STATUS_INFO[me.status]?.label || me.username })));
-    $(".user-panel").style.setProperty("--ring", "#232428");
+    $(".user-panel").style.setProperty("--ring", "var(--panel)");
     fill($("#header-me"), avatarEl(me, 30, myStatus()));
     $("#admin-tab").classList.toggle("hidden", !me.admin);
     renderMembers();
+    if (mView === "list" && S.mTab === "you") renderYou();
   }
 
   function openStatusMenu(anchor = $("#me-button")) {
@@ -2249,15 +2273,15 @@
         h("span", { class: `status-dot ${status === "invisible" ? "offline" : status}` }),
         h("div", {}, STATUS_INFO[status].label, STATUS_INFO[status].sub ? h("small", { text: STATUS_INFO[status].sub }) : null));
     fill(menu, 
-      h("button", { class: "menu-item", onclick: () => { menu.classList.add("hidden"); setTimeout(() => showProfile(S.me.id, anchor), 0); } }, "👤", h("div", { text: "View Profile" })),
-      h("button", { class: "menu-item", onclick: () => { menu.classList.add("hidden"); updateScrim(); openSettings("account"); } }, "⚙️", h("div", { text: "User Settings" })),
+      h("button", { class: "menu-item", onclick: () => { menu.classList.add("hidden"); setTimeout(() => showProfile(S.me.id, anchor), 0); } }, ic("user", "mi"), h("div", { text: "View Profile" })),
+      h("button", { class: "menu-item", onclick: () => { menu.classList.add("hidden"); updateScrim(); openSettings(); } }, ic("settings", "mi"), h("div", { text: "User Settings" })),
       h("div", { class: "menu-sep" }),
       ...["online", "idle", "dnd", "invisible"].map(item),
       h("div", { class: "menu-sep" }),
-      h("button", { class: "menu-item", onclick: () => { menu.classList.add("hidden"); updateScrim(); customStatusDialog(); } }, "💬",
+      h("button", { class: "menu-item", onclick: () => { menu.classList.add("hidden"); updateScrim(); customStatusDialog(); } }, ic("message", "mi"),
         h("div", { text: S.me.customStatus ? "Edit Custom Status" : "Set a Custom Status" })),
       S.me.customStatus
-        ? h("button", { class: "menu-item", onclick: () => { menu.classList.add("hidden"); updateScrim(); patchMe({ customStatus: "" }); } }, "🧹", h("div", { text: "Clear Custom Status" }))
+        ? h("button", { class: "menu-item", onclick: () => { menu.classList.add("hidden"); updateScrim(); patchMe({ customStatus: "" }); } }, ic("eraser", "mi"), h("div", { text: "Clear Custom Status" }))
         : null,
     );
     menu.classList.remove("hidden");
@@ -2331,15 +2355,125 @@
   }
 
   // =====================================================================
+  // Phones: a list screen with a bottom tab bar (Home · Servers · Globals · You),
+  // and chats that open full screen with a back button.
+  // =====================================================================
+  S.mTab = "home"; // home | servers | you
+  S.viewSpace = null; // the space the list screen shows, without opening a chat in it
+  var mView = null; // "list" | "chat" (null until the first load)
+  var openingQuietly = false;
+  const startInChat = /^#./.test(location.hash) && !/^#invite\//.test(location.hash);
+  function setMobileView(view) {
+    mView = view;
+    document.body.classList.toggle("m-list", view === "list");
+    document.body.classList.toggle("m-chat", view === "chat");
+    document.body.dataset.mtab = S.mTab;
+    $("#you-view").classList.toggle("hidden", !(view === "list" && S.mTab === "you"));
+    if (view === "list") {
+      closeAllPanels();
+      if (S.mTab === "you") renderYou();
+    }
+    renderTabs();
+  }
+  function mobileTab(tab) {
+    if (tab === "globals") return openChannel(GLOBAL);
+    S.mTab = tab;
+    if (tab === "home") S.viewSpace = "home";
+    if (tab === "servers") {
+      const cur = S.servers.has(S.viewSpace) ? S.viewSpace : spaceOf(S.channel);
+      S.viewSpace = S.servers.has(cur) ? cur : [...S.servers.keys()][0] || "no-servers";
+    }
+    setMobileView("list");
+    renderChannels();
+  }
+  function backToList() {
+    const sp = spaceOf(S.channel);
+    S.mTab = S.servers.has(sp) ? "servers" : "home";
+    S.viewSpace = S.servers.has(sp) ? sp : "home";
+    setMobileView("list");
+    renderChannels();
+  }
+  let tabCounts = {};
+  function renderTabs(counts) {
+    if (counts) tabCounts = counts;
+    const c = tabCounts;
+    const active = mView === "list" ? S.mTab : spaceOf(S.channel) === "globals" ? "globals" : null;
+    const tab = (id, iconName, label, n, dot) => h("button", {
+      class: "btab" + (active === id ? " active" : ""), "aria-current": active === id ? "page" : null, onclick: () => mobileTab(id),
+    },
+      h("span", { class: "btab-ic" }, id === "you" && S.me ? avatarEl(S.me, 26, myStatus()) : ic(iconName),
+        n ? h("span", { class: "btab-badge", text: n > 99 ? "99+" : n }) : dot ? h("span", { class: "btab-dot" }) : null),
+      h("span", { class: "btab-label", text: label }));
+    fill($("#bottom-tabs"),
+      tab("home", "home", "Home", c.home, c.homeUnread),
+      tab("servers", "grid", "Servers", c.servers, c.serversUnread),
+      tab("globals", "globe", "Globals", c.globals, false),
+      tab("you", "user", "You", 0, false));
+  }
+  /** the You tab: your profile, status and shortcuts into settings */
+  function renderYou() {
+    const me = S.me;
+    if (!me) return;
+    const row = (iconName, label, fn, extra) => h("button", { class: "you-row", onclick: fn },
+      ic(iconName), h("span", { class: "you-text", text: label }), extra === undefined ? ic("chevron-right", "you-chev") : extra);
+    const status = (st) => h("button", { class: "you-row" + (me.status === st ? " active" : ""), onclick: () => patchMe({ status: st }) },
+      h("span", { class: `status-dot ${st === "invisible" ? "offline" : st}` }),
+      h("span", { class: "you-text" }, STATUS_INFO[st].label, STATUS_INFO[st].sub ? h("small", { text: STATUS_INFO[st].sub }) : null),
+      me.status === st ? ic("check", "you-tick") : null);
+    fill($("#you-view"),
+      h("div", { class: "you-card" },
+        h("div", { class: "pc-banner", style: bannerStyle(me) }),
+        h("div", { class: "you-head" },
+          h("button", { class: "you-av", title: "View Profile", onclick: (e) => showProfile(me.id, e.currentTarget) }, avatarEl(me, 80, myStatus())),
+          h("button", { class: "btn brand", onclick: () => openSettings("profile") }, ic("pencil"), "Edit Profile")),
+        h("div", { class: "you-names" },
+          h("div", { class: "you-name" }, nameOf(me), me.turbo ? h("span", { class: "turbo-mini", title: "TMC Turbo", text: "⚡" }) : null),
+          h("div", { class: "you-user", text: me.username }))),
+      h("div", { class: "section-label you-label", text: "Status" }),
+      h("div", { class: "you-group" },
+        ...["online", "idle", "dnd", "invisible"].map(status),
+        row("message", me.customStatus ? `“${me.customStatus}”` : "Set a Custom Status", customStatusDialog)),
+      h("div", { class: "section-label you-label", text: "Settings" }),
+      h("div", { class: "you-group" },
+        row("user", "My Account", () => openSettings("account")),
+        row("shield", "Privacy & Safety", () => openSettings("privacy")),
+        row("palette", "Appearance", () => openSettings("appearance")),
+        row("bell", "Notifications", () => openSettings("notifications")),
+        row("zap", me.turbo ? "TMC Turbo" : "Get TMC Turbo", () => openSettings("turbo")),
+        row("settings", "All Settings", () => openSettings())));
+  }
+  $("#bottom-tabs").addEventListener("contextmenu", (e) => e.preventDefault());
+  // rotating or resizing between phone and desktop layouts
+  matchMedia("(max-width: 760px)").addEventListener("change", (e) => {
+    if (!S.me) return;
+    if (e.matches) { mView = null; setMobileView("chat"); }
+    else { document.body.classList.remove("m-list", "m-chat"); $("#you-view").classList.add("hidden"); mView = null; }
+    renderChannels();
+  });
+
+  // =====================================================================
   // Settings
   // =====================================================================
   let settingsTab = "account";
   let draft = null; // unsaved profile edits
 
-  function openSettings(tab = "account") {
+  const TAB_TITLES = {
+    account: "My Account", profile: "Profiles", privacy: "Privacy & Safety", appearance: "Appearance",
+    notifications: "Notifications", turbo: "TMC Turbo", admin: "Admin", whatsnew: "What's New", about: "About",
+  };
+  /** no tab on a phone: show the list of settings pages first */
+  function openSettings(tab) {
     closePopout();
     $("#settings").classList.remove("hidden");
-    showTab(tab);
+    if (!tab && isMobile()) return showSettingsList();
+    showTab(tab || "account");
+  }
+  function showSettingsList() {
+    if (draft && isDirty()) return flashSaveBar();
+    draft = null;
+    $(".save-bar")?.remove();
+    $("#settings").classList.remove("page-open");
+    $$(".settings-nav button").forEach((b) => b.classList.remove("active"));
   }
   function closeSettings() {
     if (draft && isDirty()) {
@@ -2357,17 +2491,25 @@
     draft = null;
     $(".save-bar")?.remove();
     $$(".settings-nav button").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
+    $("#settings").classList.add("page-open");
+    $("#settings-mtitle").textContent = TAB_TITLES[tab] || "";
     const body = $("#settings-body");
-    fill(body, ...{ account: accountTab, profile: profileTab, turbo: turboTab, admin: adminTab }[tab]());
+    body.dataset.tab = tab;
+    fill(body, ...{
+      account: accountTab, profile: profileTab, privacy: privacyTab, appearance: appearanceTab, notifications: notificationsTab,
+      turbo: turboTab, admin: adminTab, whatsnew: whatsNewTab, about: aboutTab,
+    }[tab]());
     if (tab === "profile") updatePreview();
     $(".settings-content").scrollTop = 0;
   }
   $$(".settings-nav button[data-tab]").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
   $("#settings-close").addEventListener("click", closeSettings);
+  $("#settings-mclose").addEventListener("click", closeSettings);
+  $("#settings-back").addEventListener("click", showSettingsList);
 
   /** called when the server pushes a new "me" — refresh what's safe to refresh */
   function refreshSettingsLive() {
-    if ($("#settings").classList.contains("hidden")) return;
+    if ($("#settings").classList.contains("hidden") || !$("#settings").classList.contains("page-open")) return;
     if (settingsTab === "profile") {
       updatePreview();
       renderProfileImages();
@@ -2402,7 +2544,7 @@
         h("div", { class: "account-head" },
           avatarEl(me, 80, myStatus()),
           h("div", { class: "name" }, nameOf(me), me.turbo ? h("span", { title: "TMC Turbo", text: "⚡" }) : null),
-          h("button", { class: "btn brand", text: "Edit User Profile", onclick: () => showTab("profile") })),
+          h("button", { class: "btn brand", onclick: () => showTab("profile") }, ic("pencil"), "Edit User Profile")),
         h("div", { class: "account-rows" },
           accountRow("Display Name", nameOf(me)),
           accountRow("Username", me.username),
@@ -2424,7 +2566,6 @@
               h("div", { class: "section-label", text: "Two-Factor Authentication (optional)" }),
               h("p", { text: "Protect your account with an extra code from an authenticator app like Google Authenticator, Authy, 1Password or Microsoft Authenticator." })),
             h("button", { class: "btn brand", text: "Enable Authenticator App", onclick: setup2fa })),
-      ...notificationsSection(),
       h("div", { class: "pc-sep" }),
       me.hasRecoveryKey
         ? h("div", { class: "section-box" },
@@ -2435,13 +2576,83 @@
             h("div", {}, h("div", { class: "section-label", text: "⚠️ Recovery Key" }),
               h("p", { text: "There's no email on TMC Chatz, so a recovery key is how you get back in if you forget your password. Make one and keep it somewhere safe." })),
             h("button", { class: "btn brand", text: "Create Recovery Key", onclick: () => makeRecoveryKey(false) })),
-      ...aboutSection(),
       h("h3", { class: "danger-title", text: "Danger Zone" }),
       h("div", { class: "section-box" },
         h("div", {}, h("div", { class: "section-label", text: "Delete Account" }),
           h("p", { text: "Permanently delete your account. Servers you own are handed to their longest-standing member." })),
         h("button", { class: "btn danger", text: "Delete Account", onclick: deleteAccountDialog })),
     ];
+  }
+
+  // ----- Privacy & Safety -----
+  function privacyTab() {
+    const blocked = (S.me.blocked || []).map(userOf);
+    const muted = Object.keys(S.mutes).filter(muteActive);
+    const mutedName = (k) => {
+      if (k.startsWith("server:")) return S.servers.get(k.slice(7))?.name || "a server";
+      return isDm(k) ? `@${channelTitle(k)}` : isGroup(k) ? channelTitle(k) : `#${channelTitle(k)}`;
+    };
+    const until = (k) => (S.mutes[k] === null ? "Until you turn it back on" : `Until ${stamp(new Date(S.mutes[k]))}`);
+    return [
+      h("h2", { text: "Privacy & Safety" }),
+      h("div", { class: "info-box" }, ic("shield"),
+        h("p", { text: "Only your friends can send you direct messages or add you to group chats. Blocking someone stops their messages and friend requests, and ends your friendship." })),
+      h("h3", { text: `Blocked Users — ${blocked.length}` }),
+      blocked.length
+        ? h("div", { class: "settings-list" }, ...blocked.map((u) => h("div", { class: "settings-list-row" },
+            avatarEl(u, 32, null),
+            h("div", { class: "sl-text" }, h("b", { text: nameOf(u) }), h("span", { class: "hint", text: u.username })),
+            h("button", { class: "btn", text: "Unblock", onclick: () => send({ type: "unblock", userId: u.id }) }))))
+        : h("p", { class: "hint", text: "You haven't blocked anyone. To block someone, open their profile menu (right-click their name, or long-press on a phone)." }),
+      h("h3", { text: `Muted Chats — ${muted.length}` }),
+      muted.length
+        ? h("div", { class: "settings-list" }, ...muted.map((k) => h("div", { class: "settings-list-row" },
+            h("span", { class: "sl-icon" }, ic(k.startsWith("server:") ? "grid" : isDm(k) ? "at" : isGroup(k) ? "users" : "hash")),
+            h("div", { class: "sl-text" }, h("b", { text: mutedName(k) }), h("span", { class: "hint", text: until(k) })),
+            h("button", { class: "btn", text: "Unmute", onclick: () => send({ type: "mute", target: k, minutes: 0 }) }))))
+        : h("p", { class: "hint", text: "Nothing's muted." }),
+    ];
+  }
+
+  // ----- Appearance -----
+  function appearanceTab() {
+    const theme = TMCTheme.theme, size = TMCTheme.size;
+    const swatch = (id, label, sub) => h("button", {
+      class: "theme-card" + (theme === id ? " active" : ""), "aria-pressed": String(theme === id),
+      onclick: () => { TMCTheme.set("theme", id); showTab("appearance"); },
+    },
+      h("div", { class: `theme-mini ${id}` }, h("i"), h("i"), h("i")),
+      h("div", { class: "theme-label" }, h("b", { text: label }), h("span", { text: sub })),
+      theme === id ? h("span", { class: "theme-tick" }, ic("check")) : null);
+    const sample = h("div", { class: "font-sample" },
+      avatarEl(S.me, 40, null),
+      h("div", {}, h("div", { class: "msg-head" }, h("span", { class: "msg-author", text: nameOf(S.me) }), h("span", { class: "msg-time", text: "Today at 4:20 PM" })),
+        h("div", { class: "msg-text", text: "this is how your messages will look 👀" })));
+    return [
+      h("h2", { text: "Appearance" }),
+      h("div", { class: "section-label", text: "Theme" }),
+      h("div", { class: "theme-cards" },
+        swatch("dark", "Dark", "Easy on the eyes at night"),
+        swatch("light", "Light", "Bright and clean"),
+        swatch("system", "Match System", "Follows your device")),
+      h("h3", { text: "Chat Text Size" }),
+      sample,
+      h("div", { class: "segmented", role: "group", "aria-label": "Chat text size" },
+        ...[["small", "Small"], ["normal", "Normal"], ["large", "Large"], ["huge", "Huge"]].map(([id, label]) =>
+          h("button", { class: size === id ? "active" : "", "aria-pressed": String(size === id), text: label,
+            onclick: () => { TMCTheme.set("font", id); showTab("appearance"); } }))),
+      h("p", { class: "hint", text: "These settings are saved on this device." }),
+    ];
+  }
+
+  // ----- What's New / About -----
+  function whatsNewTab() {
+    const list = whatsNew();
+    return [h("h2", { text: "What's New" }), ...(list.length ? list : [h("p", { class: "hint", text: "loading…" })])];
+  }
+  function aboutTab() {
+    return [h("h2", { text: "About" }), ...aboutSection(),
+      h("p", { class: "hint about-foot", text: "TMC Chatz: a chat place for friends. Icons adapted from Lucide (ISC License)." })];
   }
 
   // ----- Admin (site admins only) -----
@@ -2451,7 +2662,7 @@
     search.addEventListener("input", () => { clearTimeout(t); t = setTimeout(() => send({ type: "admin_users", query: search.value }), 250); });
     setTimeout(() => { send({ type: "admin_users", query: "" }); renderAutoBackups(); }, 0);
     return [
-      h("h2", { text: "🛡️ Admin" }),
+      h("h2", { text: "Admin" }),
       h("p", { class: "hint", text: "Site admins can ban accounts, delete any message they can see (including in #globals), and make other admins." }),
       h("div", { class: "field" }, search),
       h("div", { id: "admin-users", class: "admin-users" }, h("p", { class: "hint", text: "loading…" })),
@@ -2554,15 +2765,13 @@
     const rel = (r, open) => h("details", { class: "release", open },
       h("summary", {}, h("b", { text: `${r.version} “${r.name}”` }), h("span", { class: "hint", text: ` · ${r.date}` })),
       h("ul", {}, ...r.items.map((it) => h("li", { text: it }))));
-    return [h("h3", { text: "What's New" }), rel(latest, true), ...older.map((r) => rel(r, false))];
+    return [rel(latest, true), ...older.map((r) => rel(r, false))];
   }
 
   function aboutSection() {
     const bridge = appBridge();
     const fv = featureVersion;
     return [
-      ...whatsNew(),
-      h("h3", { text: "About" }),
       h("div", { class: "about-box" },
         h("div", { class: "about-row about-version" },
           h("div", {},
@@ -2581,7 +2790,7 @@
                 h("div", { class: "val", text: safe(() => TMCApp.version(), "unknown") }),
                 h("p", { class: "hint", text: "The Android app itself. New versions are offered when you open the app." })),
               typeof TMCApp.checkForUpdates === "function"
-                ? h("button", { class: "btn", text: "🔄 Check for Updates", onclick: () => { toast("checking for updates…"); TMCApp.checkForUpdates(); } })
+                ? h("button", { class: "btn", onclick: () => { toast("checking for updates…"); TMCApp.checkForUpdates(); } }, ic("refresh"), "Check for Updates")
                 : null)
           : inAndroidApp
             ? null
@@ -2589,7 +2798,7 @@
                 h("div", {},
                   h("div", { class: "section-label", text: "App Version" }),
                   h("p", { class: "hint", text: "You're using the website. Get the Android app to have TMC Chatz on your home screen." })),
-                h("a", { class: "btn", href: "/app", text: "📱 Get the App" }))),
+                h("a", { class: "btn", href: "/app" }, ic("smartphone"), "Get the App"))),
     ];
   }
   /** e.g. "v1.0.4-2" in the app, "web-2" on the website */
@@ -2781,19 +2990,31 @@
       return h("div", { class: "field" }, h("span", { class: "field-label", text: label }), inp, counter, opts.hint ? h("p", { class: "hint", text: opts.hint }) : null);
     };
 
+    // laid out like Discord's profile editor: settings on the left, a live preview on the right
+    const sep = () => h("div", { class: "pe-sep" });
     return [
       h("h2", { text: "Profiles" }),
+      h("div", { class: "pe-tabs" }, h("span", { class: "active", text: "User Profile" })),
       h("div", { class: "profile-editor" },
-        h("div", {},
+        h("div", { class: "pe-form" },
           text("displayName", "Display Name", 32, { placeholder: S.me.username }),
+          sep(),
           text("pronouns", "Pronouns", 40, { placeholder: "Add your pronouns" }),
+          sep(),
           h("div", { class: "field" }, h("span", { class: "field-label", text: "Avatar" }), h("div", { id: "avatar-controls", class: "btn-row" })),
+          sep(),
           h("div", { class: "field" }, h("span", { class: "field-label", text: "Profile Banner" }), h("div", { id: "banner-controls", class: "btn-row" }),
-            h("p", { class: "hint", text: "JPG, PNG or WebP. Animated GIFs need TMC Turbo ⚡" })),
+            h("p", { class: "hint", text: "JPG, PNG or WebP, up to 1.5 MB. Animated GIFs need TMC Turbo." })),
+          sep(),
           h("div", { class: "field", id: "banner-color-field" }),
+          sep(),
           text("bio", "About Me", 190, { area: true, placeholder: "tell everyone how cool you are", hint: "You can use **bold**, _italics_ and links." }),
+          sep(),
           text("customStatus", "Custom Status", 128, { placeholder: "what's happening? 🍕" })),
-        h("div", { class: "preview" }, h("div", { class: "field-label", style: { marginBottom: "8px" }, text: "Preview" }), h("div", { id: "profile-preview" }))),
+        h("div", { class: "preview" },
+          h("div", { class: "field-label pe-preview-label", text: "Preview" }),
+          h("div", { id: "profile-preview" }),
+          h("p", { class: "hint pe-tip", text: "Tip: click your avatar or banner in the preview to change it." }))),
     ];
   }
 
@@ -2841,6 +3062,18 @@
       bannerColor: S.me.turbo ? draft.bannerColor : null,
     };
     box.replaceChildren(profileCard(u, { preview: true }));
+    // tap the avatar or banner in the preview to change it
+    const banner = $(".pc-banner", box), av = $(".pc-top .av", box);
+    for (const [el, kind, label] of [[banner, "banner", "Change Banner"], [av, "avatar", "Change Avatar"]]) {
+      if (!el) continue;
+      el.classList.add("pe-editable");
+      el.setAttribute("role", "button");
+      el.setAttribute("aria-label", label);
+      el.tabIndex = 0;
+      el.append(h("span", { class: "pe-hover" }, ic("pencil"), h("span", { text: label })));
+      el.onclick = (e) => { e.stopPropagation(); pickImage(kind); };
+      el.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pickImage(kind); } };
+    }
     renderProfileImages();
     renderBannerColor();
   }
@@ -2848,10 +3081,10 @@
   function renderProfileImages() {
     const ac = $("#avatar-controls"), bc = $("#banner-controls");
     if (!ac) return;
-    fill(ac, 
+    fill(ac,
       h("button", { class: "btn brand", text: "Change Avatar", onclick: () => pickImage("avatar") }),
       S.me.avatar ? h("button", { class: "btn link", text: "Remove Avatar", onclick: () => removeImage("avatar") }) : null);
-    fill(bc, 
+    fill(bc,
       h("button", { class: "btn brand", text: "Change Banner", onclick: () => pickImage("banner") }),
       S.me.banner ? h("button", { class: "btn link", text: "Remove Banner", onclick: () => removeImage("banner") }) : null);
   }
@@ -2859,22 +3092,27 @@
   function renderBannerColor() {
     const f = $("#banner-color-field");
     if (!f) return;
-    const label = h("span", { class: "field-label", text: "Banner Color" });
-    if (!S.me.turbo) {
-      f.replaceChildren(label, h("div", { class: "locked-box" },
-        h("p", {}, "🔒 Pick any banner colour you like with ", h("b", { text: "TMC Turbo" }), "."),
-        h("button", { class: "btn turbo", text: "⚡ Get Turbo", onclick: () => showTab("turbo") })));
-      return;
-    }
-    const picker = h("input", { type: "color", value: draft?.bannerColor || hashColor(S.me.id, BANNER_COLORS) });
+    const label = h("span", { class: "field-label" }, "Banner Color ", h("span", { class: "turbo-mini", title: "TMC Turbo perk", text: "⚡" }));
+    const def = hashColor(S.me.id, BANNER_COLORS);
+    const custom = S.me.turbo ? draft?.bannerColor : null;
+    const picker = h("input", { type: "color", class: "pe-color-input", value: custom || def, tabindex: -1, "aria-hidden": "true" });
     picker.addEventListener("input", () => {
       draft.bannerColor = picker.value;
       onDraftChange();
     });
-    f.replaceChildren(label, h("div", { class: "color-row" }, picker,
-      h("span", { class: "hint", text: draft?.bannerColor ? draft.bannerColor.toUpperCase() : "Default" }),
-      draft?.bannerColor ? h("button", { class: "btn link", text: "Reset to default", onclick: () => { draft.bannerColor = null; onDraftChange(); } }) : null,
-      h("span", { class: "turbo-mini", title: "TMC Turbo perk", text: "⚡" })));
+    const swatch = (kind, color, selected, onclick, extra) => h("div", { class: "pe-swatch-wrap" },
+      h("button", { class: "pe-swatch" + (selected ? " selected" : ""), style: { background: color }, "aria-pressed": String(selected), title: kind, onclick },
+        selected ? h("span", { class: "pe-swatch-tick" }, ic("check")) : null, extra),
+      h("span", { class: "pe-swatch-label", text: kind }));
+    f.replaceChildren(label,
+      h("div", { class: "pe-swatches" },
+        swatch("Default", def, !custom, () => { if (!draft.bannerColor) return; draft.bannerColor = null; onDraftChange(); }),
+        swatch("Custom", custom || "var(--bg-4)", !!custom, () => (S.me.turbo ? picker.click() : showTab("turbo")),
+          S.me.turbo ? h("span", { class: "pe-swatch-ic" }, ic("pencil")) : h("span", { class: "pe-swatch-ic" }, ic("lock"))),
+        picker),
+      S.me.turbo
+        ? h("p", { class: "hint", text: custom ? `Custom colour ${custom.toUpperCase()}. Shown when you don't have a banner image.` : "Shown when you don't have a banner image." })
+        : h("p", { class: "hint" }, "Pick any colour you like with ", h("a", { href: "#", onclick: (e) => { e.preventDefault(); showTab("turbo"); }, text: "TMC Turbo" }), "."));
   }
 
   function pickImage(kind) {
@@ -3220,10 +3458,10 @@
     document.body.append(card);
   }
 
-  function notificationsSection() {
+  function notificationsTab() {
     const on = pushPref() === "on";
     return [
-      h("div", { class: "pc-sep" }),
+      h("h2", { text: "Notifications" }),
       h("div", { class: "section-box" },
         h("div", {},
           h("div", { class: "section-label" }, "Notifications on this device ", on ? h("span", { class: "ok-pill", text: "✓ ON" }) : null),
@@ -3234,8 +3472,14 @@
           on ? h("button", { class: "btn", text: "Send a Test", onclick: async () => {
             try { const r = await api("/api/push/test", { method: "POST", body: {} }); toast(`test sent to ${r.devices} device${r.devices === 1 ? "" : "s"} 🔔 (it shows when the app isn't open)`); } catch (e) { toast(e.message); }
           } }) : null,
-          on ? h("button", { class: "btn outline-danger", text: "Turn Off", onclick: async () => { await disablePush(); showTab("account"); } })
-            : h("button", { class: "btn brand", text: "Turn On", onclick: async () => { if (await enablePush()) { toast("notifications on 🔔"); showTab("account"); } } })) : null),
+          on ? h("button", { class: "btn outline-danger", text: "Turn Off", onclick: async () => { await disablePush(); showTab("notifications"); } })
+            : h("button", { class: "btn brand", text: "Turn On", onclick: async () => { if (await enablePush()) { toast("notifications on 🔔"); showTab("notifications"); } } })) : null),
+      h("div", { class: "pc-sep" }),
+      h("div", { class: "section-box" },
+        h("div", {},
+          h("div", { class: "section-label", text: "Muted chats" }),
+          h("p", { text: "Muted chats and servers don't notify you unless someone @mentions you. Mute a chat from the bell at the top of it; see your muted chats in Privacy & Safety." })),
+        h("button", { class: "btn", onclick: () => showTab("privacy") }, ic("bell-off"), "Muted Chats")),
     ];
   }
 
@@ -3514,9 +3758,9 @@
       avatarEl(u, 56, null),
       h("div", { class: "ring-text" }, h("b", { text: nameOf(u) }), h("span", { text: `${video ? "📹 video" : "📞"} call${isGroup(room) ? ` in ${channelTitle(room)}` : ""}` })),
       h("div", { class: "ring-btns" },
-        h("button", { class: "round-btn no big", title: "Decline", text: "✕", onclick: stopRing }),
-        h("button", { class: "round-btn ok big", title: "Join (voice)", text: "📞", onclick: () => joinCall(room) }),
-        video ? h("button", { class: "round-btn ok big", title: "Join with video", text: "📹", onclick: () => joinCall(room, { video: true }) }) : null));
+        h("button", { class: "round-btn no big", title: "Decline", onclick: stopRing }, ic("x")),
+        h("button", { class: "round-btn ok big", title: "Join (voice)", onclick: () => joinCall(room) }, ic("phone")),
+        video ? h("button", { class: "round-btn ok big", title: "Join with video", onclick: () => joinCall(room, { video: true }) }, ic("video")) : null));
     box.dataset.room = room;
     box.classList.remove("hidden");
     // a gentle two-tone ring, every 2.5s, for up to 30s
@@ -3582,6 +3826,8 @@
   function renderVoiceButtons() {
     const mute = $("#mute-btn"), deaf = $("#deaf-btn");
     mute.classList.toggle("off", S.selfMute || S.selfDeaf);
+    fill(mute, ic(S.selfMute || S.selfDeaf ? "mic-off" : "mic"));
+    fill(deaf, ic(S.selfDeaf ? "headphones-off" : "headphones"));
     mute.title = S.selfMute || S.selfDeaf ? "Unmute" : "Mute";
     deaf.classList.toggle("off", S.selfDeaf);
     deaf.title = S.selfDeaf ? "Undeafen" : "Deafen";
@@ -3603,9 +3849,9 @@
         h("div", { class: "vp-status" + (connecting ? " connecting" : ""), text: connecting ? "Connecting…" : "Voice Connected" }),
         h("div", { class: "vp-room", text: roomTitle(S.call.room) })),
       h("div", { class: "vp-btns" },
-        h("button", { class: "icon-btn" + (S.call.camTrack ? " on" : ""), title: S.call.camTrack ? "Turn off camera" : "Turn on camera", text: "📹", onclick: toggleCamera }),
-        canShareScreen ? h("button", { class: "icon-btn" + (S.call.screenTrack ? " on" : ""), title: S.call.screenTrack ? "Stop sharing" : "Share your screen", text: "🖥️", onclick: toggleScreen }) : null,
-        h("button", { class: "icon-btn hangup", title: "Disconnect", text: "📞", onclick: () => leaveCall() })));
+        h("button", { class: "icon-btn" + (S.call.camTrack ? " on" : ""), title: S.call.camTrack ? "Turn off camera" : "Turn on camera", onclick: toggleCamera }, ic("video")),
+        canShareScreen ? h("button", { class: "icon-btn" + (S.call.screenTrack ? " on" : ""), title: S.call.screenTrack ? "Stop sharing" : "Share your screen", onclick: toggleScreen }, ic("screen")) : null,
+        h("button", { class: "icon-btn hangup", title: "Disconnect", onclick: () => leaveCall() }, ic("phone-off"))));
   }
 
   /** the call screen: a grid of people, like a voice channel on Discord */
@@ -3647,14 +3893,14 @@
     const n = ids.length;
     grid.style.setProperty("--cols", stageFocus ? 1 : n <= 1 ? 1 : n <= 4 ? 2 : n <= 9 ? 3 : 4);
     grid.classList.toggle("focused", !!stageFocus);
-    const ctrl = (icon, title, on, fn, cls = "") => h("button", { class: `ctrl ${cls}${on ? " on" : ""}`, title, text: icon, onclick: fn });
+    const ctrl = (icon, title, on, fn, cls = "") => h("button", { class: `ctrl ${cls}${on ? " on" : ""}`, title, "aria-label": title, onclick: fn }, ic(icon));
     const controls = h("div", { class: "stage-controls" },
-      ctrl(S.call.camTrack ? "📹" : "📷", S.call.camTrack ? "Turn off camera" : "Turn on camera", !!S.call.camTrack, toggleCamera),
-      S.call.camTrack && isTouch ? ctrl("🔄", "Flip camera", false, flipCamera) : null,
-      canShareScreen ? ctrl("🖥️", S.call.screenTrack ? "Stop sharing" : "Share your screen", !!S.call.screenTrack, toggleScreen) : null,
-      ctrl("🎙️", S.selfMute || S.selfDeaf ? "Unmute" : "Mute", false, toggleMute, S.selfMute || S.selfDeaf ? "muted" : ""),
-      ctrl("🎧", S.selfDeaf ? "Undeafen" : "Deafen", false, toggleDeafen, S.selfDeaf ? "muted" : ""),
-      ctrl("📞", "Disconnect", false, () => leaveCall(), "hangup"));
+      ctrl(S.call.camTrack ? "video" : "video-off", S.call.camTrack ? "Turn off camera" : "Turn on camera", !!S.call.camTrack, toggleCamera),
+      S.call.camTrack && isTouch ? ctrl("refresh", "Flip camera", false, flipCamera) : null,
+      canShareScreen ? ctrl("screen", S.call.screenTrack ? "Stop sharing" : "Share your screen", !!S.call.screenTrack, toggleScreen) : null,
+      ctrl(S.selfMute || S.selfDeaf ? "mic-off" : "mic", S.selfMute || S.selfDeaf ? "Unmute" : "Mute", false, toggleMute, S.selfMute || S.selfDeaf ? "muted" : ""),
+      ctrl(S.selfDeaf ? "headphones-off" : "headphones", S.selfDeaf ? "Undeafen" : "Deafen", false, toggleDeafen, S.selfDeaf ? "muted" : ""),
+      ctrl("phone-off", "Disconnect", false, () => leaveCall(), "hangup"));
     if (!stage.contains(grid)) fill(stage, grid, controls);
     else stage.replaceChild(controls, $(".stage-controls", stage));
   }
@@ -3697,19 +3943,58 @@
     const people = participantsOf(c.key);
     return h("li", { class: "voice-row" },
       h("div", { class: "voice-ch" + (c.key === S.channel ? " active" : ""), title: `Join ${c.name}`, onclick: () => (S.call?.room === c.key ? openChannel(c.key) : joinCall(c.key)) },
-        h("span", { class: "ch-hash", text: "🔊" }), h("span", { class: "ch-name", text: c.name }),
-        owns(sv) ? h("button", { class: "ch-gear", title: "Edit Channel", text: "⚙️", onclick: (e) => { e.stopPropagation(); channelEditDialog(sv, c); } }) : null),
+        h("span", { class: "ch-hash" }, ic("volume")), h("span", { class: "ch-name", text: c.name }),
+        owns(sv) ? h("button", { class: "ch-gear", title: "Edit Channel", onclick: (e) => { e.stopPropagation(); channelEditDialog(sv, c); } }, ic("settings")) : null),
       people.length ? h("ul", { class: "voice-people" }, ...people.map((p) => {
         const u = userOf(p.userId);
         const av = avatarEl(u, 24, null);
         av.dataset.speaker = p.userId;
         if (S.speaking.has(p.userId)) av.classList.add("speaking");
         return h("li", { onclick: (e) => showProfile(u.id, e.currentTarget) }, av, h("span", { class: "vp-name", text: nameOf(u) }),
-          p.video ? h("span", { title: "Camera on", text: "📹" }) : null,
-          p.screen ? h("span", { title: "Sharing screen", text: "🖥️" }) : null,
-          p.deaf ? h("span", { title: "Deafened", text: "🔇" }) : p.muted ? h("span", { class: "muted-mic", title: "Muted", text: "🎙️" }) : null);
+          p.video ? h("span", { class: "vp-ic", title: "Camera on" }, ic("video")) : null,
+          p.screen ? h("span", { class: "vp-ic", title: "Sharing screen" }, ic("screen")) : null,
+          p.deaf ? h("span", { class: "vp-ic", title: "Deafened" }, ic("headphones-off")) : p.muted ? h("span", { class: "vp-ic", title: "Muted" }, ic("mic-off")) : null);
       })) : null);
   }
+
+  // ---------- tooltips: say what each icon button does (mouse only, phones use labels) ----------
+  (function tooltips() {
+    if (!matchMedia("(hover: hover) and (pointer: fine)").matches) return;
+    const TIPPED = "button, .rail-item, .in-call, .vp-ic, .pc-badge, .turbo-mini, .pin-mark";
+    let tip = null, target = null, timer = 0;
+    // the title moves to data-tip while hovered (so the browser's own tooltip doesn't double up), then comes back
+    const hide = () => {
+      clearTimeout(timer);
+      tip?.remove();
+      if (target && !target.hasAttribute("title") && target.dataset.tip) target.title = target.dataset.tip;
+      tip = null;
+      target = null;
+    };
+    document.addEventListener("pointerover", (e) => {
+      if (e.pointerType !== "mouse") return;
+      const el = e.target.closest?.("[title], [data-tip]");
+      if (el === target) return;
+      hide();
+      if (!el || !el.matches(TIPPED)) return;
+      if (el.title) { el.dataset.tip = el.title; el.removeAttribute("title"); }
+      if (!el.dataset.tip) return;
+      if (el.matches("button") && !el.textContent.trim()) el.setAttribute("aria-label", el.dataset.tip);
+      target = el;
+      timer = setTimeout(() => {
+        if (!target?.isConnected) return hide();
+        tip = h("div", { class: "tip", role: "tooltip", text: target.dataset.tip });
+        document.body.append(tip);
+        const r = target.getBoundingClientRect();
+        let x, y;
+        if (target.closest(".rail")) { x = r.right + 12; y = r.top + r.height / 2 - tip.offsetHeight / 2; }
+        else { x = r.left + r.width / 2 - tip.offsetWidth / 2; y = r.top - tip.offsetHeight - 8; if (y < 6) y = r.bottom + 8; }
+        tip.style.left = Math.max(6, Math.min(x, innerWidth - tip.offsetWidth - 6)) + "px";
+        tip.style.top = Math.max(6, y) + "px";
+      }, 220);
+    });
+    document.addEventListener("pointerout", (e) => { if (target && !target.contains(e.relatedTarget)) hide(); });
+    for (const ev of ["pointerdown", "keydown", "wheel"]) addEventListener(ev, hide, true);
+  })();
 
   $("#mute-btn").addEventListener("click", toggleMute);
   $("#search-btn").addEventListener("click", showSearch);
@@ -3729,12 +4014,12 @@
   // =====================================================================
   // Global UI wiring
   // =====================================================================
-  $("#settings-btn").addEventListener("click", () => openSettings("account"));
+  $("#settings-btn").addEventListener("click", () => openSettings());
   $("#rail-turbo").addEventListener("click", () => openSettings("turbo"));
   $("#rail-add").addEventListener("click", addServerDialog);
   $("#me-button").addEventListener("click", (e) => { e.stopPropagation(); openStatusMenu($("#me-button")); });
   $("#header-me").addEventListener("click", (e) => { e.stopPropagation(); openStatusMenu($("#header-me")); });
-  $("#menu-btn").addEventListener("click", () => { $("#sidebar").classList.toggle("open"); updateScrim(); });
+  $("#menu-btn").addEventListener("click", () => backToList());
   $("#members-btn").addEventListener("click", () => {
     const m = $("#members");
     if (innerWidth <= 1000) m.classList.toggle("show");
@@ -3743,7 +4028,7 @@
   });
   $("#scrim").addEventListener("click", closeAllPanels);
 
-  // phones: swipe right for channels, swipe left for members
+  // phones: swipe right to go back to your chats, swipe left for members
   let touch = null;
   document.addEventListener("touchstart", (e) => {
     const t = e.touches[0];
@@ -3757,12 +4042,14 @@
     touch = null;
     if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 1.8) return;
     const sidebar = $("#sidebar").classList.contains("open"), members = $("#members").classList.contains("show");
+    if (mView === "list") return;
     if (dx > 0) {
       if (members) $("#members").classList.remove("show");
-      else $("#sidebar").classList.add("open");
+      else if (sidebar) return;
+      else return backToList();
     } else {
       if (sidebar) $("#sidebar").classList.remove("open");
-      else $("#members").classList.add("show");
+      else if (!$("#members-btn").classList.contains("hidden")) $("#members").classList.add("show");
     }
     updateScrim();
   }, { passive: true });
@@ -3783,7 +4070,7 @@
     if (!$("#modal-backdrop").classList.contains("hidden")) return;
     if (!$("#emoji-picker").classList.contains("hidden")) return closeEmojiPicker();
     if (!$("#popout").classList.contains("hidden")) return closePopout();
-    if (!$("#settings").classList.contains("hidden")) return closeSettings();
+    if (!$("#settings").classList.contains("hidden")) return isMobile() && $("#settings").classList.contains("page-open") ? showSettingsList() : closeSettings();
   });
   // Android app: the back button closes the top-most thing. Returns true if it closed something.
   window.tmcBack = () => {
@@ -3796,10 +4083,12 @@
     if (visible("#emoji-picker")) { closeEmojiPicker(); return true; }
     if (visible("#status-menu")) { $("#status-menu").classList.add("hidden"); updateScrim(); return true; }
     if (visible("#popout")) { closePopout(); return true; }
-    if (visible("#settings")) { closeSettings(); return true; }
+    if (visible("#settings")) { if (isMobile() && $("#settings").classList.contains("page-open")) showSettingsList(); else closeSettings(); return true; }
     if ($("#members").classList.contains("show")) { $("#members").classList.remove("show"); updateScrim(); return true; }
     if ($("#sidebar").classList.contains("open")) { $("#sidebar").classList.remove("open"); updateScrim(); return true; }
     if (S.editing) { const id = S.editing; S.editing = null; rerenderMessage(id); return true; }
+    if (isMobile() && mView === "chat" && shown("#app")) { backToList(); return true; }
+    if (isMobile() && mView === "list" && S.mTab !== "home" && shown("#app")) { mobileTab("home"); return true; }
     if (visible("#totp-form") || visible("#register-form")) { showAuth("login"); return true; }
     return false;
   };

@@ -10,6 +10,7 @@
   <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
   <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
   <link rel="stylesheet" href="/style.css" />
+  <script src="/theme.js"></script>
 </head>
 <body>
   <!-- ======================= Log in / Register ======================= -->
@@ -70,8 +71,8 @@
       <div id="rail-top" class="rail-group"></div>
       <div class="rail-sep"></div>
       <div id="rail-servers" class="rail-group"></div>
-      <div class="rail-item" title="Add a Server"><div class="rail-icon add" id="rail-add">＋</div></div>
-      <div class="rail-item" title="TMC Turbo"><div class="rail-icon turbo" id="rail-turbo">⚡</div></div>
+      <div class="rail-item" title="Add a Server"><div class="rail-icon add" id="rail-add"><span data-icon="plus"></span></div></div>
+      <div class="rail-item" title="TMC Turbo"><div class="rail-icon turbo" id="rail-turbo"><span data-icon="zap"></span></div></div>
     </nav>
 
     <aside class="sidebar" id="sidebar">
@@ -80,27 +81,28 @@
       <section id="voice-panel" class="voice-panel hidden"></section>
       <section class="user-panel">
         <button class="user-panel-me" id="me-button" title="Set status"></button>
-        <button class="icon-btn up-btn" id="mute-btn" title="Mute">🎙️</button>
-        <button class="icon-btn up-btn" id="deaf-btn" title="Deafen">🎧</button>
-        <button class="icon-btn up-btn" id="settings-btn" title="User Settings">⚙️</button>
+        <button class="icon-btn up-btn" id="mute-btn" title="Mute"><span data-icon="mic"></span></button>
+        <button class="icon-btn up-btn" id="deaf-btn" title="Deafen"><span data-icon="headphones"></span></button>
+        <button class="icon-btn up-btn" id="settings-btn" title="User Settings"><span data-icon="settings"></span></button>
       </section>
     </aside>
+    <section id="you-view" class="you-view hidden"></section>
 
     <main class="chat">
       <header class="chat-header">
-        <button class="icon-btn mobile-only" id="menu-btn" title="Channels">☰</button>
-        <span class="hash" id="channel-icon">#</span>
+        <button class="icon-btn mobile-only" id="menu-btn" title="Back"><span data-icon="chevron-left"></span></button>
+        <span class="hash" id="channel-icon"><span data-icon="hash"></span></span>
         <h2 id="channel-name">globals</h2>
         <span class="divider"></span>
         <span id="channel-topic" class="topic"></span>
-        <button class="icon-btn hidden" id="call-voice-btn" title="Start Voice Call">📞</button>
-        <button class="icon-btn hidden" id="call-video-btn" title="Start Video Call">📹</button>
-        <button class="icon-btn chan-menu hidden" id="chan-menu-btn" title="Settings">⚙️</button>
+        <button class="icon-btn hidden" id="call-voice-btn" title="Start Voice Call"><span data-icon="phone"></span></button>
+        <button class="icon-btn hidden" id="call-video-btn" title="Start Video Call"><span data-icon="video"></span></button>
+        <button class="icon-btn chan-menu hidden" id="chan-menu-btn" title="Settings"><span data-icon="settings"></span></button>
         <span id="conn" class="conn"></span>
-        <button class="icon-btn hidden" id="search-btn" title="Search">🔍</button>
-        <button class="icon-btn hidden" id="pins-btn" title="Pinned Messages">📌</button>
-        <button class="icon-btn hidden" id="mute-chat-btn" title="Mute">🔔</button>
-        <button class="icon-btn" id="members-btn" title="Member List">👥</button>
+        <button class="icon-btn hidden" id="search-btn" title="Search"><span data-icon="search"></span></button>
+        <button class="icon-btn hidden" id="pins-btn" title="Pinned Messages"><span data-icon="pin"></span></button>
+        <button class="icon-btn hidden" id="mute-chat-btn" title="Mute"><span data-icon="bell"></span></button>
+        <button class="icon-btn" id="members-btn" title="Member List"><span data-icon="users"></span></button>
         <button class="header-me mobile-only" id="header-me" title="You"></button>
       </header>
 
@@ -115,12 +117,12 @@
             <div id="attach-tray" class="attach-tray hidden"></div>
             <div id="recorder" class="recorder hidden"></div>
             <form id="composer" class="composer">
-              <button type="button" class="icon-btn attach-btn" id="attach-btn" title="Send an image or GIF">➕</button>
+              <button type="button" class="icon-btn attach-btn" id="attach-btn" title="Send an image or GIF"><span data-icon="plus-circle"></span></button>
               <textarea id="input" rows="1" placeholder="Message #globals"></textarea>
               <span id="char-count" class="char-count"></span>
-              <button type="button" class="icon-btn" id="voice-btn" title="Record a voice message">🎙️</button>
-              <button type="button" class="icon-btn" id="emoji-btn" title="Emoji & GIFs">😀</button>
-              <button type="submit" class="send-btn" id="send-btn" title="Send">➤</button>
+              <button type="button" class="icon-btn" id="voice-btn" title="Record a voice message"><span data-icon="mic"></span></button>
+              <button type="button" class="icon-btn" id="emoji-btn" title="Emoji & GIFs"><span data-icon="smile"></span></button>
+              <button type="submit" class="send-btn" id="send-btn" title="Send"><span data-icon="send"></span></button>
             </form>
             <div id="typing" class="typing"></div>
           </div>
@@ -128,26 +130,37 @@
         <aside id="members" class="members"></aside>
       </div>
     </main>
+    <nav id="bottom-tabs" class="bottom-tabs" aria-label="Main"></nav>
   </div>
 
   <!-- ======================= Overlays ======================= -->
   <div id="settings" class="settings hidden">
     <nav class="settings-nav">
       <div class="settings-nav-inner">
+        <div class="settings-mtop"><h2>Settings</h2><button class="icon-btn" id="settings-mclose" title="Close"><span data-icon="x"></span></button></div>
         <div class="nav-title">User Settings</div>
-        <button data-tab="account">My Account</button>
-        <button data-tab="profile">Profiles</button>
+        <button data-tab="account"><span data-icon="user"></span>My Account</button>
+        <button data-tab="profile"><span data-icon="pencil"></span>Profiles</button>
+        <button data-tab="privacy"><span data-icon="shield"></span>Privacy &amp; Safety</button>
         <div class="nav-sep"></div>
-        <button data-tab="turbo" class="turbo-tab">⚡ TMC Turbo</button>
-        <button data-tab="admin" id="admin-tab" class="hidden">🛡️ Admin</button>
-        <a href="/app" class="nav-link android-link">📱 Get the Android App</a>
+        <div class="nav-title">App Settings</div>
+        <button data-tab="appearance"><span data-icon="palette"></span>Appearance</button>
+        <button data-tab="notifications"><span data-icon="bell"></span>Notifications</button>
         <div class="nav-sep"></div>
-        <button data-tab="logout" class="danger">Log Out</button>
+        <button data-tab="turbo" class="turbo-tab"><span data-icon="zap"></span>TMC Turbo</button>
+        <button data-tab="admin" id="admin-tab" class="hidden"><span data-icon="lock"></span>Admin</button>
+        <div class="nav-sep"></div>
+        <button data-tab="whatsnew"><span data-icon="sparkles"></span>What's New</button>
+        <button data-tab="about"><span data-icon="info"></span>About</button>
+        <a href="/app" class="nav-link android-link"><span data-icon="smartphone"></span>Get the Android App</a>
+        <div class="nav-sep"></div>
+        <button data-tab="logout" class="danger"><span data-icon="log-out"></span>Log Out</button>
       </div>
     </nav>
     <section class="settings-content">
+      <div class="settings-mhead"><button class="icon-btn" id="settings-back" title="Back"><span data-icon="chevron-left"></span></button><h2 id="settings-mtitle"></h2></div>
       <div id="settings-body" class="settings-body"></div>
-      <button class="settings-close" id="settings-close" title="Close">✕<span>ESC</span></button>
+      <button class="settings-close" id="settings-close" title="Close"><span data-icon="x"></span><span class="esc">ESC</span></button>
     </section>
   </div>
 
@@ -162,6 +175,7 @@
   <div id="toast" class="toast hidden"></div>
 
   <script src="/vendor/qrcode.js"></script>
+  <script src="/icons.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

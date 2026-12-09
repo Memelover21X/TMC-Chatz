@@ -55,6 +55,7 @@ public class MainActivity extends Activity {
     private SharedPreferences prefs;
     private String baseUrl;
     private AlertDialog errorDialog;
+    private FrameLayout rootView;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -64,6 +65,7 @@ public class MainActivity extends Activity {
         web = new WebView(this);
         web.setBackgroundColor(Color.parseColor("#313338"));
         FrameLayout root = new FrameLayout(this);
+        rootView = root;
         root.setBackgroundColor(Color.parseColor("#1e1f22")); // shows behind the status & nav bars
         root.addView(web, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         setContentView(root);
@@ -157,6 +159,12 @@ public class MainActivity extends Activity {
         }
 
         /** tells the page the picker can return several files (1.2.0+) */
+        /** the web app switched between its dark and light theme: recolour the system bars to match */
+        @JavascriptInterface
+        public void setTheme(String theme) {
+            runOnUiThread(() -> applySystemBars("light".equals(theme)));
+        }
+
         @JavascriptInterface
         public boolean supportsMultiplePick() {
             return true;
@@ -242,6 +250,28 @@ public class MainActivity extends Activity {
             return;
         }
         super.onRequestPermissionsResult(requestCode, permissions, results);
+    }
+
+    @SuppressWarnings("deprecation")
+    private void applySystemBars(boolean light) {
+        int bar = Color.parseColor(light ? "#e3e5e8" : "#1e1f22");
+        rootView.setBackgroundColor(bar);
+        web.setBackgroundColor(Color.parseColor(light ? "#ffffff" : "#313338"));
+        getWindow().setStatusBarColor(bar);
+        getWindow().setNavigationBarColor(bar);
+        if (Build.VERSION.SDK_INT >= 30) {
+            android.view.WindowInsetsController c = getWindow().getInsetsController();
+            if (c != null) {
+                int mask = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                        | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                c.setSystemBarsAppearance(light ? mask : 0, mask);
+            }
+        } else {
+            View decor = getWindow().getDecorView();
+            int flags = decor.getSystemUiVisibility();
+            int mask = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            decor.setSystemUiVisibility(light ? flags | mask : flags & ~mask);
+        }
     }
 
     /**

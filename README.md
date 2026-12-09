@@ -121,8 +121,8 @@ can kick, ban and delete messages there.
 
 ## Notifications when TMC Chatz is closed
 
-**Browsers** (computers, and Chrome/Edge/Firefox on Android) work with no setup: Settings → My Account →
-Notifications → Turn On. The server makes its own Web Push keys and encrypts every notification.
+**Browsers** (computers, and Chrome/Edge/Firefox on Android) work with no setup: Settings → Notifications →
+Turn On. The server makes its own Web Push keys and encrypts every notification.
 
 **The Android app** uses Firebase Cloud Messaging (free). One-time setup:
 

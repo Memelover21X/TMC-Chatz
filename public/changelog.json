@@ -1,6 +1,20 @@
 {
   "releases": [
     {
+      "version": "2.2.0",
+      "name": "Fresh Coat",
+      "date": "December 2026",
+      "items": [
+        "Clear line icons everywhere instead of emoji buttons, with labels that pop up when you hover over them",
+        "Light theme! Pick Dark, Light or Match System in Settings → Appearance, plus a choice of chat text size",
+        "Tidier settings: My Account, Profiles, Privacy & Safety, Appearance, Notifications, What's New and About each have their own page",
+        "Privacy & Safety lists who you've blocked and which chats you've muted, with one-tap unblock and unmute",
+        "The profile editor is laid out like Discord's: settings on the left, a live preview on the right. Click your avatar or banner in the preview to change it",
+        "Phones get a bottom tab bar (Home, Servers, Globals, You). Chats open full screen; swipe right or tap back to return",
+        "The You tab: your profile, status and settings shortcuts in one place"
+      ]
+    },
+    {
       "version": "2.1.0",
       "name": "Vault",
       "date": "December 2026",
