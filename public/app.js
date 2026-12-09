@@ -4024,6 +4024,7 @@
     $("#settings-mtitle").textContent = TAB_TITLES[tab] || "";
     const body = $("#settings-body");
     body.dataset.tab = tab;
+    $("#settings").dataset.tab = tab; // each page has its own colour
     if (tab === "turbo") setTimeout(renderMyGifts, 0);
     fill(body, ...{
       account: accountTab, profile: profileTab, privacy: privacyTab, appearance: appearanceTab, notifications: notificationsTab, voice: voiceTab,
@@ -4229,6 +4230,12 @@
         ...[["small", "Small"], ["normal", "Normal"], ["large", "Large"], ["huge", "Huge"]].map(([id, label]) =>
           h("button", { class: size === id ? "active" : "", "aria-pressed": String(size === id), text: label,
             onclick: () => { TMCTheme.set("font", id); showTab("appearance"); } }))),
+      h("h3", { text: "Glass Effects" }),
+      h("div", { class: "segmented", role: "group", "aria-label": "Glass effects" },
+        ...[["on", "Liquid Glass"], ["off", "Solid"]].map(([id, label]) =>
+          h("button", { class: TMCTheme.glass === id ? "active" : "", "aria-pressed": String(TMCTheme.glass === id), text: label,
+            onclick: () => { TMCTheme.set("glass", id); showTab("appearance"); } }))),
+      h("p", { class: "hint", text: "Liquid Glass gives menus and panels a frosted, see-through look. Solid can be smoother on older phones." }),
       h("p", { class: "hint", text: "These settings are saved on this device." }),
     ];
   }

@@ -1,0 +1,399 @@
+/* =====================================================================
+   TMC Chatz 4.0 "New Look"
+   Loaded after style.css. Liquid-glass menus and sheets, real typefaces,
+   colour that shifts from section to section, and soft reflections.
+   Glass can be turned off in Settings → Appearance (data-glass="off"),
+   and it falls back to solid surfaces where the browser can't blur.
+   ===================================================================== */
+
+/* ---------- typefaces (bundled, SIL Open Font License: see /fonts) ---------- */
+@font-face { font-family: "Jakarta"; src: url("/fonts/plus-jakarta-sans-latin-wght-normal.woff2") format("woff2"); font-weight: 200 800; font-style: normal; font-display: swap; }
+@font-face { font-family: "Jakarta"; src: url("/fonts/plus-jakarta-sans-latin-wght-italic.woff2") format("woff2"); font-weight: 200 800; font-style: italic; font-display: swap; }
+@font-face { font-family: "Bricolage"; src: url("/fonts/bricolage-grotesque-latin-wght-normal.woff2") format("woff2"); font-weight: 200 800; font-display: swap; }
+@font-face { font-family: "Instrument Serif"; src: url("/fonts/instrument-serif-latin-400-normal.woff2") format("woff2"); font-weight: 400; font-style: normal; font-display: swap; }
+@font-face { font-family: "Instrument Serif"; src: url("/fonts/instrument-serif-latin-400-italic.woff2") format("woff2"); font-weight: 400; font-style: italic; font-display: swap; }
+@font-face { font-family: "JetBrains Mono"; src: url("/fonts/jetbrains-mono-latin-wght-normal.woff2") format("woff2"); font-weight: 100 800; font-display: swap; }
+
+:root {
+  --font-ui: "Jakarta", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-display: "Bricolage", "Jakarta", system-ui, sans-serif;
+  --font-serif: "Instrument Serif", Georgia, "Times New Roman", serif;
+  --font-mono: "JetBrains Mono", Consolas, Menlo, monospace;
+  font-family: var(--font-ui);
+  font-feature-settings: "ss01", "cv11";
+
+  /* a deeper, slightly blue-violet night palette */
+  --bg-0: #0d0e12;
+  --bg-1: #16171c;
+  --bg-2: #1d1e25;
+  --bg-3: #23242c;
+  --bg-4: #2c2d36;
+  --hover: rgba(255, 255, 255, .055);
+  --hover-2: rgba(255, 255, 255, .09);
+  --selected: rgba(255, 255, 255, .11);
+  --line: rgba(255, 255, 255, .08);
+  --panel: #1a1b21;
+  --brand: #6a6ff5;
+  --brand-hover: #5a5fe6;
+  --brand-2: #a35cf0;
+  --brand-grad: linear-gradient(135deg, #6f7cff 0%, #8f62f5 55%, #c25ee0 100%);
+  --radius: 12px;
+
+  /* liquid glass */
+  --glass-tint: rgba(28, 29, 38, .58);
+  --glass-tint-strong: rgba(22, 23, 30, .78);
+  --glass-edge: rgba(255, 255, 255, .14);
+  --glass-edge-soft: rgba(255, 255, 255, .06);
+  --glass-shine: rgba(255, 255, 255, .16);
+  --glass-blur: blur(24px) saturate(185%);
+  --glass-shadow: 0 24px 60px -12px rgba(0, 0, 0, .55), 0 2px 8px rgba(0, 0, 0, .25);
+  --glass-hi: inset 0 1px 0 rgba(255, 255, 255, .2), inset 0 0 0 1px rgba(255, 255, 255, .07), inset 0 -1px 0 rgba(255, 255, 255, .03);
+  --spring: cubic-bezier(.2, 1.35, .35, 1);
+  --ease-out: cubic-bezier(.16, 1, .3, 1);
+
+  /* each settings page brings its own colour (see the data-tab rules below) */
+  --accent-a: #6f7cff;
+  --accent-b: #c25ee0;
+  --pop-shadow: var(--glass-shadow);
+}
+:root[data-theme="light"] {
+  --bg-0: #ffffff;
+  --bg-1: #e9eaf0;
+  --bg-2: #f3f3f7;
+  --bg-3: #fbfbfd;
+  --bg-4: #ecedf2;
+  --hover: rgba(20, 22, 40, .05);
+  --hover-2: rgba(20, 22, 40, .08);
+  --selected: rgba(20, 22, 40, .09);
+  --line: rgba(20, 22, 40, .08);
+  --panel: #eceef3;
+  --glass-tint: rgba(255, 255, 255, .62);
+  --glass-tint-strong: rgba(255, 255, 255, .84);
+  --glass-edge: rgba(255, 255, 255, .9);
+  --glass-edge-soft: rgba(20, 22, 40, .07);
+  --glass-shine: rgba(255, 255, 255, .7);
+  --glass-shadow: 0 24px 60px -16px rgba(30, 32, 60, .28), 0 2px 8px rgba(30, 32, 60, .08);
+  --glass-hi: inset 0 1px 0 rgba(255, 255, 255, .95), inset 0 0 0 1px rgba(20, 22, 40, .06);
+}
+
+body { font-family: var(--font-ui); -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
+code, kbd, .secret, .codes, .about-version .val, .msg-text code, .msg-text pre, .hook-url .input { font-family: var(--font-mono) !important; }
+
+/* ---------- ambient colour behind everything (what the glass picks up) ---------- */
+.app { position: relative; isolation: isolate; }
+.app::before {
+  content: ""; position: fixed; inset: -10%; z-index: -1; pointer-events: none;
+  background:
+    radial-gradient(40% 35% at 12% 8%, rgba(111, 124, 255, .16), transparent 70%),
+    radial-gradient(35% 30% at 92% 12%, rgba(194, 94, 224, .12), transparent 70%),
+    radial-gradient(45% 40% at 80% 95%, rgba(46, 196, 182, .09), transparent 70%),
+    var(--bg-3);
+}
+.rail { background: linear-gradient(180deg, #121318, #0e0f13); }
+.sidebar { background: linear-gradient(180deg, color-mix(in srgb, var(--bg-2) 92%, #6f7cff) 0%, var(--bg-2) 30%, var(--bg-2) 100%); }
+:root[data-theme="light"] .rail { background: linear-gradient(180deg, #e4e5ee, #dcdde8); }
+.chat { background: transparent; }
+
+/* headings & names in the display face */
+h1, h2, h3, .modal-head h3, .server-header, .chat-header h2, .pc-name, .account-head .name, .turbo-hero h1, .chan-welcome h1, .settings-mtop h2, .settings-mhead h2 {
+  font-family: var(--font-display); letter-spacing: -.015em;
+}
+.chan-welcome h1 { font-size: 34px; font-weight: 750; }
+.msg-author { font-weight: 650; }
+
+/* ---------- buttons, inputs, switches ---------- */
+.btn { border-radius: 10px; font-weight: 650; letter-spacing: .005em; transition: background .2s, transform .15s var(--spring), box-shadow .2s, filter .2s; }
+.btn:active:not(:disabled) { transform: scale(.97); }
+.btn.brand { background: var(--brand-grad); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .28), 0 6px 18px -6px rgba(111, 124, 255, .7); }
+.btn.brand:hover { background: var(--brand-grad); filter: brightness(1.08) saturate(1.05); }
+.btn.danger { background: linear-gradient(135deg, #ef4b52, #c4283a); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .22), 0 6px 18px -8px rgba(239, 75, 82, .7); }
+.btn:not(.brand):not(.danger):not(.turbo):not(.link):not(.outline-danger) { background: var(--hover-2); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .06), inset 0 0 0 1px var(--line); }
+.btn:not(.brand):not(.danger):not(.turbo):not(.link):not(.outline-danger):hover { background: var(--selected); }
+.btn.outline-danger { border-radius: 10px; }
+.input, .auth-form input, .field input, .field textarea, select.input {
+  border-radius: 10px !important; border: 1px solid var(--line) !important; background: color-mix(in srgb, var(--bg-1) 85%, transparent) !important;
+  transition: border-color .2s, box-shadow .2s;
+}
+.input:focus, .auth-form input:focus, .field input:focus, .field textarea:focus { outline: none; border-color: color-mix(in srgb, var(--accent-a) 70%, transparent) !important; box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent-a) 22%, transparent); }
+input.switch { accent-color: var(--accent-a); }
+
+/* ---------- the glass recipe ---------- */
+.menu, .emoji-picker, .modal, .toast, .msg-actions, .tip, .bottom-tabs, .popout.sheet, .push-offer, .save-bar, .composer, .chat-header {
+  --glass: 1;
+}
+.menu, .emoji-picker, .modal, .toast, .msg-actions, .tip, .push-offer, .save-bar {
+  background: linear-gradient(155deg, rgba(255, 255, 255, .09), rgba(255, 255, 255, .015) 45%, rgba(255, 255, 255, .04)), var(--glass-tint) !important;
+  -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--glass-edge-soft);
+  box-shadow: var(--glass-hi), var(--glass-shadow) !important;
+}
+/* the reflection: a soft diagonal sheen across the top of each glass panel */
+.menu::after, .modal::after, .toast::after, .bottom-tabs::after {
+  content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+  background:
+    linear-gradient(115deg, var(--glass-shine) 0%, transparent 22%, transparent 70%, rgba(255, 255, 255, .05) 100%),
+    radial-gradient(120% 60% at 50% -20%, rgba(255, 255, 255, .1), transparent 60%);
+  mix-blend-mode: overlay; opacity: .9;
+}
+:root[data-theme="light"] .menu::after, :root[data-theme="light"] .modal::after,
+:root[data-theme="light"] .toast::after, :root[data-theme="light"] .bottom-tabs::after { mix-blend-mode: soft-light; }
+
+/* pop-out menus: spring open from where you tapped */
+.menu { border-radius: 18px; padding: 6px; width: 244px; animation: glassPop .32s var(--spring); transform-origin: var(--pop-origin, top left); }
+.emoji-picker { border-radius: 20px; animation: glassPop .32s var(--spring); transform-origin: var(--pop-origin, bottom right); }
+@keyframes glassPop {
+  0% { opacity: 0; transform: scale(.86) translateY(-4px); filter: blur(6px); }
+  60% { opacity: 1; filter: blur(0); }
+  100% { transform: none; }
+}
+.menu-item { border-radius: 12px; padding: 9px 10px; font-weight: 550; transition: background .15s, color .15s; position: relative; z-index: 1; }
+.menu-item:hover { background: linear-gradient(135deg, color-mix(in srgb, var(--brand) 85%, transparent), color-mix(in srgb, var(--brand-2) 80%, transparent)); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .25); }
+.menu-item.danger-item:hover { background: linear-gradient(135deg, #ef4b52, #c4283a); }
+.menu-sep { background: linear-gradient(90deg, transparent, var(--line) 15%, var(--line) 85%, transparent); margin: 5px 8px; }
+.emoji-grid button { border-radius: 10px; transition: transform .15s var(--spring), background .15s; }
+.emoji-grid button:hover { transform: scale(1.18); }
+
+/* message hover toolbar: a little floating glass capsule */
+.msg-actions { border-radius: 14px !important; padding: 3px !important; }
+.msg-actions button { border-radius: 10px !important; transition: transform .15s var(--spring), background .15s; }
+.msg-actions button:hover { transform: translateY(-1px) scale(1.08); }
+
+/* tooltips */
+.tip { border-radius: 10px; font-weight: 600; color: var(--text-strong); }
+
+/* toast: a glass capsule */
+.toast { border-radius: 999px; padding: 11px 20px; font-weight: 600; animation: toastIn .45s var(--spring); }
+@keyframes toastIn { from { opacity: 0; transform: translate(-50%, 14px) scale(.92); } }
+
+/* ---------- modals ---------- */
+.modal-backdrop { background: rgba(6, 7, 12, .45) !important; -webkit-backdrop-filter: blur(6px) saturate(120%); backdrop-filter: blur(6px) saturate(120%); animation: fade .2s; }
+.modal { position: relative; border-radius: 24px; background: linear-gradient(170deg, rgba(255, 255, 255, .08), rgba(255, 255, 255, .01) 40%), var(--glass-tint-strong) !important; animation: modalIn .42s var(--spring); }
+@keyframes modalIn { 0% { opacity: 0; transform: translateY(18px) scale(.94); } 100% { opacity: 1; transform: none; } }
+.modal-head { padding: 22px 22px 0; }
+.modal-head h3 { font-size: 22px; font-weight: 700; }
+.modal-body { padding: 16px 22px; position: relative; z-index: 1; }
+.modal-foot { background: linear-gradient(180deg, transparent, rgba(0, 0, 0, .14)); border-top: 1px solid var(--line); padding: 14px 22px 18px; position: relative; z-index: 1; }
+:root[data-theme="light"] .modal-foot { background: linear-gradient(180deg, transparent, rgba(20, 22, 40, .03)); }
+
+/* ---------- chat ---------- */
+.chat-header {
+  background: color-mix(in srgb, var(--bg-3) 70%, transparent); -webkit-backdrop-filter: blur(18px) saturate(160%); backdrop-filter: blur(18px) saturate(160%);
+  box-shadow: inset 0 -1px 0 var(--line), 0 8px 24px -16px rgba(0, 0, 0, .5); position: relative; z-index: 4;
+}
+.composer {
+  border-radius: 18px; background: linear-gradient(160deg, rgba(255, 255, 255, .06), rgba(255, 255, 255, .015)), color-mix(in srgb, var(--bg-4) 82%, transparent);
+  -webkit-backdrop-filter: blur(14px) saturate(160%); backdrop-filter: blur(14px) saturate(160%);
+  box-shadow: var(--glass-hi), 0 10px 30px -18px rgba(0, 0, 0, .6); transition: box-shadow .25s;
+}
+.composer:focus-within { box-shadow: var(--glass-hi), 0 0 0 1px color-mix(in srgb, var(--brand) 45%, transparent), 0 10px 34px -14px color-mix(in srgb, var(--brand) 55%, transparent); }
+.send-btn { background: var(--brand-grad); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .3), 0 4px 14px -4px rgba(111, 124, 255, .8); }
+.embed-card { border-radius: 12px; background: linear-gradient(160deg, rgba(255, 255, 255, .045), rgba(255, 255, 255, .01)), var(--bg-2); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .05); }
+.reaction { border-radius: 10px; transition: transform .15s var(--spring); }
+.reaction:hover { transform: translateY(-1px); }
+.reaction.mine { background: color-mix(in srgb, var(--brand) 18%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand) 60%, transparent); }
+
+/* channel list: soft pills */
+.server-header { box-shadow: inset 0 -1px 0 var(--line); }
+.user-panel { background: linear-gradient(180deg, transparent, rgba(0, 0, 0, .18)), var(--panel); box-shadow: inset 0 1px 0 var(--line); }
+.rail-icon { transition: border-radius .25s var(--ease-out), background .2s, transform .2s var(--spring); }
+.rail-item:hover .rail-icon { transform: translateY(-1px); }
+
+/* profile cards */
+.profile-card { border-radius: 20px; box-shadow: var(--glass-shadow); }
+.pc-body, .pc-badges { border-radius: 14px; }
+
+/* ---------- phones: the floating glass tab bar and sheets ---------- */
+@media (max-width: 760px) {
+  .bottom-tabs {
+    left: 14px; right: 14px; bottom: calc(10px + env(safe-area-inset-bottom)); height: 64px; padding: 0 6px; border-radius: 32px;
+    border: 1px solid var(--glass-edge-soft); border-top: 1px solid var(--glass-edge-soft);
+    background: linear-gradient(160deg, rgba(255, 255, 255, .1), rgba(255, 255, 255, .02) 50%), var(--glass-tint) !important;
+    -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur); box-shadow: var(--glass-hi), var(--glass-shadow);
+  }
+  /* the page runs under the floating bar (the lists get room at the bottom instead) */
+  body.m-list .app { padding-bottom: 0; }
+  body.m-list :is(.sidebar, .you-view, .rail) { padding-bottom: calc(86px + env(safe-area-inset-bottom)); }
+  body.m-list .sidebar { z-index: auto; } /* (left over from the old slide-out drawer; it would cover the bar) */
+  .btab { position: relative; z-index: 1; font-family: var(--font-display); letter-spacing: .01em; }
+  .btab-ic { width: 52px; height: 32px; border-radius: 16px; transition: background .25s var(--ease-out), transform .3s var(--spring); }
+  .btab.active .btab-ic { background: linear-gradient(135deg, color-mix(in srgb, var(--brand) 55%, transparent), color-mix(in srgb, var(--brand-2) 45%, transparent)); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .3); transform: scale(1.04); }
+  .btab-badge, .btab-dot { box-shadow: 0 0 0 3px rgba(0, 0, 0, .35); }
+  .toast { bottom: calc(92px + env(safe-area-inset-bottom)); }
+
+  /* bottom sheets float a little off the edges, like a glass card */
+  .popout.sheet, .menu.sheet, .emoji-picker.sheet {
+    left: 8px !important; right: 8px; width: auto; bottom: calc(8px + env(safe-area-inset-bottom)); border-radius: 28px;
+    background: linear-gradient(170deg, rgba(255, 255, 255, .09), rgba(255, 255, 255, .015) 40%), var(--glass-tint-strong) !important;
+    -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur);
+    border: 1px solid var(--glass-edge-soft); box-shadow: var(--glass-hi), var(--glass-shadow);
+    animation: sheetSpring .45s var(--spring); padding-bottom: 12px;
+  }
+  .popout.sheet .profile-card { border-radius: 28px; }
+  @keyframes sheetSpring { from { transform: translateY(40px) scale(.97); opacity: 0; } }
+  .menu.sheet .menu-item { border-radius: 16px; }
+  .scrim { background: rgba(6, 7, 12, .4); -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px); }
+  .composer { border-radius: 22px; }
+}
+
+/* =====================================================================
+   Settings: an editorial look. A serif page title, display-face section
+   headings, cards with gradient light and reflections, and a colour per page.
+   ===================================================================== */
+.settings[data-tab="account"]       { --accent-a: #6f7cff; --accent-b: #3fc1ff; }
+.settings[data-tab="profile"]       { --accent-a: #ff6fae; --accent-b: #b46cff; }
+.settings[data-tab="privacy"]       { --accent-a: #2ec4a0; --accent-b: #4f9dff; }
+.settings[data-tab="appearance"]    { --accent-a: #ff9f43; --accent-b: #ff5f8a; }
+.settings[data-tab="notifications"] { --accent-a: #ffc845; --accent-b: #ff8a3d; }
+.settings[data-tab="voice"]         { --accent-a: #3fd0e0; --accent-b: #6f7cff; }
+.settings[data-tab="turbo"]         { --accent-a: #ff7a59; --accent-b: #8f5bff; }
+.settings[data-tab="admin"], .settings[data-tab="reports"] { --accent-a: #ff5c6c; --accent-b: #ff9f43; }
+.settings[data-tab="whatsnew"]      { --accent-a: #b46cff; --accent-b: #ff6fae; }
+.settings[data-tab="about"]         { --accent-a: #9aa3b5; --accent-b: #6f7cff; }
+
+.settings { background: var(--bg-3); }
+.settings-content {
+  background:
+    radial-gradient(60% 40% at 85% 0%, color-mix(in srgb, var(--accent-b) 16%, transparent), transparent 70%),
+    radial-gradient(50% 35% at 10% 10%, color-mix(in srgb, var(--accent-a) 13%, transparent), transparent 70%),
+    var(--bg-3);
+  transition: background .5s;
+}
+.settings-nav {
+  background:
+    radial-gradient(90% 30% at 0% 0%, color-mix(in srgb, var(--accent-a) 14%, transparent), transparent 70%),
+    linear-gradient(180deg, var(--bg-2), color-mix(in srgb, var(--bg-2) 85%, #000));
+  box-shadow: inset -1px 0 0 var(--line);
+}
+:root[data-theme="light"] .settings-nav { background: radial-gradient(90% 30% at 0% 0%, color-mix(in srgb, var(--accent-a) 12%, transparent), transparent 70%), linear-gradient(180deg, var(--bg-2), #ecedf3); }
+.nav-title { font-family: var(--font-display); letter-spacing: .08em; font-size: 11px; font-weight: 700; opacity: .8; }
+.nav-sep { background: linear-gradient(90deg, transparent, var(--line), transparent); }
+.settings-nav button, .settings-nav .nav-link { border-radius: 12px; padding: 7px 10px; font-weight: 550; font-size: 15px; transition: background .2s, color .2s, transform .2s var(--spring); }
+.settings-nav button:hover, .settings-nav .nav-link:hover { transform: translateX(2px); }
+.settings-nav button.active {
+  background: linear-gradient(110deg, color-mix(in srgb, var(--accent-a) 26%, transparent), color-mix(in srgb, var(--accent-b) 10%, transparent));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .12), inset 0 0 0 1px color-mix(in srgb, var(--accent-a) 30%, transparent);
+  color: var(--text-strong);
+}
+/* coloured icon tiles in the settings list */
+.settings-nav :is(button, .nav-link) > span:first-child:has(> svg) {
+  width: 28px; height: 28px; display: grid; place-items: center; border-radius: 9px; flex-shrink: 0; color: #fff;
+  background: var(--tile, linear-gradient(135deg, #7d8597, #4f5566)); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .35), 0 3px 8px -3px rgba(0, 0, 0, .5);
+}
+.settings-nav :is(button, .nav-link) > span:first-child > svg { width: 16px; height: 16px; color: #fff; stroke-width: 2.2; }
+.settings-nav [data-tab="account"]       { --tile: linear-gradient(135deg, #6f7cff, #3fc1ff); }
+.settings-nav [data-tab="profile"]       { --tile: linear-gradient(135deg, #ff6fae, #b46cff); }
+.settings-nav [data-tab="privacy"]       { --tile: linear-gradient(135deg, #2ec4a0, #4f9dff); }
+.settings-nav [data-tab="appearance"]    { --tile: linear-gradient(135deg, #ff9f43, #ff5f8a); }
+.settings-nav [data-tab="notifications"] { --tile: linear-gradient(135deg, #ffc845, #ff8a3d); }
+.settings-nav [data-tab="voice"]         { --tile: linear-gradient(135deg, #3fd0e0, #6f7cff); }
+.settings-nav [data-tab="turbo"]         { --tile: var(--turbo); }
+.settings-nav [data-tab="admin"], .settings-nav [data-tab="reports"] { --tile: linear-gradient(135deg, #ff5c6c, #ff9f43); }
+.settings-nav [data-tab="whatsnew"]      { --tile: linear-gradient(135deg, #b46cff, #ff6fae); }
+.settings-nav [data-tab="about"]         { --tile: linear-gradient(135deg, #9aa3b5, #5d6478); }
+.settings-nav .android-link              { --tile: linear-gradient(135deg, #34c77b, #1e9e8f); }
+.settings-nav [data-tab="logout"]        { --tile: linear-gradient(135deg, #ef4b52, #a8203a); }
+.settings-nav .turbo-tab.active, .settings-nav .turbo-tab:hover { background: linear-gradient(110deg, color-mix(in srgb, #ff7a59 30%, transparent), color-mix(in srgb, #8f5bff 22%, transparent)); color: var(--text-strong); }
+
+/* page titles: big serif with a gradient wash */
+.settings-body > h2:first-child {
+  font-family: var(--font-serif); font-weight: 400; font-size: 46px; line-height: 1.02; letter-spacing: -.01em; margin: 0 0 26px;
+  background: linear-gradient(100deg, var(--text-strong) 30%, color-mix(in srgb, var(--accent-a) 75%, var(--text-strong)) 70%, var(--accent-b));
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+  animation: titleIn .6s var(--ease-out);
+}
+@keyframes titleIn { from { opacity: 0; transform: translateY(8px); letter-spacing: .02em; } }
+.settings-body h3 {
+  font-family: var(--font-display); font-weight: 700; font-size: 17px; margin-top: 36px; display: flex; align-items: center; gap: 10px;
+}
+.settings-body h3::after { content: ""; flex: 1; height: 1px; background: linear-gradient(90deg, color-mix(in srgb, var(--accent-a) 45%, transparent), transparent); }
+.field-label, .section-label { font-family: var(--font-display); letter-spacing: .06em; }
+.settings-body .hint, .settings-body p { line-height: 1.5; }
+
+/* cards: layered light. A gradient fill, a lit top edge, and a faint reflection */
+.settings-body .section-box, .settings-body .settings-list, .settings-body .info-box, .account-rows, .about-box, .settings-body .theme-card, .settings-body .font-sample, .settings-body .hook-row {
+  position: relative; border-radius: 18px;
+  background:
+    linear-gradient(160deg, rgba(255, 255, 255, .06) 0%, rgba(255, 255, 255, .015) 38%, rgba(255, 255, 255, .03) 100%),
+    linear-gradient(135deg, color-mix(in srgb, var(--accent-a) 7%, transparent), color-mix(in srgb, var(--accent-b) 4%, transparent)),
+    color-mix(in srgb, var(--bg-2) 88%, transparent);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .09), inset 0 0 0 1px var(--line), 0 14px 34px -22px rgba(0, 0, 0, .6);
+}
+:root[data-theme="light"] .settings-body .section-box, :root[data-theme="light"] .settings-body .settings-list, :root[data-theme="light"] .settings-body .info-box,
+:root[data-theme="light"] .account-rows, :root[data-theme="light"] .about-box, :root[data-theme="light"] .settings-body .theme-card, :root[data-theme="light"] .settings-body .font-sample {
+  background: linear-gradient(160deg, #fff, rgba(255, 255, 255, .7)), linear-gradient(135deg, color-mix(in srgb, var(--accent-a) 8%, transparent), color-mix(in srgb, var(--accent-b) 6%, transparent)), var(--bg-2);
+  box-shadow: inset 0 1px 0 #fff, inset 0 0 0 1px var(--line), 0 14px 30px -22px rgba(30, 32, 60, .35);
+}
+.settings-body .section-box { padding: 18px 20px; }
+.settings-body .section-box::before, .about-box::before, .account-rows::before {
+  /* the reflection: a soft light sweep along the top edge */
+  content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+  background: radial-gradient(120% 55% at 30% -10%, rgba(255, 255, 255, .07), transparent 60%);
+}
+.settings-body .info-box .ic { color: var(--accent-a); }
+.settings-body .settings-list-row { border-bottom: 1px solid var(--line); }
+.settings-body .settings-list-row:hover { background: rgba(255, 255, 255, .025); }
+.settings-body .sl-icon { color: var(--accent-a); }
+.pc-sep { background: linear-gradient(90deg, transparent, var(--line) 12%, var(--line) 88%, transparent); margin: 18px 0; }
+.danger-title { color: #ff6b73 !important; }
+.danger-title::after { background: linear-gradient(90deg, rgba(255, 92, 108, .45), transparent) !important; }
+.settings-close { border-color: var(--glass-edge); background: var(--glass-tint); -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur); box-shadow: var(--glass-hi); }
+.segmented { border-radius: 14px !important; padding: 4px; background: var(--hover) !important; box-shadow: inset 0 0 0 1px var(--line); }
+.segmented button { border-radius: 10px !important; }
+.segmented button.active { background: linear-gradient(135deg, color-mix(in srgb, var(--accent-a) 70%, transparent), color-mix(in srgb, var(--accent-b) 60%, transparent)) !important; color: #fff !important; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .3); }
+.theme-card.active { box-shadow: inset 0 1px 0 rgba(255, 255, 255, .12), 0 0 0 2px var(--accent-a), 0 14px 34px -18px var(--accent-a) !important; }
+.account-card { border-radius: 22px; box-shadow: inset 0 0 0 1px var(--line), 0 20px 40px -26px rgba(0, 0, 0, .7); }
+
+/* phones: grouped glass lists with icon tiles */
+@media (max-width: 760px) {
+  .settings { background: var(--bg-2); }
+  .settings-mtop { background: transparent; -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); }
+  .settings-mtop h2 { font-family: var(--font-serif); font-weight: 400; font-size: 36px; letter-spacing: 0; }
+  .settings-mtop .icon-btn { background: var(--glass-tint); box-shadow: var(--glass-hi); }
+  .settings-nav .nav-title { margin: 18px 10px 8px; }
+  .settings-nav :is(button[data-tab], .nav-link), .settings-nav .turbo-tab, .settings-nav button.active {
+    background: color-mix(in srgb, var(--bg-3) 92%, transparent); box-shadow: none; padding: 11px 14px; gap: 14px; transform: none !important; border-radius: 0;
+  }
+  .settings-mtop .icon-btn { padding: 0; border-radius: 50% !important; display: grid; place-items: center; border: 1px solid var(--glass-edge-soft); }
+  .settings-mtop .icon-btn::after { display: none; }
+  .settings-nav button + :is(button, .nav-link), .settings-nav .nav-link + :is(button, .nav-link) { box-shadow: inset 0 1px 0 var(--line); }
+  /* round the first and last row of each group */
+  .settings-nav .nav-title + :is(button, .nav-link), .settings-nav .nav-sep + :is(button, .nav-link) { border-top-left-radius: 18px; border-top-right-radius: 18px; }
+  .settings-nav :is(button, .nav-link):has(+ :is(.nav-sep, .nav-title)), .settings-nav :is(button, .nav-link):last-child { border-bottom-left-radius: 18px; border-bottom-right-radius: 18px; }
+  .settings-nav .nav-sep { display: block; height: 14px; background: none; margin: 0; }
+  /* rows followed only by hidden (admin) rows end their group too */
+  .settings-nav :is(button, .nav-link):has(+ .hidden + .nav-sep), .settings-nav :is(button, .nav-link):has(+ .hidden + .hidden + .nav-sep) { border-bottom-left-radius: 18px; border-bottom-right-radius: 18px; }
+  .settings-nav :is(button, .nav-link) > span:first-child:has(> svg) { width: 32px; height: 32px; border-radius: 10px; }
+  .settings-nav :is(button, .nav-link) > span:first-child > svg { width: 18px; height: 18px; }
+  .settings-mhead { background: color-mix(in srgb, var(--bg-3) 72%, transparent); -webkit-backdrop-filter: blur(18px) saturate(160%); backdrop-filter: blur(18px) saturate(160%); border-bottom: 1px solid var(--line); }
+  .settings-mhead h2 { font-family: var(--font-display); font-weight: 700; }
+  .settings.page-open .settings-content { background: radial-gradient(80% 30% at 100% 0%, color-mix(in srgb, var(--accent-b) 16%, transparent), transparent 70%), radial-gradient(70% 25% at 0% 0%, color-mix(in srgb, var(--accent-a) 14%, transparent), transparent 70%), var(--bg-3); }
+}
+
+/* ---------- glass off (Settings → Appearance), reduced transparency, or no blur support: solid surfaces ---------- */
+:root[data-glass="off"] :is(.menu, .emoji-picker, .modal, .toast, .msg-actions, .tip, .push-offer, .save-bar, .bottom-tabs, .popout.sheet, .menu.sheet, .emoji-picker.sheet) {
+  -webkit-backdrop-filter: none !important; backdrop-filter: none !important; background: var(--bg-0) !important;
+}
+:root[data-glass="off"] :is(.menu, .modal, .emoji-picker, .toast, .bottom-tabs)::after { display: none; }
+:root[data-glass="off"] :is(.chat-header, .composer, .settings-mhead, .modal-backdrop, .scrim) { -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
+:root[data-glass="off"] .chat-header { background: var(--bg-3); }
+@media (prefers-reduced-transparency: reduce) {
+  :is(.menu, .emoji-picker, .modal, .toast, .msg-actions, .bottom-tabs, .popout.sheet) { -webkit-backdrop-filter: none !important; backdrop-filter: none !important; background: var(--bg-0) !important; }
+}
+@supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
+  :is(.menu, .emoji-picker, .modal, .toast, .msg-actions, .tip, .bottom-tabs, .popout.sheet) { background: var(--bg-0) !important; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .menu, .emoji-picker, .modal, .toast, .popout.sheet, .menu.sheet, .settings-body > h2:first-child { animation: fade .15s !important; }
+}
+
+/* ---------- the login & sign-up card: a big sheet of glass over the colour ---------- */
+.auth { background: radial-gradient(60% 50% at 15% 10%, #7d6bff, transparent 70%), radial-gradient(50% 45% at 90% 90%, #c25ee0, transparent 70%), radial-gradient(45% 40% at 85% 15%, #3fc1ff, transparent 70%), linear-gradient(160deg, #3a3fb8, #241f5c) !important; }
+.auth-card {
+  border-radius: 28px !important; position: relative;
+  background: linear-gradient(160deg, rgba(255, 255, 255, .12), rgba(255, 255, 255, .03) 45%, rgba(255, 255, 255, .06)), rgba(22, 23, 32, .55) !important;
+  -webkit-backdrop-filter: blur(28px) saturate(170%); backdrop-filter: blur(28px) saturate(170%);
+  border: 1px solid rgba(255, 255, 255, .16); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .25), 0 40px 80px -24px rgba(10, 8, 40, .7) !important;
+  animation: modalIn .6s var(--spring);
+}
+.auth-card h1, .auth-card h2 { font-family: var(--font-display); font-weight: 750; }
+:root[data-glass="off"] .auth-card { -webkit-backdrop-filter: none; backdrop-filter: none; background: var(--bg-3) !important; }

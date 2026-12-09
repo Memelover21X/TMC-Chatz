@@ -1,6 +1,19 @@
 {
   "releases": [
     {
+      "version": "4.0.0",
+      "name": "New Look",
+      "date": "December 2026",
+      "items": [
+        "A full redesign: liquid-glass menus, pop-ups, toasts and sheets that spring open and let the colour behind them show through",
+        "A floating glass tab bar on phones, and bottom sheets that float off the edges",
+        "New typefaces: Plus Jakarta Sans for text, Bricolage Grotesque for headings, Instrument Serif for page titles, JetBrains Mono for codes",
+        "Settings: every page has its own colour, cards with gradient light and reflections, and coloured icon tiles",
+        "Glass login screen, gradient buttons, softer inputs, and a deeper night palette (light theme updated too)",
+        "Prefer it plain? Settings → Appearance → Glass Effects → Solid"
+      ]
+    },
+    {
       "version": "3.13.0",
       "name": "Showtime",
       "date": "December 2026",

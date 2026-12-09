@@ -8,17 +8,19 @@
     SIZES,
     get theme() { return get("tmc-theme", "dark"); },
     get size() { return get("tmc-font", "normal"); },
+    get glass() { return get("tmc-glass", "on"); },
     apply() {
       const pref = this.theme;
       const theme = pref === "system" ? (media.matches ? "light" : "dark") : pref;
       root.dataset.theme = theme;
       root.style.setProperty("--chat-font", SIZES[this.size] || SIZES.normal);
+      root.dataset.glass = this.glass === "off" ? "off" : "on";
       const meta = document.querySelector('meta[name="theme-color"]');
-      if (meta) meta.content = theme === "light" ? "#e3e5e8" : "#1e1f22";
+      if (meta) meta.content = theme === "light" ? "#e9eaf0" : "#16171c";
       try { window.TMCApp?.setTheme?.(theme); } catch {}
     },
     set(key, value) {
-      try { localStorage.setItem(key === "theme" ? "tmc-theme" : "tmc-font", value); } catch {}
+      try { localStorage.setItem(key === "theme" ? "tmc-theme" : key === "glass" ? "tmc-glass" : "tmc-font", value); } catch {}
       this.apply();
     },
   };
