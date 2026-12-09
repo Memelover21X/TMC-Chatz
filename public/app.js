@@ -277,6 +277,11 @@
       h("div", { class: "pc-name" }, styledName(u, sp?.nick || nameOf(u))),
       h("div", { class: "pc-user" }, sp?.nick ? `${nameOf(u)} • ` : "", u.username, pronouns ? ` • ${pronouns}` : ""),
       u.customStatus ? h("div", { class: "pc-custom", text: u.customStatus }) : null,
+      u.activity ? h("div", { class: "pc-activity" },
+        h("div", { class: "pc-act-ic" }, ic(ACT_ICON[u.activity.type] || "zap")),
+        h("div", {}, h("small", { text: ACT_VERB[u.activity.type] || "Playing" }), h("b", { text: u.activity.name }),
+          u.activity.details ? h("span", { text: u.activity.details }) : null,
+          h("span", { class: "hint", text: `for ${sinceText(u.activity.since)}` }))) : null,
       h("div", { class: "pc-sep" }),
       bio ? h("div", { class: "pc-section" }, h("h4", { text: sp?.bio ? `About Me in ${sv.name}` : "About Me" }), h("p", {}, ...formatText(bio, { noEmbeds: true }))) : null,
       sv && rolesOfUser(sv, u.id).length ? h("div", { class: "pc-section" }, h("h4", { text: "Roles" }),
@@ -2118,6 +2123,38 @@
       } }), h("button", { class: "btn", text: "Preview", onclick: () => welcomeScreen({ ...sv, welcome: { enabled: true, message: msg.value, rules: rules.value.split("\n").filter((x) => x.trim()) }, acceptedRules: true }) })));
   }
 
+  // ---------- activity: "Playing Minecraft" ----------
+  const ACT_ICON = { playing: "gamepad", listening: "music", watching: "tv", streaming: "video" };
+  const ACT_VERB = { playing: "Playing", listening: "Listening to", watching: "Watching", streaming: "Streaming" };
+  const activityText = (a, short) => `${ACT_VERB[a.type] || "Playing"} ${a.name}${a.details && !short ? `: ${a.details}` : ""}`;
+  function sinceText(ts) {
+    const m = Math.max(1, Math.round((Date.now() - ts) / 60000));
+    return m < 60 ? `${m} min` : m < 1440 ? `${Math.floor(m / 60)} hr ${m % 60 ? `${m % 60} min` : ""}`.trim() : `${Math.floor(m / 1440)} day${m >= 2880 ? "s" : ""}`;
+  }
+  function activityDialog() {
+    const a = S.me.activity;
+    const type = h("select", { class: "input" }, ...Object.entries(ACT_VERB).map(([k, v]) => h("option", { value: k, text: v, selected: a?.type === k })));
+    const name = h("input", { class: "input", maxlength: 60, value: a?.name || "", placeholder: "Minecraft" });
+    const details = h("input", { class: "input", maxlength: 100, value: a?.details || "", placeholder: "Building a castle (optional)" });
+    modal("Set an Activity", [
+      h("p", { class: "hint", text: "Shows under your name, like \"Playing Minecraft\". It's hidden while you're invisible." }),
+      h("div", { class: "row activity-row" }, type, name), details,
+      inDesktopApp && safe(() => TMCApp.gameDetection(), null) !== null ? h("p", { class: "hint", text: "Tip: the Windows app can do this for you when you play. Turn it on in Settings → Privacy & Safety." }) : null,
+    ], [
+      a ? { text: "Clear", run: () => send({ type: "set_activity", activity: null }) } : { text: "Cancel" },
+      { text: "Save", cls: "brand", run: () => {
+        if (!name.value.trim()) { toast("what are you doing?"); return false; }
+        send({ type: "set_activity", activity: { type: type.value, name: name.value, details: details.value } });
+      } },
+    ]);
+  }
+  // the Windows app spotted a game starting or stopping
+  addEventListener("tmc-activity", (e) => {
+    let a = null;
+    try { a = JSON.parse(e.detail); } catch {}
+    send({ type: "set_activity", activity: a ? { ...a, auto: true } : null, auto: true });
+  });
+
   // ---------- timeouts & audit log ----------
   function timeoutDialog(sv, u) {
     let minutes = 10;
@@ -3407,7 +3444,8 @@
             timedOutBadge(u.id),
             roleBadge(u.id),
             u.turbo ? h("span", { class: "turbo-mini", title: "TMC Turbo", text: "⚡" }) : null),
-          u.customStatus ? h("div", { class: "member-status", text: u.customStatus }) : null));
+          u.activity ? h("div", { class: "member-status activity" }, ic(ACT_ICON[u.activity.type] || "zap"), activityText(u.activity, true))
+            : u.customStatus ? h("div", { class: "member-status", text: u.customStatus }) : null));
       el.addEventListener("click", () => showProfile(u.id, el));
       return el;
     };
@@ -3459,6 +3497,8 @@
       h("div", { class: "menu-sep" }),
       h("button", { class: "menu-item", onclick: () => { menu.classList.add("hidden"); updateScrim(); customStatusDialog(); } }, ic("message", "mi"),
         h("div", { text: S.me.customStatus ? "Edit Custom Status" : "Set a Custom Status" })),
+      h("button", { class: "menu-item", onclick: () => { menu.classList.add("hidden"); updateScrim(); activityDialog(); } }, ic("zap", "mi"),
+        h("div", { text: S.me.activity ? `Activity: ${activityText(S.me.activity)}` : "Set an Activity" })),
       S.me.customStatus
         ? h("button", { class: "menu-item", onclick: () => { menu.classList.add("hidden"); updateScrim(); patchMe({ customStatus: "" }); } }, ic("eraser", "mi"), h("div", { text: "Clear Custom Status" }))
         : null,
@@ -3611,7 +3651,8 @@
       h("div", { class: "section-label you-label", text: "Status" }),
       h("div", { class: "you-group" },
         ...["online", "idle", "dnd", "invisible"].map(status),
-        row("message", me.customStatus ? `“${me.customStatus}”` : "Set a Custom Status", customStatusDialog)),
+        row("message", me.customStatus ? `“${me.customStatus}”` : "Set a Custom Status", customStatusDialog),
+        row("zap", me.activity ? activityText(me.activity) : "Set an Activity", activityDialog)),
       h("div", { class: "section-label you-label", text: "Settings" }),
       h("div", { class: "you-group" },
         row("user", "My Account", () => openSettings("account")),
@@ -3781,6 +3822,10 @@
       h("h2", { text: "Privacy & Safety" }),
       h("div", { class: "info-box" }, ic("shield"),
         h("p", { text: "Only your friends can send you direct messages or add you to group chats. Blocking someone stops their messages and friend requests, and ends your friendship." })),
+      inDesktopApp && safe(() => TMCApp.gameDetection(), null) !== null ? h("label", { class: "toggle-row", style: { margin: "16px 0" } },
+        h("div", {}, h("div", { class: "section-label", text: "Show the game I'm playing" }),
+          h("p", { text: "The Windows app looks at which programs are running and shows \"Playing …\" for known games, or the song in Spotify. Only the game's name is shared, and only while you're online." })),
+        Object.assign(h("input", { type: "checkbox", class: "switch", checked: !!safe(() => TMCApp.gameDetection(), false) }), { onchange: (e) => { TMCApp.setGameDetection(e.target.checked); if (!e.target.checked) send({ type: "set_activity", activity: null, auto: true }); } })) : null,
       h("h3", { text: `Blocked Users — ${blocked.length}` }),
       blocked.length
         ? h("div", { class: "settings-list" }, ...blocked.map((u) => h("div", { class: "settings-list-row" },

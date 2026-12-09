@@ -308,6 +308,7 @@ const ADDED_COLUMNS = [
   ["messages", "sticker", "TEXT"], // {id, name} of a server sticker
   ["server_channels", "category_id", "TEXT"],
   ["server_members", "timeout_until", "INTEGER"], // timed out: can read but not post, react or talk
+  ["users", "activity", "TEXT"], // {type: playing | listening | watching, name, details, since, auto}
   ["servers", "welcome", "TEXT"], // {enabled, message, rules: [], requireAccept}
   ["server_members", "accepted_at", "INTEGER"], // accepted the rules (when the server asks)
   ["server_roles", "self_assign", "INTEGER NOT NULL DEFAULT 0"], // members can pick it themselves // null = above the categories
@@ -342,6 +343,7 @@ function findBlockedWord(text, words) {
 }
 const MAX_ROLES_PER_SERVER = 25;
 const MAX_CATEGORIES_PER_SERVER = 20;
+const ACTIVITY_TYPES = ["playing", "listening", "watching", "streaming"];
 const TIMEOUT_MINUTES = [1, 5, 10, 60, 1440, 10080];
 const ROLE_NAME_RE = /^[A-Za-z0-9_.]{2,24}$/;
 const RESERVED_ROLE_NAMES = ["everyone", "here"];
@@ -954,6 +956,14 @@ export class Hub extends DurableObject {
   gateEmoji(u, text, channel) {
     return text.replace(CUSTOM_EMOJI_RE, (all, name, id) => (this.canUseEmoji(u, id, channel) ? all : `:${name}:`));
   }
+  static activityOf(u) {
+    try {
+      const a = JSON.parse(u.activity || "null");
+      return a && ACTIVITY_TYPES.includes(a.type) && a.name ? a : null;
+    } catch {
+      return null;
+    }
+  }
   canRead(u, channel) {
     const members = this.membersOf(channel);
     return members === null || members.includes(u.id);
@@ -1180,6 +1190,8 @@ export class Hub extends DurableObject {
       banned: !!u.banned_at,
       createdAt: u.created_at,
       presence: this.presence(u, exclude),
+      // what they're up to (hidden while they're offline or invisible)
+      activity: this.presence(u, exclude) === "offline" ? null : Hub.activityOf(u),
     };
   }
 
@@ -2559,6 +2571,27 @@ export class Hub extends DurableObject {
           for (const o of picks) this.sql.exec("INSERT INTO poll_votes (message_id, user_id, option_id) VALUES (?, ?, ?)", row.id, u.id, o);
         }
         this.sendTo(row.channel, { type: "message_update", message: this.message(this.one("SELECT * FROM messages WHERE id = ?", row.id)) });
+        return;
+      }
+
+      // "Playing Minecraft": set by hand, or by the Windows app when you turn on game detection
+      case "set_activity": {
+        this.activityLimit ||= new Map();
+        const last = this.activityLimit.get(u.id) || 0;
+        if (Date.now() - last < 2000) return;
+        this.activityLimit.set(u.id, Date.now());
+        const x = d.activity;
+        let next = null;
+        if (x && typeof x === "object" && ACTIVITY_TYPES.includes(x.type) && oneLine(x.name, 60)) {
+          const prev = Hub.activityOf(u);
+          const name = oneLine(x.name, 60), details = oneLine(x.details, 100);
+          next = { type: x.type, name, details, auto: !!x.auto, since: prev && prev.name === name && prev.type === x.type ? prev.since : Date.now() };
+        } else if (d.auto && Hub.activityOf(u) && !Hub.activityOf(u).auto) {
+          return; // a game closing doesn't clear an activity you set by hand
+        }
+        if (JSON.stringify(next) === JSON.stringify(Hub.activityOf(u))) return;
+        this.sql.exec("UPDATE users SET activity = ? WHERE id = ?", next ? JSON.stringify(next) : null, u.id);
+        this.pushUser(u.id);
         return;
       }
 

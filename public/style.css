@@ -1734,3 +1734,15 @@ img.sticker { display: block; width: 160px; height: 160px; object-fit: contain; 
 .type-choice + .type-choice { margin-top: 6px; }
 .ctrl.ptt-btn { width: auto; border-radius: 26px; padding: 0 18px; gap: 8px; display: flex; font-weight: 700; font-size: 14px; }
 .ctrl.ptt-btn.on { background: var(--green); color: #fff; }
+
+/* ---------- activity ---------- */
+.member-status.activity { display: flex; align-items: center; gap: 4px; color: var(--muted); }
+.member-status.activity b { font-weight: 700; }
+.member-status.activity .ic { width: 12px; height: 12px; flex-shrink: 0; color: var(--green); }
+.pc-activity { display: flex; gap: 10px; align-items: center; margin-top: 10px; padding: 10px; background: var(--bg-2); border-radius: 8px; }
+.pc-act-ic { width: 40px; height: 40px; border-radius: 10px; display: grid; place-items: center; background: var(--brand); color: #fff; flex-shrink: 0; }
+.pc-activity > div:last-child { display: flex; flex-direction: column; min-width: 0; font-size: 13px; color: var(--text); }
+.pc-activity small { font-size: 11px; font-weight: 800; text-transform: uppercase; color: var(--muted); }
+.pc-activity b { color: var(--text-strong); font-size: 14px; }
+.activity-row { display: flex; gap: 8px; margin-bottom: 8px; }
+.activity-row select { width: 150px; flex-shrink: 0; }

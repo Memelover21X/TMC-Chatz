@@ -23,8 +23,14 @@ contextBridge.exposeInMainWorld("TMCApp", {
   notificationsEnabled: () => ipcRenderer.sendSync("tmc:notify-enabled"),
   setNotificationsEnabled: (on) => ipcRenderer.send("tmc:notify-enabled", !!on),
   startsWithWindows: () => ipcRenderer.sendSync("tmc:autostart"),
+  /** true / false, or null when this computer can't (not Windows) */
+  gameDetection: () => ipcRenderer.sendSync("tmc:game-detection"),
+  setGameDetection: (on) => ipcRenderer.send("tmc:game-detection", !!on),
   setStartsWithWindows: (on) => ipcRenderer.send("tmc:autostart", !!on),
 });
+
+// the game you're playing changed (game detection)
+ipcRenderer.on("tmc:activity", (_e, activity) => window.dispatchEvent(new CustomEvent("tmc-activity", { detail: JSON.stringify(activity) })));
 
 // the global mute shortcut (Ctrl+Shift+M)
 ipcRenderer.on("tmc:toggle-mute", () => window.dispatchEvent(new Event("tmc-toggle-mute")));

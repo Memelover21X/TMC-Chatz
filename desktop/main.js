@@ -10,7 +10,7 @@ const {
 const path = require("path");
 const fs = require("fs");
 const os = require("os");
-const { spawn } = require("child_process");
+const { spawn, execFile } = require("child_process");
 const config = require("./config.json");
 
 const CHAT_URL = (process.env.TMC_CHAT_URL || config.chatUrl).replace(/\/?$/, "/");
@@ -31,7 +31,7 @@ if (!app.requestSingleInstanceLock()) {
 // Settings saved between runs
 // ---------------------------------------------------------------------------
 const settingsFile = path.join(app.getPath("userData"), "settings.json");
-let settings = { notify: true, bounds: null, maximized: false, trayTipShown: false, skippedVersion: null };
+let settings = { gameDetection: false, notify: true, bounds: null, maximized: false, trayTipShown: false, skippedVersion: null };
 try { settings = { ...settings, ...JSON.parse(fs.readFileSync(settingsFile, "utf8")) }; } catch {}
 let saveTimer;
 const saveSettings = () => {
@@ -206,6 +206,17 @@ function setUpBridge() {
     if (typeof on === "boolean") { if (trusted(e)) { settings.notify = on; saveSettings(); } return; }
     e.returnValue = settings.notify;
   });
+  ipcMain.on("tmc:game-detection", (e, on) => {
+    if (typeof on === "boolean") {
+      if (!trusted(e)) return;
+      settings.gameDetection = on;
+      saveSettings();
+      lastActivity = undefined;
+      detectGame();
+      return;
+    }
+    e.returnValue = process.platform === "win32" ? settings.gameDetection : null; // null = not available here
+  });
   ipcMain.on("tmc:autostart", (e, on) => {
     if (typeof on === "boolean") { if (trusted(e)) setAutostart(on); return; }
     e.returnValue = app.getLoginItemSettings().openAtLogin;
@@ -231,6 +242,36 @@ function setUpBridge() {
     win?.setOverlayIcon(unread ? nativeImage.createFromPath(asset("badge.png")) : null, unread ? `${unread} unread` : "");
     tray?.setToolTip(unread ? `TMC Chatz (${unread} unread)` : "TMC Chatz");
   });
+}
+
+// ---------------------------------------------------------------------------
+// "Playing …": which game is running (Windows only, only if you turn it on).
+// Looks at the names of running programs; nothing else is read or sent.
+// ---------------------------------------------------------------------------
+const GAMES = require("./games.json");
+let lastActivity;
+function run(cmd, args) {
+  return new Promise((resolve) => execFile(cmd, args, { windowsHide: true, timeout: 8000, maxBuffer: 4 * 1024 * 1024 }, (err, out) => resolve(err ? "" : String(out))));
+}
+async function detectGame() {
+  if (process.platform !== "win32" || !win) return;
+  let activity = null;
+  if (settings.gameDetection) {
+    const list = await run("tasklist", ["/fo", "csv", "/nh"]);
+    const names = new Set(list.split(/\r?\n/).map((l) => (l.match(/^"([^"]+)"/) || [])[1]?.toLowerCase()).filter(Boolean));
+    const game = [...names].map((n) => GAMES[n]).find(Boolean);
+    if (game) activity = { type: "playing", name: game };
+    else if (names.has("spotify.exe")) {
+      // Spotify's window title is "Artist - Song" while something plays
+      const sp = await run("tasklist", ["/v", "/fo", "csv", "/nh", "/fi", "imagename eq Spotify.exe"]);
+      const title = sp.split(/\r?\n/).map((l) => l.split('","').pop()?.replace(/"$/, "")).find((t) => t && / - /.test(t));
+      if (title) activity = { type: "listening", name: "Spotify", details: title.slice(0, 100) };
+    }
+  }
+  const key = JSON.stringify(activity);
+  if (key === lastActivity) return;
+  lastActivity = key;
+  win.webContents.send("tmc:activity", activity);
 }
 
 // ---------------------------------------------------------------------------
@@ -343,4 +384,6 @@ app.whenReady().then(() => {
   globalShortcut.register("CommandOrControl+Shift+M", () => win?.webContents.send("tmc:toggle-mute"));
   setTimeout(() => checkForUpdates(false), 8000);
   setInterval(() => checkForUpdates(false), 6 * 60 * 60 * 1000);
+  setInterval(detectGame, 20_000);
+  win.webContents.on("did-finish-load", () => { lastActivity = undefined; setTimeout(detectGame, 3000); });
 });

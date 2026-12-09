@@ -1,8 +1,8 @@
 {
   "name": "tmc-chatz-desktop",
   "productName": "TMC Chatz",
-  "version": "1.2.0",
-  "codename": "Clear Line",
+  "version": "1.3.0",
+  "codename": "Now Playing",
   "description": "TMC Chatz for Windows",
   "main": "main.js",
   "private": true,
@@ -25,7 +25,8 @@
       "preload.js",
       "config.json",
       "offline.html",
-      "assets/**"
+      "assets/**",
+      "games.json"
     ],
     "directories": {
       "output": "dist",
