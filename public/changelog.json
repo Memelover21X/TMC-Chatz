@@ -1,6 +1,15 @@
 {
   "releases": [
     {
+      "version": "4.0.2",
+      "name": "New Look",
+      "date": "December 2026",
+      "items": [
+        "Fix: on phones, opening the member list or channel drawer blurred the whole screen, including the panel itself",
+        "Notifications that wrap onto two lines keep a neat rounded shape"
+      ]
+    },
+    {
       "version": "4.0.1",
       "name": "New Look",
       "date": "December 2026",
