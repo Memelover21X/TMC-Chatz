@@ -206,6 +206,14 @@ const SCHEMA = [
      user_id TEXT NOT NULL,
      status TEXT NOT NULL,
      PRIMARY KEY (event_id, user_id))`,
+  `CREATE TABLE IF NOT EXISTS watch_state (
+     room TEXT PRIMARY KEY,
+     video_id TEXT NOT NULL,
+     title TEXT NOT NULL DEFAULT '',
+     playing INTEGER NOT NULL,
+     position REAL NOT NULL,
+     at INTEGER NOT NULL,
+     by_id TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS group_chats (
      id TEXT PRIMARY KEY,
      name TEXT NOT NULL DEFAULT '',
@@ -2690,6 +2698,7 @@ export class Hub extends DurableObject {
         const voice = { room, muted: !!d.muted, deaf: !!d.deaf, video: !!d.video, screen: false, since: Date.now() };
         ws.serializeAttachment({ ...ws.deserializeAttachment(), voice });
         ws.send(JSON.stringify({ type: "voice_joined", room, participants: this.voiceParticipants(room) }));
+        ws.send(JSON.stringify({ type: "watch", room, state: this.watchView(room) }));
         this.pushVoice(room, { skip: ws });
         // nobody was in this DM/group call yet: ring everyone else
         if (!already.length && !room.startsWith("ch:")) {
@@ -2736,6 +2745,27 @@ export class Hub extends DurableObject {
         this.lastSound.set(u.id, now);
         const out = JSON.stringify({ type: "sound", from: u.id, sound });
         for (const x of this.voiceSockets(a.voice.room)) x.send(out);
+        return;
+      }
+
+      case "watch": {
+        if (!a.voice) return;
+        const room = a.voice.room, now = Date.now();
+        const cur = this.one("SELECT * FROM watch_state WHERE room = ?", room);
+        const pos = Math.max(0, Math.min(36000, Number(d.position) || 0));
+        if (d.action === "load") {
+          const id = String(d.videoId ?? "");
+          if (!/^[A-Za-z0-9_-]{11}$/.test(id)) return err("that doesn't look like a YouTube link");
+          this.sql.exec("INSERT OR REPLACE INTO watch_state (room, video_id, title, playing, position, at, by_id) VALUES (?, ?, ?, 1, ?, ?, ?)", room, id, oneLine(d.title, 120), pos, now, u.id);
+        } else if (!cur) return;
+        else if (d.action === "stop") this.sql.exec("DELETE FROM watch_state WHERE room = ?", room);
+        else if (d.action === "play" || d.action === "pause" || d.action === "seek") {
+          const playing = d.action === "seek" ? cur.playing : d.action === "play" ? 1 : 0;
+          const here = cur.playing ? cur.position + (now - cur.at) / 1000 : cur.position;
+          this.sql.exec("UPDATE watch_state SET playing = ?, position = ?, at = ?, by_id = ? WHERE room = ?", playing, d.action === "seek" || Number.isFinite(Number(d.position)) ? pos : here, now, u.id, room);
+        } else return;
+        const out = JSON.stringify({ type: "watch", room, state: this.watchView(room), action: d.action, from: u.id });
+        for (const x of this.voiceSockets(room)) x.send(out);
         return;
       }
 
@@ -3393,7 +3423,14 @@ export class Hub extends DurableObject {
    * tell everyone who can see this chat who's in its call.
    * `gone`: a socket that's closing (left out of the list); `skip`: don't send to this socket
    */
+  /** Watch Together: what's playing in a call (position counts on while it plays) */
+  watchView(room) {
+    const w = this.one("SELECT * FROM watch_state WHERE room = ?", room);
+    return w ? { videoId: w.video_id, title: w.title, playing: !!w.playing, position: w.position, at: w.at, by: w.by_id, now: Date.now() } : null;
+  }
   pushVoice(room, { gone, skip } = {}) {
+    // the last person left: stop the video
+    if (!this.voiceParticipants(room, gone).length) this.sql.exec("DELETE FROM watch_state WHERE room = ?", room);
     this.sendTo(room, { type: "voice_state", room, participants: this.voiceParticipants(room, gone) }, skip || gone);
   }
   /** every ongoing call this user can see (for the sidebar on connect) */

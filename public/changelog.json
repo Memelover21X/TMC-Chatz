@@ -1,6 +1,16 @@
 {
   "releases": [
     {
+      "version": "3.4.0",
+      "name": "Watch Party",
+      "date": "December 2026",
+      "items": [
+        "Watch Together: in a voice or video call, tap the 📺 button and paste a YouTube link. Everyone watches it in sync",
+        "Anyone in the call can play, pause, skip 10 seconds or jump along the bar, and it moves for everybody",
+        "People who join the call later start at the right spot. Links with a start time (like &t=1m30s) start there"
+      ]
+    },
+    {
       "version": "3.3.0",
       "name": "Calendar",
       "date": "December 2026",

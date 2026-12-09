@@ -1709,3 +1709,17 @@ img.sticker { display: block; width: 160px; height: 160px; object-fit: contain; 
 .event-avs .av:last-child { margin-right: 4px; }
 .event-time-row .row { display: flex; gap: 8px; }
 .event-time-row .row .input { flex: 1; }
+
+/* ---------- Watch Together ---------- */
+.watch-panel { flex-shrink: 0; width: min(100%, 960px); margin: 10px auto 0; padding: 0 12px; }
+.watch-frame { position: relative; aspect-ratio: 16 / 9; max-height: 52vh; margin: 0 auto; background: #000; border-radius: 10px; overflow: hidden; }
+.watch-frame iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+.watch-shield { position: absolute; inset: 0; }
+.watch-title { color: #fff; font-weight: 700; font-size: 14px; margin: 8px 2px 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.watch-bar { display: flex; align-items: center; gap: 4px; color: #dbdee1; }
+.watch-bar .icon-btn { color: #dbdee1; }
+.watch-bar .icon-btn:hover { background: rgba(255, 255, 255, .12); color: #fff; }
+.watch-track { flex: 1; height: 6px; border-radius: 3px; background: rgba(255, 255, 255, .2); cursor: pointer; margin: 0 6px; position: relative; }
+.watch-fill { position: absolute; inset: 0 auto 0 0; background: #ff3d3d; border-radius: 3px; }
+.watch-time { font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; min-width: 84px; text-align: right; }
+.call-stage:has(#watch-panel) .stage-grid { flex: 0 0 auto; max-height: 26vh; }

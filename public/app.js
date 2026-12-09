@@ -784,6 +784,14 @@
       case "admin_done":
         send({ type: "admin_users", query: $("#admin-search")?.value || "" });
         break;
+      case "watch":
+        if (S.call && m.room === S.call.room) {
+          watch.state = m.state ? { ...m.state, room: m.room } : null;
+          if (m.state) watch.offset = m.state.now - Date.now();
+          if (m.from && m.from !== S.me.id && m.action && m.action !== "seek") toast(`📺 ${nameOf(userOf(m.from))} ${m.action === "load" ? "started a video" : m.action === "stop" ? "stopped the video" : m.action === "play" ? "pressed play" : "paused"}`);
+          if (S.channel === S.call.room) renderStage();
+        }
+        break;
       case "voice_joined":
       case "voice_state":
       case "voice_kicked":
@@ -5126,6 +5134,9 @@
 
   function leaveCall(tellServer = true) {
     if (!S.call) return;
+    watch.state = null;
+    $("#watch-panel")?.remove();
+    watch.frame = null;
     if (tellServer) send({ type: "voice_leave" });
     for (const id of [...S.call.peers.keys()]) closePeer(id);
     for (const t of S.call.local.getTracks()) t.stop();
@@ -5483,9 +5494,109 @@
       ctrl(S.selfMute || S.selfDeaf ? "mic-off" : "mic", S.selfMute || S.selfDeaf ? "Unmute" : "Mute", false, toggleMute, S.selfMute || S.selfDeaf ? "muted" : ""),
       ctrl(S.selfDeaf ? "headphones-off" : "headphones", S.selfDeaf ? "Undeafen" : "Deafen", false, toggleDeafen, S.selfDeaf ? "muted" : ""),
       ctrl("music", "Soundboard", false, (e) => openSoundboard(e.currentTarget), "sb-btn"),
+      ctrl("tv", watch.state ? "Watch Together: change video" : "Watch Together", !!watch.state, () => watchDialog()),
       ctrl("phone-off", "Disconnect", false, () => leaveCall(), "hangup"));
     if (!stage.contains(grid)) fill(stage, grid, controls);
     else stage.replaceChild(controls, $(".stage-controls", stage));
+    renderWatch(stage);
+  }
+
+  // ---------- Watch Together: a YouTube video, in sync for everyone in the call ----------
+  const YT = "https://www.youtube-nocookie.com";
+  const watch = { state: null, offset: 0, frame: null, videoId: null, time: 0, duration: 0, title: "", playerState: -1, ready: false, ignoreUntil: 0 };
+  /** youtu.be/ID, youtube.com/watch?v=ID, /shorts/ID, /embed/ID, or just the ID */
+  function youtubeId(text) {
+    const t = String(text || "").trim();
+    const m = t.match(/(?:youtu\.be\/|v=|\/shorts\/|\/embed\/|\/live\/)([A-Za-z0-9_-]{11})/) || t.match(/^([A-Za-z0-9_-]{11})$/);
+    return m ? m[1] : null;
+  }
+  function watchDialog() {
+    const link = h("input", { class: "input", placeholder: "paste a YouTube link", autocomplete: "off" });
+    modal("📺 Watch Together", [h("p", { class: "hint", text: "Everyone in the call watches the same YouTube video, in sync. Anyone can play, pause or skip." }), link,
+      watch.state ? h("button", { class: "btn outline-danger", style: { marginTop: "10px" }, text: "Stop Watching", onclick: () => { send({ type: "watch", action: "stop" }); $("#modal-backdrop").click(); } }) : null],
+    [{ text: "Cancel" }, { text: "Watch", cls: "brand", run: () => {
+      const id = youtubeId(link.value);
+      if (!id) { toast("that doesn't look like a YouTube link"); return false; }
+      const t = link.value.match(/[?&#](?:t|start)=(?:(\d+)h)?(?:(\d+)m)?(\d+)s?/);
+      const start = t ? (Number(t[1] || 0) * 3600 + Number(t[2] || 0) * 60 + Number(t[3] || 0)) : 0;
+      send({ type: "watch", action: "load", videoId: id, position: start });
+    } }]);
+    if (innerWidth > 760) setTimeout(() => link.focus(), 50);
+  }
+  const ytCommand = (func, args = []) => watch.frame?.contentWindow?.postMessage(JSON.stringify({ event: "command", func, args }), YT);
+  const watchExpected = () => {
+    const st = watch.state;
+    if (!st) return 0;
+    return st.position + (st.playing ? Math.max(0, (Date.now() + watch.offset - st.at) / 1000) : 0);
+  };
+  function applyWatch() {
+    if (!watch.state || !watch.ready) return;
+    const want = watchExpected();
+    if (Math.abs(watch.time - want) > 2) ytCommand("seekTo", [want, true]);
+    if (watch.state.playing && watch.playerState !== 1) ytCommand("playVideo");
+    if (!watch.state.playing && watch.playerState === 1) ytCommand("pauseVideo");
+  }
+  setInterval(() => { if (watch.state && watch.frame?.isConnected) applyWatch(); }, 4000);
+  window.addEventListener("message", (e) => {
+    if (e.origin !== YT || e.source !== watch.frame?.contentWindow) return;
+    let d;
+    try { d = JSON.parse(e.data); } catch { return; }
+    if (d.event === "onReady") { watch.ready = true; ytCommand("setVolume", [80]); applyWatch(); }
+    if (d.event === "infoDelivery" && d.info) {
+      if (typeof d.info.currentTime === "number") watch.time = d.info.currentTime;
+      if (typeof d.info.duration === "number" && d.info.duration) watch.duration = d.info.duration;
+      if (typeof d.info.playerState === "number") watch.playerState = d.info.playerState;
+      if (d.info.videoData?.title) watch.title = d.info.videoData.title;
+      drawWatchBar();
+    }
+  });
+  const fmtClock = (sec) => { sec = Math.max(0, Math.floor(sec)); const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), x = sec % 60; return `${h ? h + ":" + String(m).padStart(2, "0") : m}:${String(x).padStart(2, "0")}`; };
+  function drawWatchBar() {
+    const bar = $("#watch-panel .watch-bar");
+    if (!bar || !watch.state) return;
+    const t = watch.ready ? watch.time : watchExpected();
+    $(".watch-fill", bar).style.width = watch.duration ? `${Math.min(100, (t / watch.duration) * 100)}%` : "0%";
+    $(".watch-time", bar).textContent = `${fmtClock(t)}${watch.duration ? " / " + fmtClock(watch.duration) : ""}`;
+    $(".watch-title", bar.parentElement).textContent = watch.title || "YouTube";
+    fill($(".watch-play", bar), ic(watch.state.playing ? "pause" : "play"));
+  }
+  function renderWatch(stage) {
+    let panel = $("#watch-panel", stage);
+    const st = watch.state;
+    if (!st || !S.call || st.room !== S.call.room) { panel?.remove(); if (watch.frame && !watch.frame.isConnected) watch.frame = null; return; }
+    if (!panel) {
+      const scrub = h("div", { class: "watch-track", title: "Jump to", onclick: (e) => {
+        if (!watch.duration) return;
+        const r = e.currentTarget.getBoundingClientRect();
+        send({ type: "watch", action: "seek", position: ((e.clientX - r.left) / r.width) * watch.duration });
+      } }, h("div", { class: "watch-fill" }));
+      panel = h("div", { id: "watch-panel", class: "watch-panel" },
+        h("div", { class: "watch-frame" }),
+        h("div", { class: "watch-title" }),
+        h("div", { class: "watch-bar" },
+          h("button", { class: "icon-btn watch-play", title: "Play / pause", onclick: () => send({ type: "watch", action: watch.state?.playing ? "pause" : "play", position: watch.ready ? watch.time : watchExpected() }) }),
+          h("button", { class: "icon-btn", title: "Back 10 seconds", onclick: () => send({ type: "watch", action: "seek", position: Math.max(0, (watch.ready ? watch.time : watchExpected()) - 10) }) }, ic("chevron-left")),
+          h("button", { class: "icon-btn", title: "Forward 10 seconds", onclick: () => send({ type: "watch", action: "seek", position: (watch.ready ? watch.time : watchExpected()) + 10 }) }, ic("chevron-right")),
+          scrub, h("span", { class: "watch-time" }),
+          h("button", { class: "icon-btn", title: "Stop watching", onclick: () => send({ type: "watch", action: "stop" }) }, ic("x"))));
+      stage.prepend(panel);
+    }
+    if (watch.videoId !== st.videoId || !watch.frame || !watch.frame.isConnected) {
+      watch.videoId = st.videoId;
+      watch.ready = false;
+      watch.time = 0;
+      watch.duration = 0;
+      watch.title = "";
+      // the YouTube player in a frame; we steer it with messages (no YouTube scripts on our page)
+      watch.frame = h("iframe", {
+        src: `${YT}/embed/${st.videoId}?enablejsapi=1&controls=0&disablekb=1&playsinline=1&rel=0&modestbranding=1&origin=${encodeURIComponent(location.origin)}&start=${Math.floor(watchExpected())}`,
+        allow: "autoplay; encrypted-media; picture-in-picture", referrerpolicy: "strict-origin-when-cross-origin", title: "YouTube video",
+      });
+      watch.frame.addEventListener("load", () => watch.frame?.contentWindow?.postMessage(JSON.stringify({ event: "listening", id: "tmc", channel: "widget" }), YT));
+      fill($(".watch-frame", panel), watch.frame, h("div", { class: "watch-shield", title: "Use the controls below so everyone stays in sync" }));
+    }
+    drawWatchBar();
+    applyWatch();
   }
 
   function tileFor(id) {
