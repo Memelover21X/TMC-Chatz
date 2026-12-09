@@ -482,15 +482,41 @@
     }
   });
   // ---------- passkeys (log in with your face, fingerprint or device PIN) ----------
-  const passkeysSupported = () => !!window.PublicKeyCredential && !!navigator.credentials?.create && !navigator.userAgent.includes("TMCChatzApp");
+  // the Android app (3.11.0+) does passkeys natively, through Android's Credential Manager
+  const nativePasskeys = () => { try { return !!window.TMCApp?.passkeyCreate && !!TMCApp.passkeysAvailable(); } catch { return false; } };
+  const passkeysSupported = () => nativePasskeys() || (!!window.PublicKeyCredential && !!navigator.credentials?.create && !navigator.userAgent.includes("TMCChatzApp"));
+  const nativeWaits = new Map();
+  window.__tmcPasskey = (id, error, data) => {
+    const w = nativeWaits.get(id);
+    nativeWaits.delete(id);
+    if (!w) return;
+    if (error) w.reject(Object.assign(new Error(data || "that didn't work"), { name: error }));
+    else { try { w.resolve(JSON.parse(data)); } catch { w.reject(new Error("bad passkey response")); } }
+  };
+  /** ask the Android app: kind "create" | "get", request is the standard WebAuthn JSON */
+  const nativePasskey = (kind, request) => new Promise((resolve, reject) => {
+    const id = Math.random().toString(36).slice(2);
+    nativeWaits.set(id, { resolve, reject });
+    TMCApp[kind === "create" ? "passkeyCreate" : "passkeyGet"](JSON.stringify(request), id);
+  });
   const toB64url = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
   const fromB64url = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4)), (c) => c.charCodeAt(0));
-  const passkeyError = (e) => (e?.name === "NotAllowedError" ? null : e?.name === "InvalidStateError" ? "that passkey is already added" : e?.message || "that didn't work");
+  const passkeyError = (e) => (e?.name === "NotAllowedError" ? null : e?.name === "InvalidStateError" ? "that passkey is already added"
+    : e?.name === "NoCredential" ? "there's no TMC Chatz passkey on this phone yet: log in with your password, then add one in Settings" : e?.message || "that didn't work");
   async function passkeyLogin() {
     const err = $("#login-form .form-error");
     err.textContent = "";
     try {
       const o = await api("/api/passkeys/login/options", { method: "POST", body: {} });
+      if (nativePasskeys()) {
+        const c = await nativePasskey("get", { challenge: o.challenge, rpId: o.rpId, timeout: o.timeout, userVerification: o.userVerification, allowCredentials: [] });
+        const r = await api("/api/passkeys/login", { method: "POST", body: {
+          id: c.id, clientDataJSON: c.response.clientDataJSON, authenticatorData: c.response.authenticatorData, signature: c.response.signature, userHandle: c.response.userHandle || null,
+        } });
+        $("#login-form").reset();
+        enterApp(r.me);
+        return;
+      }
       const cred = await navigator.credentials.get({ publicKey: { challenge: fromB64url(o.challenge), rpId: o.rpId, timeout: o.timeout, userVerification: o.userVerification, allowCredentials: [] } });
       if (!cred) return;
       const r = await api("/api/passkeys/login", { method: "POST", body: {
@@ -507,6 +533,15 @@
   async function addPasskey() {
     try {
       const o = await api("/api/passkeys/register/options", { method: "POST", body: {} });
+      if (nativePasskeys()) {
+        const c = await nativePasskey("create", o);
+        await api("/api/passkeys/register", { method: "POST", body: {
+          id: c.id, clientDataJSON: c.response.clientDataJSON, attestationObject: c.response.attestationObject, name: "Android phone",
+        } });
+        toast("passkey added 🔑 next time, log in with it");
+        if (settingsTab === "account") showTab("account");
+        return;
+      }
       const cred = await navigator.credentials.create({ publicKey: {
         ...o, challenge: fromB64url(o.challenge), user: { ...o.user, id: fromB64url(o.user.id) },
         excludeCredentials: o.excludeCredentials.map((c) => ({ ...c, id: fromB64url(c.id) })),
@@ -542,7 +577,7 @@
         h("div", {}, h("div", { class: "section-label", text: "Passkeys" }),
           h("p", { text: passkeysSupported()
             ? "Log in with your face, fingerprint or device PIN instead of your password. Passkeys can't be phished or leaked."
-            : inAndroidApp ? "Add passkeys on the website (in Chrome) for now; then you can use them in the browser." : "This browser doesn't support passkeys." })),
+            : inAndroidApp ? "Passkeys need Android 9 or newer, and the latest TMC Chatz app (Settings → About → Check for Updates)." : "This browser doesn't support passkeys." })),
         passkeysSupported() ? h("button", { class: "btn brand", onclick: addPasskey }, ic("key"), "Add a Passkey") : null),
       box,
     ];

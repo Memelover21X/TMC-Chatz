@@ -107,6 +107,12 @@ The `android/` folder holds a small native Android app that wraps your live chat
 
 To build it yourself, you need Android Studio or the Android SDK: `cd android && ./gradlew assembleRelease`.
 
+**Passkeys in the app** use Android's Credential Manager (Android 9+). Android only allows it because the
+site serves `/.well-known/assetlinks.json`, naming the app and its signing certificate. The certificate of the
+current release key is built in. If you ever sign the app with a different key, put its SHA-256
+fingerprint (`keytool -list -v -keystore release.jks`, the `AB:CD:…` line) in a Cloudflare setting called
+`ANDROID_CERT_SHA256`, or passkeys in the app will stop working. It's a public value, not a secret.
+
 ## Windows app
 
 `desktop/` is the Windows app: a small [Electron](https://www.electronjs.org/) window around the site, with a

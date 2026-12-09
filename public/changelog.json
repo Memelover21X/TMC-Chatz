@@ -1,6 +1,15 @@
 {
   "releases": [
     {
+      "version": "3.11.0",
+      "name": "Fingerprint",
+      "date": "December 2026",
+      "items": [
+        "Passkeys in the Android app: add one and log in with your fingerprint, face or PIN, right in the app",
+        "Uses the phone's own passkey manager, so passkeys you made in Chrome on the same Google account work too"
+      ]
+    },
+    {
       "version": "3.10.0",
       "name": "Takeout",
       "date": "December 2026",

@@ -20,7 +20,7 @@ const equal = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
 export const ALGS = { ES256: -7, RS256: -257, EdDSA: -8 };
 
 /** the parts of clientDataJSON and authenticatorData every check needs */
-async function checkCommon({ clientDataJSON, authenticatorData }, { type, challenge, origin, rpId }) {
+async function checkCommon({ clientDataJSON, authenticatorData }, { type, challenge, origins, rpId }) {
   const cdBytes = unb64url(clientDataJSON);
   let cd;
   try {
@@ -30,7 +30,8 @@ async function checkCommon({ clientDataJSON, authenticatorData }, { type, challe
   }
   if (cd.type !== type) throw new Error("wrong kind of passkey response");
   if (cd.challenge !== challenge) throw new Error("that request expired, try again");
-  if (cd.origin !== origin) throw new Error("that passkey response is for another website");
+  // the website itself, or the TMC Chatz Android app (its origin is "android:apk-key-hash:<its signing key>")
+  if (!origins.includes(cd.origin)) throw new Error("that passkey response is for another website");
   const auth = unb64url(authenticatorData);
   if (auth.length < 37) throw new Error("bad authenticator data");
   if (!equal(auth.slice(0, 32), await sha256(new TextEncoder().encode(rpId)))) throw new Error("that passkey is for another website");
@@ -70,8 +71,62 @@ export function derToRaw(der) {
   return raw;
 }
 
+// ---------- reading the key out of attestationObject ----------
+// Browsers hand us the public key ready to use; Android's Credential Manager only
+// gives the standard attestationObject (CBOR), so we read the key from that.
+
+/** a small CBOR reader: enough for attestation objects and COSE keys. Returns [value, bytes used] */
+function cbor(b, o = 0) {
+  const ib = b[o++], major = ib >> 5, info = ib & 31;
+  let n;
+  if (info < 24) n = info;
+  else if (info === 24) n = b[o++];
+  else if (info === 25) { n = (b[o] << 8) | b[o + 1]; o += 2; }
+  else if (info === 26) { n = ((b[o] << 24) >>> 0) + ((b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]); o += 4; }
+  else throw new Error("bad passkey data");
+  if (major === 0) return [n, o];
+  if (major === 1) return [-1 - n, o];
+  if (major === 2) return [b.slice(o, o + n), o + n];
+  if (major === 3) return [new TextDecoder().decode(b.slice(o, o + n)), o + n];
+  if (major === 4) {
+    const arr = [];
+    for (let i = 0; i < n; i++) { let v; [v, o] = cbor(b, o); arr.push(v); }
+    return [arr, o];
+  }
+  if (major === 5) {
+    const map = new Map();
+    for (let i = 0; i < n; i++) { let k, v; [k, o] = cbor(b, o); [v, o] = cbor(b, o); map.set(k, v); }
+    return [map, o];
+  }
+  if (major === 7 && (info === 20 || info === 21)) return [info === 21, o];
+  throw new Error("bad passkey data");
+}
+const toB64urlStr = (u8) => b64url(u8);
+/** COSE key -> SPKI (what we save), using Web Crypto to do the conversion */
+async function coseToSpki(key) {
+  const kty = key.get(1), alg = key.get(3);
+  let jwk, params;
+  if (kty === 2 && alg === ALGS.ES256) { jwk = { kty: "EC", crv: "P-256", x: toB64urlStr(key.get(-2)), y: toB64urlStr(key.get(-3)) }; params = { name: "ECDSA", namedCurve: "P-256" }; }
+  else if (kty === 3 && alg === ALGS.RS256) { jwk = { kty: "RSA", n: toB64urlStr(key.get(-1)), e: toB64urlStr(key.get(-2)) }; params = { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }; }
+  else if (kty === 1 && alg === ALGS.EdDSA) { jwk = { kty: "OKP", crv: "Ed25519", x: toB64urlStr(key.get(-2)) }; params = { name: "Ed25519" }; }
+  else throw new Error("that kind of passkey isn't supported");
+  const k = await crypto.subtle.importKey("jwk", jwk, params, true, ["verify"]);
+  return { publicKey: b64url(await crypto.subtle.exportKey("spki", k)), alg };
+}
+/** fill in authenticatorData, publicKey and alg from attestationObject */
+export async function fromAttestation(res) {
+  const [att] = cbor(unb64url(res.attestationObject));
+  const auth = att instanceof Map ? att.get("authData") : null;
+  if (!(auth instanceof Uint8Array) || auth.length < 55 || !(auth[32] & 0x40)) throw new Error("bad passkey data");
+  const idLen = (auth[53] << 8) | auth[54];
+  const [key] = cbor(auth, 55 + idLen);
+  if (!(key instanceof Map)) throw new Error("bad passkey data");
+  return { ...res, authenticatorData: b64url(auth), ...(await coseToSpki(key)) };
+}
+
 /** a new passkey: returns what to save */
 export async function verifyRegistration(res, expected) {
+  if (res.attestationObject) res = await fromAttestation(res);
   const { signCount } = await checkCommon(res, { ...expected, type: "webauthn.create" });
   const alg = Number(res.alg);
   if (!Object.values(ALGS).includes(alg)) throw new Error("that kind of passkey isn't supported");

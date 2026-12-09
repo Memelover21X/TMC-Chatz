@@ -36,7 +36,24 @@ import android.widget.FrameLayout;
 import android.widget.Toast;
 import android.window.OnBackInvokedDispatcher;
 
+import androidx.credentials.CreateCredentialResponse;
+import androidx.credentials.CreatePublicKeyCredentialRequest;
+import androidx.credentials.CreatePublicKeyCredentialResponse;
+import androidx.credentials.Credential;
+import androidx.credentials.CredentialManager;
+import androidx.credentials.CredentialManagerCallback;
+import androidx.credentials.GetCredentialRequest;
+import androidx.credentials.GetCredentialResponse;
+import androidx.credentials.GetPublicKeyCredentialOption;
+import androidx.credentials.PublicKeyCredential;
+import androidx.credentials.exceptions.CreateCredentialCancellationException;
+import androidx.credentials.exceptions.CreateCredentialException;
+import androidx.credentials.exceptions.GetCredentialCancellationException;
+import androidx.credentials.exceptions.GetCredentialException;
+import androidx.credentials.exceptions.NoCredentialException;
+import androidx.credentials.exceptions.publickeycredential.CreatePublicKeyCredentialDomException;
 import java.util.ArrayList;
+import java.util.concurrent.Executor;
 
 import com.google.firebase.messaging.FirebaseMessaging;
 import org.json.JSONObject;
@@ -201,6 +218,90 @@ public class MainActivity extends Activity {
         public void callEnded() {
             runOnUiThread(MainActivity.this::endCallMode);
         }
+
+        /** passkeys through Android's Credential Manager (Android 9+) */
+        @JavascriptInterface
+        public boolean passkeysAvailable() {
+            return Build.VERSION.SDK_INT >= 28;
+        }
+
+        @JavascriptInterface
+        public void passkeyCreate(String requestJson, String callbackId) {
+            runOnUiThread(() -> createPasskey(requestJson, callbackId));
+        }
+
+        @JavascriptInterface
+        public void passkeyGet(String requestJson, String callbackId) {
+            runOnUiThread(() -> getPasskey(requestJson, callbackId));
+        }
+    }
+
+    // ---------- passkeys ----------
+    // The page sends the standard WebAuthn JSON; Credential Manager shows the phone's
+    // passkey sheet (Google Password Manager or another provider) and gives JSON back.
+    // The website lists this app in /.well-known/assetlinks.json, so it may use its passkeys.
+    private final Executor onMain = this::runOnUiThread;
+
+    private void createPasskey(String requestJson, String callbackId) {
+        try {
+            CredentialManager.create(this).createCredentialAsync(this, new CreatePublicKeyCredentialRequest(requestJson), null, onMain,
+                    new CredentialManagerCallback<CreateCredentialResponse, CreateCredentialException>() {
+                        @Override
+                        public void onResult(CreateCredentialResponse result) {
+                            if (result instanceof CreatePublicKeyCredentialResponse) {
+                                passkeyReply(callbackId, null, ((CreatePublicKeyCredentialResponse) result).getRegistrationResponseJson());
+                            } else {
+                                passkeyReply(callbackId, "UnknownError", "unexpected response");
+                            }
+                        }
+
+                        @Override
+                        public void onError(CreateCredentialException e) {
+                            String name = e instanceof CreateCredentialCancellationException ? "NotAllowedError"
+                                    : e instanceof CreatePublicKeyCredentialDomException && String.valueOf(e.getType()).toUpperCase().contains("INVALID_STATE") ? "InvalidStateError"
+                                    : "UnknownError";
+                            passkeyReply(callbackId, name, e.getMessage());
+                        }
+                    });
+        } catch (Exception e) {
+            passkeyReply(callbackId, "UnknownError", e.getMessage());
+        }
+    }
+
+    private void getPasskey(String requestJson, String callbackId) {
+        try {
+            GetCredentialRequest request = new GetCredentialRequest.Builder()
+                    .addCredentialOption(new GetPublicKeyCredentialOption(requestJson))
+                    .build();
+            CredentialManager.create(this).getCredentialAsync(this, request, null, onMain,
+                    new CredentialManagerCallback<GetCredentialResponse, GetCredentialException>() {
+                        @Override
+                        public void onResult(GetCredentialResponse result) {
+                            Credential c = result.getCredential();
+                            if (c instanceof PublicKeyCredential) {
+                                passkeyReply(callbackId, null, ((PublicKeyCredential) c).getAuthenticationResponseJson());
+                            } else {
+                                passkeyReply(callbackId, "UnknownError", "unexpected response");
+                            }
+                        }
+
+                        @Override
+                        public void onError(GetCredentialException e) {
+                            String name = e instanceof GetCredentialCancellationException ? "NotAllowedError"
+                                    : e instanceof NoCredentialException ? "NoCredential" : "UnknownError";
+                            passkeyReply(callbackId, name, e.getMessage());
+                        }
+                    });
+        } catch (Exception e) {
+            passkeyReply(callbackId, "UnknownError", e.getMessage());
+        }
+    }
+
+    /** hand the answer back to the page: window.__tmcPasskey(id, error, data) */
+    private void passkeyReply(String callbackId, String error, String data) {
+        String js = "window.__tmcPasskey && window.__tmcPasskey(" + JSONObject.quote(callbackId) + ", "
+                + (error == null ? "null" : JSONObject.quote(error)) + ", " + JSONObject.quote(data == null ? "" : data) + ")";
+        runOnUiThread(() -> web.evaluateJavascript(js, null));
     }
 
     private void endCallMode() {

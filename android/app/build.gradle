@@ -63,4 +63,7 @@ android {
 dependencies {
     // push notifications in the app (only switched on when the FCM_* settings are present)
     implementation "com.google.firebase:firebase-messaging:24.1.0"
+    // passkeys in the app (Android's Credential Manager; the Play Services part does the work on most phones)
+    implementation "androidx.credentials:credentials:1.3.0"
+    implementation "androidx.credentials:credentials-play-services-auth:1.3.0"
 }

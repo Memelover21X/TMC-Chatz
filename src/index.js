@@ -408,6 +408,7 @@ export default {
     if (url.pathname === "/download/tmc-chatz.zip") {
       return downloadApkZip();
     }
+    if (url.pathname === "/.well-known/assetlinks.json") return assetLinks(env);
     if (url.pathname === "/download/windows") {
       return downloadWindows();
     }
@@ -421,6 +422,20 @@ export default {
     ctx.waitUntil(hub.expireGifts()); // gifted Turbo that ran out
   },
 };
+
+// The Android app's signing certificate (SHA-256). Android checks this file before it
+// lets the app use this website's passkeys. Override with the ANDROID_CERT_SHA256
+// setting (comma-separated, "AB:CD:…") if the app is signed with another key.
+const ANDROID_PACKAGE = "com.tmcchatz.app";
+const ANDROID_CERT_SHA256 = "20:E4:8D:EB:EC:67:8F:3F:60:8D:C0:F9:58:62:E4:80:01:EE:99:71:31:62:1A:F9:CD:E7:47:86:8B:89:CD:3A";
+const androidCerts = (env) => String(env.ANDROID_CERT_SHA256 || ANDROID_CERT_SHA256).split(/[\s,]+/).map((f) => f.trim().toUpperCase()).filter((f) => /^([0-9A-F]{2}:){31}[0-9A-F]{2}$/.test(f));
+const androidCertHashes = (env) => androidCerts(env).map((f) => Uint8Array.from(f.split(":"), (x) => parseInt(x, 16)));
+function assetLinks(env) {
+  return new Response(JSON.stringify([{
+    relation: ["delegate_permission/common.handle_all_urls", "delegate_permission/common.get_login_creds"],
+    target: { namespace: "android_app", package_name: ANDROID_PACKAGE, sha256_cert_fingerprints: androidCerts(env) },
+  }]), { headers: { "content-type": "application/json", "cache-control": "public, max-age=3600", "access-control-allow-origin": "*" } });
+}
 
 /** base64 for big buffers (String.fromCharCode(...) overflows the stack past ~100k bytes) */
 function bytesToB64(u8) {
@@ -1520,6 +1535,10 @@ export class Hub extends DurableObject {
       .map((p) => ({ id: p.id, name: p.name, created: p.created, lastUsed: p.last_used }));
   }
   /** a one-time challenge (5 minutes), plus what the browser needs to make or use a passkey */
+  /** where passkey responses may come from: this website, and the Android app (signed with our key) */
+  passkeyOrigins(url) {
+    return [url.origin, ...androidCertHashes(this.env).map((h) => `android:apk-key-hash:${b64url(h)}`)];
+  }
   passkeyChallenge(u, kind, url) {
     this.sql.exec("DELETE FROM webauthn_challenges WHERE expires < ?", Date.now());
     const challenge = b64url(randomBytes(32));
@@ -1549,7 +1568,7 @@ export class Hub extends DurableObject {
     const challenge = this.takeChallenge(b.clientDataJSON, "register", u.id);
     let saved;
     try {
-      saved = await verifyRegistration(b, { challenge, origin: url.origin, rpId: url.hostname });
+      saved = await verifyRegistration(b, { challenge, origins: this.passkeyOrigins(url), rpId: url.hostname });
     } catch (e) {
       fail(400, e.message);
     }
@@ -1565,7 +1584,7 @@ export class Hub extends DurableObject {
     if (!p) fail(401, "that passkey isn't linked to an account here (maybe it was removed)");
     let count;
     try {
-      count = await verifyAssertion(b, { challenge, origin: url.origin, rpId: url.hostname }, { publicKey: p.public_key, alg: p.alg, signCount: p.sign_count });
+      count = await verifyAssertion(b, { challenge, origins: this.passkeyOrigins(url), rpId: url.hostname }, { publicKey: p.public_key, alg: p.alg, signCount: p.sign_count });
     } catch (e) {
       fail(401, e.message);
     }
