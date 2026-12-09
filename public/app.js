@@ -465,6 +465,76 @@
       enterApp(r.me);
     }
   });
+  // ---------- passkeys (log in with your face, fingerprint or device PIN) ----------
+  const passkeysSupported = () => !!window.PublicKeyCredential && !!navigator.credentials?.create && !navigator.userAgent.includes("TMCChatzApp");
+  const toB64url = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  const fromB64url = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4)), (c) => c.charCodeAt(0));
+  const passkeyError = (e) => (e?.name === "NotAllowedError" ? null : e?.name === "InvalidStateError" ? "that passkey is already added" : e?.message || "that didn't work");
+  async function passkeyLogin() {
+    const err = $("#login-form .form-error");
+    err.textContent = "";
+    try {
+      const o = await api("/api/passkeys/login/options", { method: "POST", body: {} });
+      const cred = await navigator.credentials.get({ publicKey: { challenge: fromB64url(o.challenge), rpId: o.rpId, timeout: o.timeout, userVerification: o.userVerification, allowCredentials: [] } });
+      if (!cred) return;
+      const r = await api("/api/passkeys/login", { method: "POST", body: {
+        id: cred.id, clientDataJSON: toB64url(cred.response.clientDataJSON), authenticatorData: toB64url(cred.response.authenticatorData),
+        signature: toB64url(cred.response.signature), userHandle: cred.response.userHandle ? toB64url(cred.response.userHandle) : null,
+      } });
+      $("#login-form").reset();
+      enterApp(r.me);
+    } catch (e) {
+      const msg = passkeyError(e);
+      if (msg) err.textContent = msg;
+    }
+  }
+  async function addPasskey() {
+    try {
+      const o = await api("/api/passkeys/register/options", { method: "POST", body: {} });
+      const cred = await navigator.credentials.create({ publicKey: {
+        ...o, challenge: fromB64url(o.challenge), user: { ...o.user, id: fromB64url(o.user.id) },
+        excludeCredentials: o.excludeCredentials.map((c) => ({ ...c, id: fromB64url(c.id) })),
+      } });
+      if (!cred) return;
+      const pub = cred.response.getPublicKey?.(), alg = cred.response.getPublicKeyAlgorithm?.(), auth = cred.response.getAuthenticatorData?.();
+      if (!pub || !auth) throw new Error("this browser is too old for passkeys");
+      const guess = /Android/i.test(navigator.userAgent) ? "Android phone" : /iPhone|iPad/i.test(navigator.userAgent) ? "iPhone / iPad"
+        : /Windows/i.test(navigator.userAgent) ? "Windows PC" : /Mac/i.test(navigator.userAgent) ? "Mac" : "Passkey";
+      await api("/api/passkeys/register", { method: "POST", body: {
+        id: cred.id, clientDataJSON: toB64url(cred.response.clientDataJSON), authenticatorData: toB64url(auth),
+        publicKey: toB64url(pub), alg, name: guess,
+      } });
+      toast("passkey added 🔑 next time, log in with it");
+      if (settingsTab === "account") showTab("account");
+    } catch (e) {
+      const msg = passkeyError(e);
+      if (msg) toast(msg);
+    }
+  }
+  function passkeysSection() {
+    const box = h("div", { class: "settings-list passkey-list" }, h("p", { class: "hint", style: { padding: "10px 14px" }, text: "loading…" }));
+    const draw = (list) => fill(box, ...list.map((p) => h("div", { class: "settings-list-row" },
+      h("span", { class: "sl-icon" }, ic("key")),
+      h("div", { class: "sl-text" }, h("b", { text: p.name }), h("span", { class: "hint", text: `Added ${dateFmt.format(new Date(p.created))}${p.lastUsed ? ` · last used ${stamp(p.lastUsed)}` : ""}` })),
+      h("button", { class: "btn small-btn", text: "Remove", onclick: () => confirmAction(`Remove ${p.name}?`, "You won't be able to log in with it any more. You can add it again later.", "Remove",
+        async () => { try { draw((await api(`/api/passkeys/${p.id}`, { method: "DELETE" })).passkeys); } catch (e) { toast(e.message); } }) }))),
+      list.length ? null : h("p", { class: "hint", style: { padding: "10px 14px", margin: 0 }, text: "No passkeys yet." }));
+    api("/api/passkeys").then((r) => draw(r.passkeys)).catch(() => {});
+    return [
+      h("div", { class: "pc-sep" }),
+      h("div", { class: "section-box" },
+        h("div", {}, h("div", { class: "section-label", text: "Passkeys" }),
+          h("p", { text: passkeysSupported()
+            ? "Log in with your face, fingerprint or device PIN instead of your password. Passkeys can't be phished or leaked."
+            : inAndroidApp ? "Add passkeys on the website (in Chrome) for now; then you can use them in the browser." : "This browser doesn't support passkeys." })),
+        passkeysSupported() ? h("button", { class: "btn brand", onclick: addPasskey }, ic("key"), "Add a Passkey") : null),
+      box,
+    ];
+  }
+  if (passkeysSupported()) {
+    $("#login-form button[type=submit]").after(h("button", { type: "button", class: "btn big passkey-btn", onclick: passkeyLogin }, ic("key"), "Log in with a passkey"));
+  }
+
   wireForm("#register-form", async (data, form) => {
     const r = await api("/api/register", { method: "POST", body: data });
     form.reset();
@@ -3302,6 +3372,7 @@
               h("div", { class: "section-label", text: "Two-Factor Authentication (optional)" }),
               h("p", { text: "Protect your account with an extra code from an authenticator app like Google Authenticator, Authy, 1Password or Microsoft Authenticator." })),
             h("button", { class: "btn brand", text: "Enable Authenticator App", onclick: setup2fa })),
+      ...passkeysSection(),
       h("div", { class: "pc-sep" }),
       me.hasRecoveryKey
         ? h("div", { class: "section-box" },

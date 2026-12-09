@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { generateVapidKeys, sendWebPush, fcmAccessToken, sendFcm } from "./push.js";
+import { verifyRegistration, verifyAssertion, unb64url as unb64urlPk } from "./webauthn.js";
 
 /*
  * TMC Chatz backend.
@@ -153,6 +154,20 @@ const SCHEMA = [
      handled_by TEXT,
      handled_at INTEGER,
      outcome TEXT)`,
+  `CREATE TABLE IF NOT EXISTS passkeys (
+     id TEXT PRIMARY KEY,
+     user_id TEXT NOT NULL,
+     public_key TEXT NOT NULL,
+     alg INTEGER NOT NULL,
+     sign_count INTEGER NOT NULL DEFAULT 0,
+     name TEXT NOT NULL,
+     created INTEGER NOT NULL,
+     last_used INTEGER)`,
+  `CREATE TABLE IF NOT EXISTS webauthn_challenges (
+     challenge TEXT PRIMARY KEY,
+     user_id TEXT,
+     kind TEXT NOT NULL,
+     expires INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS group_chats (
      id TEXT PRIMARY KEY,
      name TEXT NOT NULL DEFAULT '',
@@ -1275,6 +1290,69 @@ export class Hub extends DurableObject {
   }
 
   // ----- sessions -----
+  // ----- passkeys -----
+  passkeysOf(userId) {
+    return this.all("SELECT id, name, created, last_used FROM passkeys WHERE user_id = ? ORDER BY created", userId)
+      .map((p) => ({ id: p.id, name: p.name, created: p.created, lastUsed: p.last_used }));
+  }
+  /** a one-time challenge (5 minutes), plus what the browser needs to make or use a passkey */
+  passkeyChallenge(u, kind, url) {
+    this.sql.exec("DELETE FROM webauthn_challenges WHERE expires < ?", Date.now());
+    const challenge = b64url(randomBytes(32));
+    this.sql.exec("INSERT INTO webauthn_challenges (challenge, user_id, kind, expires) VALUES (?, ?, ?, ?)", challenge, u?.id || null, kind, Date.now() + 5 * 60_000);
+    if (kind === "login") return json({ challenge, rpId: url.hostname, timeout: 120000, userVerification: "preferred" });
+    if (this.one("SELECT COUNT(*) AS n FROM passkeys WHERE user_id = ?", u.id).n >= 10) fail(400, "you can have up to 10 passkeys");
+    return json({
+      challenge,
+      rp: { name: "TMC Chatz", id: url.hostname },
+      user: { id: b64url(enc.encode(u.id)), name: u.username, displayName: u.display_name || u.username },
+      pubKeyCredParams: [{ type: "public-key", alg: -7 }, { type: "public-key", alg: -8 }, { type: "public-key", alg: -257 }],
+      excludeCredentials: this.all("SELECT id FROM passkeys WHERE user_id = ?", u.id).map((p) => ({ type: "public-key", id: p.id })),
+      authenticatorSelection: { residentKey: "required", requireResidentKey: true, userVerification: "preferred" },
+      attestation: "none",
+      timeout: 120000,
+    });
+  }
+  takeChallenge(clientDataJSON, kind, userId) {
+    let challenge;
+    try { challenge = JSON.parse(new TextDecoder().decode(unb64urlPk(clientDataJSON))).challenge; } catch { fail(400, "bad passkey response"); }
+    const c = this.one("SELECT * FROM webauthn_challenges WHERE challenge = ? AND kind = ? AND expires > ?", String(challenge), kind, Date.now());
+    if (!c || (userId && c.user_id !== userId)) fail(400, "that took too long, try again");
+    this.sql.exec("DELETE FROM webauthn_challenges WHERE challenge = ?", c.challenge);
+    return c.challenge;
+  }
+  async passkeyRegister(u, b, url) {
+    const challenge = this.takeChallenge(b.clientDataJSON, "register", u.id);
+    let saved;
+    try {
+      saved = await verifyRegistration(b, { challenge, origin: url.origin, rpId: url.hostname });
+    } catch (e) {
+      fail(400, e.message);
+    }
+    if (this.one("SELECT 1 AS x FROM passkeys WHERE id = ?", saved.id)) fail(400, "that passkey is already added");
+    const name = oneLine(b.name, 40) || "Passkey";
+    this.sql.exec("INSERT INTO passkeys (id, user_id, public_key, alg, sign_count, name, created) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      saved.id, u.id, saved.publicKey, saved.alg, saved.signCount, name, Date.now());
+    return json({ passkeys: this.passkeysOf(u.id) });
+  }
+  async passkeyLogin(b, url) {
+    const challenge = this.takeChallenge(b.clientDataJSON, "login", null);
+    const p = this.one("SELECT * FROM passkeys WHERE id = ?", String(b.id ?? ""));
+    if (!p) fail(401, "that passkey isn't linked to an account here (maybe it was removed)");
+    let count;
+    try {
+      count = await verifyAssertion(b, { challenge, origin: url.origin, rpId: url.hostname }, { publicKey: p.public_key, alg: p.alg, signCount: p.sign_count });
+    } catch (e) {
+      fail(401, e.message);
+    }
+    const u = this.user(p.user_id);
+    if (!u) fail(401, "that account doesn't exist any more");
+    if (u.banned_at) fail(403, `this account has been banned${u.ban_reason ? `: ${u.ban_reason}` : ""}`);
+    this.sql.exec("UPDATE passkeys SET sign_count = ?, last_used = ? WHERE id = ?", count, Date.now(), p.id);
+    // a passkey is already two factors (your device + your face, fingerprint or PIN), so no 2FA code
+    return this.startSession(u.id);
+  }
+
   async startSession(userId) {
     const token = b64url(randomBytes(32));
     const expires = Date.now() + SESSION_DAYS * 86_400_000;
@@ -1328,6 +1406,8 @@ export class Hub extends DurableObject {
     if (path === "/api/login" && method === "POST") return this.login(await readJson(req));
     if (path === "/api/login/2fa" && method === "POST") return this.login2fa(await readJson(req));
     if (path === "/api/recover" && method === "POST") return this.recover(await readJson(req));
+    if (path === "/api/passkeys/login/options" && method === "POST") return this.passkeyChallenge(null, "login", url);
+    if (path === "/api/passkeys/login" && method === "POST") return this.passkeyLogin(await readJson(req), url);
     // Stripe calls this (no login; checked by its signature instead)
     if (path === "/api/stripe/webhook" && method === "POST") return this.stripeWebhook(req);
 
@@ -1349,6 +1429,14 @@ export class Hub extends DurableObject {
       if (!n) fail(400, "notifications aren't on for any of your devices yet");
       await this.pushTo([u.id], { title: "TMC Chatz 🔔", body: "Notifications are working!", tag: "test", url: "/" }, { force: true });
       return json({ ok: true, devices: n });
+    }
+    if (path === "/api/passkeys" && method === "GET") return json({ passkeys: this.passkeysOf(u.id) });
+    if (path === "/api/passkeys/register/options" && method === "POST") return this.passkeyChallenge(u, "register", url);
+    if (path === "/api/passkeys/register" && method === "POST") return this.passkeyRegister(u, await readJson(req), url);
+    const pk = path.match(/^\/api\/passkeys\/([A-Za-z0-9_-]{16,1400})$/);
+    if (pk && method === "DELETE") {
+      this.sql.exec("DELETE FROM passkeys WHERE id = ? AND user_id = ?", pk[1], u.id);
+      return json({ passkeys: this.passkeysOf(u.id) });
     }
     if (path === "/api/gifs" && method === "GET") return this.gifSearch(url.searchParams.get("q") || "");
     const em = path.match(/^\/api\/servers\/([A-Za-z0-9_-]{1,40})\/emoji(?:\/([A-Za-z0-9_-]{8,40}))?$/);
@@ -1602,6 +1690,7 @@ export class Hub extends DurableObject {
     this.sql.exec("DELETE FROM push_subs WHERE user_id = ?", id);
     this.sql.exec("DELETE FROM tickets WHERE user_id = ?", id);
     this.sql.exec("DELETE FROM sessions WHERE user_id = ?", id);
+    this.sql.exec("DELETE FROM passkeys WHERE user_id = ?", id);
     if (b.deleteMessages) {
       for (const row of this.all("SELECT * FROM messages WHERE user_id = ?", id)) this.removeMessage(row);
     }

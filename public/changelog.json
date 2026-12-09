@@ -1,6 +1,17 @@
 {
   "releases": [
     {
+      "version": "2.12.0",
+      "name": "Keyring",
+      "date": "December 2026",
+      "items": [
+        "Passkeys: log in with your face, fingerprint or device PIN instead of a password. Add one in Settings → My Account",
+        "Tap \"Log in with a passkey\" on the login screen, no username or password needed",
+        "See when each passkey was last used, and remove any you don't want",
+        "Works on the website and in the Windows app (Windows Hello); the Android app keeps using passwords for now"
+      ]
+    },
+    {
       "version": "2.11.0",
       "name": "Watchtower",
       "date": "December 2026",

@@ -1623,3 +1623,4 @@ img.sticker { display: block; width: 160px; height: 160px; object-fit: contain; 
 .report-note { margin: 8px 0 0; font-style: italic; color: var(--text); }
 .report-card .btn-row { margin-top: 10px; }
 .settings-nav .badge { margin-left: auto; }
+.passkey-btn { margin-top: -6px; background: var(--bg-4); } .passkey-list { margin-top: 12px; }
