@@ -238,6 +238,8 @@
   const revealed = new Set(); // blocked people's messages you chose to show
   S.replyTo = null; // the message you're replying to
   S.mutes = {}; // chat key or "server:<id>" -> until (null = until you unmute)
+  S.mutuals = new Map(); // userId -> { friends: [ids], servers: [ids] } (asked for when you open a profile)
+  S.seen = new Map(); // DM key -> when the other person last read it (read receipts)
   S.detached = new Set(); // chats where you're looking at older messages (from search / a reply jump)
   const muteActive = (k) => k in S.mutes && (S.mutes[k] === null || S.mutes[k] > Date.now());
   /** muted directly, or its server is muted */
@@ -326,6 +328,58 @@
       : { backgroundColor: color };
   }
 
+  // ----- birthdays ("MM-DD", no year) -----
+  function todayMD(d = new Date()) {
+    return `${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  }
+  function isBirthdayToday(u) {
+    if (!u?.birthday) return false;
+    const d = new Date(), md = todayMD(d);
+    if (u.birthday === md) return true;
+    // 29 Feb birthdays: celebrated on 28 Feb when it's not a leap year
+    return u.birthday === "02-29" && md === "02-28" && new Date(d.getFullYear(), 1, 29).getMonth() !== 1;
+  }
+  function birthdayText(bd) {
+    return new Date(2000, +bd.slice(0, 2) - 1, +bd.slice(3)).toLocaleDateString(undefined, { day: "numeric", month: "long" });
+  }
+  /** month + day pickers; onChange gets "MM-DD" or "" */
+  function birthdayPicker(value, onChange) {
+    const months = Array.from({ length: 12 }, (_, i) => new Date(2000, i, 1).toLocaleDateString(undefined, { month: "long" }));
+    const mo = h("select", { class: "input", "aria-label": "Month" }, h("option", { value: "", text: "Month" }), ...months.map((name, i) => h("option", { value: String(i + 1).padStart(2, "0"), text: name })));
+    const day = h("select", { class: "input", "aria-label": "Day" });
+    const fillDays = () => {
+      const max = mo.value ? [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][+mo.value - 1] : 31;
+      const keep = day.value;
+      fill(day, h("option", { value: "", text: "Day" }), ...Array.from({ length: max }, (_, i) => h("option", { value: String(i + 1).padStart(2, "0"), text: String(i + 1) })));
+      day.value = +keep <= max ? keep : "";
+    };
+    mo.value = value ? value.slice(0, 2) : "";
+    fillDays();
+    day.value = value ? value.slice(3) : "";
+    const changed = () => { fillDays(); onChange(mo.value && day.value ? `${mo.value}-${day.value}` : ""); };
+    mo.onchange = changed;
+    day.onchange = changed;
+    const clear = h("button", { class: "btn link", type: "button", text: "Clear", onclick: () => { mo.value = ""; fillDays(); day.value = ""; onChange(""); } });
+    return h("div", { class: "bday-picker" }, mo, day, clear);
+  }
+  /** friends and servers you share with someone (from the server, cached per profile open) */
+  function mutualsEl(u) {
+    const mu = S.mutuals.get(u.id);
+    if (!mu) return h("div", { class: "pc-section pc-mutuals loading" }, h("h4", { text: "Mutuals" }), h("p", { class: "hint", text: "…" }));
+    const servers = mu.servers.map((id) => S.servers.get(id)).filter(Boolean);
+    const friends = mu.friends.map(userOf).filter(Boolean);
+    if (!servers.length && !friends.length) return h("div", { class: "pc-section pc-mutuals" }, h("h4", { text: "Mutuals" }), h("p", { class: "hint", text: "No mutual friends or servers yet" }));
+    const openServer = (sv) => { closePopout(); const first = sv.channels.find((c) => c.type !== "voice"); if (first) openChannel(first.key); };
+    return h("div", { class: "pc-section pc-mutuals" },
+      servers.length ? h("h4", { text: `Mutual Servers — ${servers.length}` }) : null,
+      servers.length ? h("div", { class: "mutual-list" }, ...servers.slice(0, 6).map((sv) => h("button", { class: "mutual-row", onclick: () => openServer(sv) },
+        sv.icon ? h("img", { class: "mutual-icon", src: sv.icon, alt: "" }) : h("span", { class: "mutual-icon letter", text: (sv.name || "?").slice(0, 1).toUpperCase() }),
+        h("span", { text: sv.name }))), servers.length > 6 ? h("span", { class: "hint", text: `+${servers.length - 6} more` }) : null) : null,
+      friends.length ? h("h4", { text: `Mutual Friends — ${friends.length}` }) : null,
+      friends.length ? h("div", { class: "mutual-list" }, ...friends.slice(0, 6).map((f) => h("button", { class: "mutual-row", onclick: (e) => { e.stopPropagation(); const a = $("#popout"); popoutFor = null; showProfile(f.id, a); } },
+        avatarEl(f, 22, null), h("span", { text: nameOf(f) }))), friends.length > 6 ? h("span", { class: "hint", text: `+${friends.length - 6} more` }) : null) : null);
+  }
+
   function profileCard(u, { preview = false } = {}) {
     const isMe = S.me && u.id === S.me.id;
     const presence = isMe && !preview ? myStatus() : preview ? myStatus() : u.presence;
@@ -334,6 +388,7 @@
     const badges = h("div", { class: "pc-badges" });
     if (u.admin) badges.append(h("span", { class: "pc-badge", title: "TMC Chatz admin", text: "🛡️" }));
     if (u.turbo) badges.append(h("span", { class: "pc-badge", title: "TMC Turbo subscriber", text: "⚡" }));
+    if (isBirthdayToday(u)) badges.append(h("span", { class: "pc-badge", title: "It's their birthday today!", text: "🎂" }));
     const sv = !preview && S.me && isServerChannel(S.channel) ? serverOfChannel(S.channel) : null;
     const role = roleIn(sv, u.id);
     if (role === "owner") badges.append(h("span", { class: "pc-badge", title: "Server owner", text: "👑" }));
@@ -357,6 +412,8 @@
         h("div", { class: "pc-roles" }, ...rolesOfUser(sv, u.id).map((r) => h("span", { class: "pc-role" },
           h("span", { class: "role-dot", style: { background: r.color || "var(--muted)" } }), r.name)))) : null,
       h("div", { class: "pc-section" }, h("h4", { text: "Member Since" }), h("p", { text: dateFmt.format(new Date(u.createdAt || Date.now())) })),
+      u.birthday ? h("div", { class: "pc-section" }, h("h4", { text: "Birthday" }), h("p", { text: `${isBirthdayToday(u) ? "🎂 Today! " : ""}${birthdayText(u.birthday)}` })) : null,
+      !isMe && !preview && S.me ? mutualsEl(u) : null,
     );
     if (isMe && !preview) {
       body.append(h("button", { class: "btn", onclick: () => { closePopout(); openSettings("profile"); } }, ic("pencil"), "Edit Profile"));
@@ -406,6 +463,7 @@
     const pop = $("#popout");
     if (popoutFor === userId && !pop.classList.contains("hidden")) return closePopout();
     popoutFor = userId;
+    if (S.me && userId !== S.me.id && !String(userId).startsWith("bot:")) send({ type: "mutuals", userId });
     pop.replaceChildren(profileCard(userOf(userId)));
     pop.classList.remove("hidden");
     place(pop, () => positionPopout(pop, anchor));
@@ -881,6 +939,16 @@
       case "sound":
         playSound(m.sound, m.from);
         break;
+      case "mutuals": {
+        S.mutuals.set(m.userId, m);
+        if (popoutFor === m.userId) refreshPopout();
+        break;
+      }
+      case "seen": {
+        S.seen.set(m.channel, Math.max(S.seen.get(m.channel) || 0, m.ts));
+        if (m.channel === S.channel) renderSeen();
+        break;
+      }
       case "thread": {
         // a thread was started or got a new message: update the message it hangs off
         const list = S.msgs.get(m.thread.channel);
@@ -1044,6 +1112,7 @@
           break;
         }
         const cur = S.msgs.get(m.channel) || [];
+        if (m.seen !== undefined) m.seen ? S.seen.set(m.channel, m.seen) : S.seen.delete(m.channel);
         S.msgs.set(m.channel, m.older ? [...m.messages, ...cur] : m.messages);
         S.hasMore.set(m.channel, m.hasMore);
         if (!m.older) S.detached.delete(m.channel);
@@ -1805,7 +1874,8 @@
         isStaff(sv) ? h("button", { class: "btn", onclick: () => botsDialog(sv) }, ic("bot"), "Bots") : null,
         isStaff(sv) ? h("button", { class: "btn", onclick: () => automodDialog(sv) }, ic("shield"), "AutoMod") : null,
         isStaff(sv) ? h("button", { class: "btn", onclick: () => insightsDialog(sv) }, ic("chart"), "Insights") : null,
-        isStaff(sv) ? h("button", { class: "btn", onclick: () => invitesDialog(sv) }, ic("link"), "Invites") : null),
+        isStaff(sv) ? h("button", { class: "btn", onclick: () => invitesDialog(sv) }, ic("link"), "Invites") : null,
+        isStaff(sv) ? h("button", { class: "btn", onclick: () => birthdaysDialog(sv) }, h("span", { text: "🎂" }), "Birthdays") : null),
       h("div", { class: "field-label", text: `Members — ${sv.members.length}` }), members,
       h("div", { class: "field-label", style: { marginTop: "14px" }, text: "Bans" }), bans,
     ].filter(Boolean), owner
@@ -2133,6 +2203,19 @@
 
   // ---------- Shield: AutoMod ----------
   let automodFor = null;
+  function birthdaysDialog(sv) {
+    const cfg = sv.birthdays || { on: false, channel: null };
+    const texts = sv.channels.filter((c) => c.type === "text");
+    const on = h("input", { type: "checkbox", class: "switch", checked: !!cfg.on });
+    const pick = h("select", { class: "input" }, ...texts.map((c) => h("option", { value: c.key, text: `#${c.name}`, selected: c.key === cfg.channel })));
+    const today = sv.members.map(userOf).filter((u) => u && isBirthdayToday(u));
+    modal("🎂 Birthdays", [
+      h("p", { class: "hint", text: "Every morning (9:00 UTC) TMC Chatz wishes members happy birthday in the channel you pick. Members add their birthday (day and month only) in Settings → Profiles." }),
+      h("label", { class: "toggle-row", style: { margin: "10px 0" } }, h("div", {}, h("div", { class: "section-label", text: "Birthday wishes" })), on),
+      field("Channel", pick),
+      h("p", { class: "hint", text: today.length ? `🎉 Birthdays today: ${today.map(nameOf).join(", ")}` : "No birthdays today." }),
+    ], [{ text: "Cancel" }, { text: "Save", cls: "brand", run: () => send({ type: "birthday_settings", serverId: sv.id, on: on.checked, channel: pick.value }) }]);
+  }
   function automodDialog(sv) {
     automodFor = sv.id;
     send({ type: "automod_get", serverId: sv.id });
@@ -3261,7 +3344,23 @@ def tmc():
       prev = m;
     }
     el.replaceChildren(...nodes);
+    renderSeen();
     if (keepScroll) el.scrollTop = atBottom ? el.scrollHeight : top;
+  }
+
+  /** read receipts: "Seen" under your latest DM message once they've read it */
+  function renderSeen() {
+    $$("#messages .seen-mark").forEach((e) => e.remove());
+    const seen = isDm(S.channel) && S.seen.get(S.channel);
+    if (!seen) return;
+    const list = S.msgs.get(S.channel) || [];
+    const last = list[list.length - 1];
+    if (!last || last.userId !== S.me.id || last.ts > seen) return;
+    const row = $(`#messages .msg[data-id="${CSS.escape(last.id)}"]`);
+    if (!row) return;
+    const nearBottom = isNearBottom();
+    row.after(h("div", { class: "seen-mark", title: stamp(seen) }, ic("check"), `Seen ${timeFmt.format(new Date(seen))}`));
+    if (nearBottom) scrollToBottom();
   }
 
   const isGrouped = (prev, m) =>
@@ -3277,6 +3376,7 @@ def tmc():
     } else {
       el.append(messageEl(m, isGrouped(prev, m)));
     }
+    renderSeen();
   }
 
   function rerenderMessage(id) {
@@ -3317,6 +3417,7 @@ def tmc():
         m.webhook ? h("span", { class: "bot-tag", title: m.webhook.bot ? "A bot in this server" : "Posted by a webhook (another app)", text: "BOT" }) : null,
         !m.webhook && u.admin && baseKey(m.channel) === GLOBAL ? adminTag() : null,
         u.turbo ? h("span", { class: "turbo-mini", title: "TMC Turbo", text: "⚡" }) : null,
+        !m.webhook && isBirthdayToday(u) ? h("span", { class: "bday-mini", title: "It's their birthday today!", text: "🎂" }) : null,
         h("span", { class: "msg-time", text: stamp(m.ts) }),
         m.pinned ? h("span", { class: "pin-mark", title: "Pinned", text: "📌" }) : null));
     }
@@ -5240,6 +5341,12 @@ def tmc():
         h("div", {}, h("div", { class: "section-label", text: "Show the game I'm playing" }),
           h("p", { text: "The Windows app looks at which programs are running and shows \"Playing …\" for known games, or the song in Spotify. Only the game's name is shared, and only while you're online." })),
         Object.assign(h("input", { type: "checkbox", class: "switch", checked: !!safe(() => TMCApp.gameDetection(), false) }), { onchange: (e) => { TMCApp.setGameDetection(e.target.checked); if (!e.target.checked) send({ type: "set_activity", activity: null, auto: true }); } })) : null,
+      h("label", { class: "toggle-row", style: { margin: "16px 0" } },
+        h("div", {}, h("div", { class: "section-label", text: "Read receipts" }),
+          h("p", { text: "Show \"Seen\" in DMs when someone has read your message. It works both ways: you only see theirs if you share yours, and they need it on too." })),
+        Object.assign(h("input", { type: "checkbox", class: "switch", checked: !!S.me.readReceipts }), {
+          onchange: async (e) => { if (await patchMe({ readReceipts: e.target.checked })) { S.seen.clear(); if (isDm(S.channel)) send({ type: "history", channel: S.channel }); toast(e.target.checked ? "Read receipts on" : "Read receipts off"); } else e.target.checked = !e.target.checked; },
+        })),
       appLockSection(),
       h("h3", { text: `Blocked Users — ${blocked.length}` }),
       blocked.length
@@ -5729,7 +5836,7 @@ def tmc():
   }
 
   // ----- Profiles -----
-  const PROFILE_FIELDS = ["displayName", "pronouns", "bio", "customStatus", "bannerColor", "extras"];
+  const PROFILE_FIELDS = ["displayName", "pronouns", "bio", "customStatus", "bannerColor", "extras", "birthday"];
   const sameVal = (a, b) => JSON.stringify(a ?? "") === JSON.stringify(b ?? "");
   let profileSub = "main"; // Profiles page: "main" | "server"
   const currentProfile = () => ({
@@ -5739,7 +5846,9 @@ def tmc():
     customStatus: S.me.customStatus || "",
     bannerColor: S.me.turbo ? S.me.savedBannerColor || null : null,
     extras: normExtras(S.me.turbo ? S.me.savedExtras || {} : {}),
+    birthday: S.me.birthday || "",
   });
+  const birthdayHint = "Only the day and month. Friends see a 🎂 on your birthday, and servers with Birthdays on will wish you happy birthday.";
   const isDirty = () => draft && PROFILE_FIELDS.some((k) => !sameVal(draft[k], currentProfile()[k]));
 
   function profileTabs(mainLabel) {
@@ -5788,6 +5897,9 @@ def tmc():
           text("bio", "About Me", 190, { area: true, placeholder: "tell everyone how cool you are", hint: "You can use **bold**, _italics_ and links." }),
           sep(),
           text("customStatus", "Custom Status", 128, { placeholder: "what's happening? 🍕" }),
+          sep(),
+          h("div", { class: "field" }, h("span", { class: "field-label", text: "Birthday" }),
+            birthdayPicker(draft.birthday, (v) => { draft.birthday = v; onDraftChange(); }), h("p", { class: "hint", text: birthdayHint })),
           sep(),
           h("div", { id: "extras-editor", class: "extras-editor" })),
         h("div", { class: "preview" },
@@ -5910,6 +6022,7 @@ def tmc():
     const list = [];
     if (u.admin) list.push(["🛡️", "TMC Chatz admin"]);
     if (u.turbo) list.push(["⚡", "TMC Turbo"]);
+    if (isBirthdayToday(u)) list.push(["🎂", "Birthday today"]);
     return list;
   }
   function renderMobileHero() {
@@ -5977,6 +6090,8 @@ def tmc():
               ? h("span", { class: "mp-badge-list" }, ...badges.map(([e, t]) => h("span", { class: "mp-badge" }, h("b", { text: e }), t)))
               : h("span", { class: "mp-row-text muted", text: "No badges yet. Get TMC Turbo for the ⚡ badge" }))),
         field("bio", "Bio", 190, { area: true, placeholder: "tell everyone how cool you are", hint: "You can use **bold**, _italics_ and links." }),
+        h("div", { class: "mp-field" }, h("label", { class: "mp-label", text: "Birthday" }),
+          birthdayPicker(draft.birthday, (v) => { draft.birthday = v; onDraftChange(); }), h("p", { class: "hint", text: birthdayHint })),
         h("div", { class: "mp-field" }, h("label", { class: "mp-label", text: "Avatar" }),
           row(thumb("avatar"), "Avatar", S.me.avatar ? "Change or remove" : "Upload an avatar", (e) => imageMenu("avatar", e.currentTarget))),
         h("div", { class: "mp-field" }, h("label", { class: "mp-label", text: "Profile Banner" }),

@@ -385,7 +385,17 @@ const ADDED_COLUMNS = [
   ["server_roles", "self_assign", "INTEGER NOT NULL DEFAULT 0"], // members can pick it themselves // null = above the categories
   ["users", "turbo_gift_until", "INTEGER"], // Turbo from a gift runs out at this time (unless you also subscribe)
   ["messages", "poll", "TEXT"], // {question, options: [{id, text}], multi, endsAt, endedAt}
+  ["users", "birthday", "TEXT"], // "MM-DD" (no year)
+  ["users", "read_receipts", "INTEGER NOT NULL DEFAULT 0"], // show "Seen" in DMs (only when both people turn it on)
+  ["servers", "birthdays", "TEXT"], // {on, channel}: wish members a happy birthday
 ];
+/** "MM-DD", a day that exists in some year (29 Feb is fine) */
+function validBirthday(s) {
+  const m = /^(\d{2})-(\d{2})$/.exec(s || "");
+  if (!m) return false;
+  const mo = +m[1], d = +m[2];
+  return mo >= 1 && mo <= 12 && d >= 1 && d <= [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][mo - 1];
+}
 const POLL_DURATIONS = [0, 3600e3, 4 * 3600e3, 8 * 3600e3, 86400e3, 3 * 86400e3, 7 * 86400e3]; // 0 = until the author ends it
 // custom emoji are written <:name:id> in messages (the id is also the image's media id)
 const CUSTOM_EMOJI_RE = /<:([A-Za-z0-9_]{2,32}):([A-Za-z0-9_-]{8,40})>/g;
@@ -1049,12 +1059,54 @@ export class Hub extends DurableObject {
     const now = Date.now();
     return this.all("SELECT * FROM server_events WHERE server_id = ? AND (COALESCE(ends_at, starts_at + 21600000) > ?) ORDER BY starts_at LIMIT 25", serverId, now).map((e) => this.eventView(e));
   }
+  static birthdaysOf(s) {
+    try {
+      const b = JSON.parse(s.birthdays || "null");
+      return b && typeof b === "object" ? { on: !!b.on, channel: b.channel || null } : { on: false, channel: null };
+    } catch {
+      return { on: false, channel: null };
+    }
+  }
+  /** birthday wishes go out once a day, at 09:00 UTC */
+  nextBirthdayRun(now = Date.now()) {
+    if (!this.one("SELECT 1 AS x FROM servers WHERE birthdays LIKE '%\"on\":true%' LIMIT 1")) return null;
+    const day = new Date(now).toISOString().slice(0, 10);
+    const at = Date.parse(`${day}T09:00:00Z`);
+    return this.setting("birthdays_done") === day || now > at + 6 * 3600e3 ? at + 86400e3 : at;
+  }
+  async runBirthdays(now) {
+    const day = new Date(now).toISOString().slice(0, 10);
+    if (now < Date.parse(`${day}T09:00:00Z`) || this.setting("birthdays_done") === day) return;
+    this.setSetting("birthdays_done", day);
+    const md = day.slice(5);
+    // 29 Feb birthdays are celebrated on 28 Feb in other years
+    const leap = new Date(Date.UTC(+day.slice(0, 4), 1, 29)).getUTCMonth() === 1;
+    const days = md === "02-28" && !leap ? ["02-28", "02-29"] : [md];
+    for (const s of this.all("SELECT * FROM servers WHERE birthdays IS NOT NULL")) {
+      const cfg = Hub.birthdaysOf(s);
+      if (!cfg.on || !cfg.channel || !this.one("SELECT 1 AS x FROM server_channels WHERE id = ? AND server_id = ?", cfg.channel.slice(3), s.id)) continue;
+      const people = this.all(
+        `SELECT u.id, u.username FROM users u JOIN server_members m ON m.user_id = u.id WHERE m.server_id = ? AND u.banned_at IS NULL AND u.birthday IN (${days.map(() => "?").join(",")})`,
+        s.id, ...days,
+      );
+      if (!people.length) continue;
+      const names = people.map((p) => `@${p.username}`);
+      const who = names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+      const card = { site: "Birthdays", title: `🎂 Happy birthday ${who}!`, description: `Everyone in **${s.name}** hopes you have a brilliant day 🎉🎈`, color: "#f47fb0", card: true };
+      const ts = Date.now();
+      const id = `${ts.toString(36)}${b64url(randomBytes(6))}`;
+      this.sql.exec("INSERT INTO messages (id, channel, user_id, kind, text, ts, webhook, embed) VALUES (?, ?, 'bot:birthdays', 'text', ?, ?, ?, ?)",
+        id, cfg.channel, names.join(" "), ts, JSON.stringify({ id: "birthdays", name: "Birthdays", avatar: "/icons/logo-256.png", bot: true }), JSON.stringify(card));
+      this.sendTo(cfg.channel, { type: "message", message: this.message(this.one("SELECT * FROM messages WHERE id = ?", id)) });
+    }
+  }
   /** one timer for everything that has to happen later (event reminders, scheduled messages) */
   async scheduleAlarm() {
     const next = this.one("SELECT MIN(starts_at) AS t FROM server_events WHERE reminded = 0")?.t;
     const more = this.nextScheduled ? this.nextScheduled() : null;
     const timers = this.one("SELECT MIN(next_at) AS t FROM bot_timers")?.t ?? null;
-    const when = [next, more, timers].filter((t) => t != null).sort((a, b) => a - b)[0];
+    const bdays = this.nextBirthdayRun();
+    const when = [next, more, timers, bdays].filter((t) => t != null).sort((a, b) => a - b)[0];
     if (when == null) return;
     const current = await this.ctx.storage.getAlarm();
     if (!current || current > when) await this.ctx.storage.setAlarm(Math.max(Date.now() + 1000, when));
@@ -1071,6 +1123,7 @@ export class Hub extends DurableObject {
     }
     if (this.runScheduled) await this.runScheduled(now);
     await this.runBotTimers(now).catch((e) => console.error("bot timers", e));
+    await this.runBirthdays(now).catch((e) => console.error("birthdays", e));
     await this.scheduleAlarm();
   }
   timedOutUntil(serverId, userId) {
@@ -1187,6 +1240,7 @@ export class Hub extends DurableObject {
         }),
       categories: this.all("SELECT id, name FROM server_categories WHERE server_id = ? ORDER BY position", s.id),
       welcome: this.welcomeOf(s.id),
+      birthdays: Hub.birthdaysOf(s),
       events: this.eventsOf(s.id),
       botCommands: this.botCommandsOf(s.id),
       discover: { on: !!s.discoverable, description: s.description || "", tags: s.tags ? JSON.parse(s.tags) : [], hidden: !!s.discover_hidden },
@@ -1516,6 +1570,7 @@ export class Hub extends DurableObject {
       admin: this.isAdmin(u),
       banned: !!u.banned_at,
       createdAt: u.created_at,
+      birthday: u.birthday || null,
       presence: this.presence(u, exclude),
       // what they're up to (hidden while they're offline or invisible)
       activity: this.presence(u, exclude) === "offline" ? null : Hub.activityOf(u),
@@ -1535,6 +1590,7 @@ export class Hub extends DurableObject {
       turboBilling: !!u.stripe_subscription,
       turboGiftUntil: u.turbo_gift_until || null,
       blocked: this.all("SELECT blocked FROM blocks WHERE blocker = ?", u.id).map((r) => r.blocked),
+      readReceipts: !!u.read_receipts,
     };
   }
 
@@ -2367,6 +2423,12 @@ export class Hub extends DurableObject {
     if ("pronouns" in b) set("pronouns", oneLine(b.pronouns, 40));
     if ("bio" in b) set("bio", clean(b.bio, 190));
     if ("customStatus" in b) set("custom_status", oneLine(b.customStatus, 128));
+    if ("birthday" in b) {
+      const bd = b.birthday ? String(b.birthday) : null;
+      if (bd && !validBirthday(bd)) fail(400, "that isn't a real date");
+      set("birthday", bd);
+    }
+    if ("readReceipts" in b) set("read_receipts", b.readReceipts ? 1 : 0);
     if ("status" in b) {
       if (!STATUSES.includes(b.status)) fail(400, "unknown status");
       set("status", b.status);
@@ -3478,7 +3540,7 @@ export class Hub extends DurableObject {
         );
         const hasMore = rows.length > HISTORY_PAGE;
         const messages = rows.slice(0, HISTORY_PAGE).reverse().map((r) => this.message(r));
-        ws.send(JSON.stringify({ type: "history", channel, messages, hasMore, older: !!d.before }));
+        ws.send(JSON.stringify({ type: "history", channel, messages, hasMore, older: !!d.before, seen: this.seenIn(u, channel) }));
         return;
       }
 
@@ -4520,6 +4582,34 @@ export class Hub extends DurableObject {
       }
 
       // ----- blocking -----
+      // ----- profiles: friends and servers you have in common -----
+      case "mutuals": {
+        const other = this.user(String(d.userId ?? ""));
+        if (!other || other.id === u.id) return;
+        const hidden = this.blockedEitherWay(u.id, other.id);
+        const friendIds = (id) => new Set(this.all("SELECT a, b FROM friendships WHERE status = 'accepted' AND (a = ? OR b = ?)", id, id).map((f) => (f.a === id ? f.b : f.a)));
+        const mine = friendIds(u.id);
+        const friends = hidden ? [] : [...friendIds(other.id)].filter((id) => mine.has(id) && !this.blockedEitherWay(u.id, id));
+        const servers = hidden ? [] : this.all(
+          "SELECT a.server_id FROM server_members a JOIN server_members b ON a.server_id = b.server_id WHERE a.user_id = ? AND b.user_id = ?", u.id, other.id,
+        ).map((r) => r.server_id);
+        ws.send(JSON.stringify({ type: "mutuals", userId: other.id, friends, servers }));
+        return;
+      }
+      // ----- birthdays: a server can wish its members happy birthday -----
+      case "birthday_settings": {
+        const s = this.one("SELECT * FROM servers WHERE id = ?", String(d.serverId ?? ""));
+        if (!s || !this.isServerStaff(s.id, u.id)) return err("only the owner and mods can change that");
+        const channel = String(d.channel ?? "");
+        const c = channel.startsWith("ch:") && this.one("SELECT * FROM server_channels WHERE id = ? AND server_id = ? AND type = 'text'", channel.slice(3), s.id);
+        if (d.on && !c) return err("pick a text channel for the birthday messages");
+        this.sql.exec("UPDATE servers SET birthdays = ? WHERE id = ?", JSON.stringify({ on: !!d.on, channel: c ? channel : null }), s.id);
+        this.audit(s.id, u.id, "birthdays", null, { on: !!d.on });
+        this.pushServer(s.id);
+        this.ctx.waitUntil(this.scheduleAlarm());
+        return;
+      }
+
       case "block":
       case "unblock": {
         const who = String(d.userId ?? "");
@@ -4991,6 +5081,23 @@ export class Hub extends DurableObject {
        ON CONFLICT (user_id, channel) DO UPDATE SET last_read = MAX(last_read, excluded.last_read)`,
       u.id, channel, ts,
     );
+    // read receipts: tell the other person in a DM (only if you both have them on)
+    const dm = Hub.dmMembers(channel);
+    if (dm) {
+      const other = dm[0] === u.id ? dm[1] : dm[0];
+      if (this.receiptsBetween(u.id, other)) this.notify(other, { type: "seen", channel, userId: u.id, ts: this.one("SELECT last_read FROM read_states WHERE user_id = ? AND channel = ?", u.id, channel)?.last_read || ts });
+    }
+  }
+  receiptsBetween(x, y) {
+    return this.one("SELECT COUNT(*) AS n FROM users WHERE id IN (?, ?) AND read_receipts = 1", x, y).n === 2 && !this.blockedEitherWay(x, y);
+  }
+  /** when the other person in a DM last read it (null unless you both use read receipts) */
+  seenIn(u, channel) {
+    const dm = Hub.dmMembers(channel);
+    if (!dm) return undefined;
+    const other = dm[0] === u.id ? dm[1] : dm[0];
+    if (!this.receiptsBetween(u.id, other)) return null;
+    return this.one("SELECT last_read FROM read_states WHERE user_id = ? AND channel = ?", other, channel)?.last_read || null;
   }
 
   // ----- backups -----

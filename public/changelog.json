@@ -1,6 +1,17 @@
 {
   "releases": [
     {
+      "id": "2026-12-09-closer",
+      "name": "Closer",
+      "date": "9 December 2026",
+      "items": [
+        "Mutual friends and servers: open anyone's profile to see the friends and servers you have in common",
+        "Birthdays: add your birthday (day and month) in Settings → Profiles and get a 🎂 next to your name on the day",
+        "Server Birthdays: owners and mods can turn on birthday wishes in Server Settings → Birthdays, posted each morning",
+        "Read receipts: turn them on in Privacy & Safety to see \"Seen\" under your DMs (both people need them on)"
+      ]
+    },
+    {
       "id": "2026-12-09-new-you-tab",
       "name": "New You Tab",
       "date": "9 December 2026",
