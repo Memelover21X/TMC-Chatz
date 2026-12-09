@@ -4629,13 +4629,15 @@ def tmc():
     const search = h("input", { class: "input", id: "admin-search", placeholder: "search by username or name", autocomplete: "off" });
     let t;
     search.addEventListener("input", () => { clearTimeout(t); t = setTimeout(() => send({ type: "admin_users", query: search.value }), 250); });
-    setTimeout(() => { send({ type: "admin_users", query: "" }); renderAutoBackups(); }, 0);
+    setTimeout(() => { send({ type: "admin_users", query: "" }); renderAutoBackups(); renderStorage(); }, 0);
     return [
       h("h2", { text: "Admin" }),
       h("p", { class: "hint", text: "Site admins can ban accounts, delete any message they can see (including in #globals), and make other admins." }),
       h("div", { class: "field" }, search),
       h("div", { id: "admin-users", class: "admin-users" }, h("p", { class: "hint", text: "loading…" })),
       h("div", { class: "btn-row" }, h("button", { class: "btn", onclick: () => auditDialog(null, "Site Audit Log") }, ic("menu"), "Site Audit Log")),
+      h("h3", { text: "File Storage" }),
+      h("div", { id: "storage-box", class: "section-box" }, h("p", { class: "hint", text: "checking…" })),
       h("h3", { text: "🎁 Gift codes" }),
       h("p", { class: "hint", text: "Make a free TMC Turbo gift link, e.g. for a giveaway. Anyone with the link can redeem it once." }),
       h("div", { class: "btn-row" }, ...[[1, "1 month"], [3, "3 months"], [12, "1 year"]].map(([m, label]) => h("button", { class: "btn", text: label, onclick: async () => {
@@ -4694,6 +4696,21 @@ def tmc():
       } }]);
     });
     inp.click();
+  }
+
+  /** Admin → File Storage: how many files have moved to R2 */
+  async function renderStorage(run = false) {
+    const box = $("#storage-box");
+    if (!box) return;
+    try {
+      const r = await api("/api/admin/storage", run ? { method: "POST", body: {} } : {});
+      fill(box,
+        h("div", {}, h("div", { class: "section-label", text: r.connected ? `Files are kept in R2: ${r.bucket}` : "Files are kept in the database" }),
+          h("p", { text: r.connected
+            ? (r.inDatabase ? `${r.inR2} of ${r.total} files moved to R2. ${r.inDatabase} still to go: they move a few at a time, and in bigger batches every night.` : `All ${r.total} files are in R2 ✓`)
+            : "Connect an R2 bucket (MEDIA, or the BACKUPS one) to keep pictures and files there instead. See the README." })),
+        r.connected && r.inDatabase ? h("button", { class: "btn", onclick: async (e) => { e.currentTarget.disabled = true; await renderStorage(true); } }, "Move Some Now") : null);
+    } catch (e) { fill(box, h("p", { class: "hint", text: e.message })); }
   }
 
   async function renderAutoBackups() {

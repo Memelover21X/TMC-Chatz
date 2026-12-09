@@ -184,6 +184,22 @@ Turn On. The server makes its own Web Push keys and encrypts every notification.
 Notifications go out for DMs, group chats, @mentions, replies, friend requests and calls, but not while you're
 looking at the app, and not for muted chats (except mentions).
 
+## File storage (R2)
+
+Pictures, voice messages and files are kept in **R2** (Cloudflare's file storage), not in the chat database, as long
+as a bucket is connected. With the BACKUPS bucket below already set up, nothing else is needed: files go into its
+`media/` folder. To use a separate bucket instead, create one and add it to `wrangler.toml` as `MEDIA`:
+
+```toml
+[[r2_buckets]]
+binding = "MEDIA"
+bucket_name = "tmc-chatz-media"
+```
+
+New uploads move to R2 straight away; older files move over a few at a time and in bigger batches every night.
+**Settings → Admin → File Storage** shows how far along it is (and has a "Move Some Now" button). If you switch from
+the BACKUPS bucket to a MEDIA one later, files already moved stay where they are, so keep both connected.
+
 ## Backups
 
 Site admins can **download a full backup** (accounts, messages, servers, pictures) and **restore** one from

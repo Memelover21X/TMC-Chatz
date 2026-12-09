@@ -1,6 +1,16 @@
 {
   "releases": [
     {
+      "version": "4.2.0",
+      "name": "Warehouse",
+      "date": "December 2026",
+      "items": [
+        "Pictures, voice messages and files are now kept in Cloudflare R2 file storage instead of the chat database: room to grow, and faster downloads",
+        "Older files move over automatically in the background",
+        "Admins: Settings → Admin → File Storage shows how many files have moved"
+      ]
+    },
+    {
       "version": "4.1.0",
       "name": "Bot Lab",
       "date": "December 2026",

@@ -348,7 +348,8 @@ const ADDED_COLUMNS = [
   ["server_channels", "category_id", "TEXT"],
   ["server_members", "timeout_until", "INTEGER"], // timed out: can read but not post, react or talk
   ["messages", "forwarded", "TEXT"],
-  ["messages", "webhook", "TEXT"], // {id, name, avatar}: posted by a server webhook (user_id is "wh:<id>") // {userId, ts, from} for a forwarded message
+  ["messages", "webhook", "TEXT"],
+  ["media", "r2_key", "TEXT"], // the file lives in R2 under this key (copies share it); null = still in the database // {id, name, avatar}: posted by a server webhook (user_id is "wh:<id>") // {userId, ts, from} for a forwarded message
   ["media", "name", "TEXT"], // the file's name, for files that aren't pictures or sounds
   ["users", "activity", "TEXT"], // {type: playing | listening | watching, name, details, since, auto}
   ["servers", "welcome", "TEXT"], // {enabled, message, rules: [], requireAccept}
@@ -460,6 +461,7 @@ export default {
     const hub = env.HUB.get(env.HUB.idFromName("main"));
     ctx.waitUntil(hub.backupToR2());
     ctx.waitUntil(hub.expireGifts()); // gifted Turbo that ran out
+    ctx.waitUntil(hub.offloadPending(2000, 25_000)); // files still in the database move to R2
   },
 };
 
@@ -1397,9 +1399,12 @@ export class Hub extends DurableObject {
     const m = this.one("SELECT * FROM media WHERE id = ?", a.id);
     if (!m) return null;
     const id = randomId();
-    this.sql.exec("INSERT INTO media (id, user_id, mime, data, created, kind, w, h, size, duration, name) VALUES (?, ?, ?, ?, ?, 'attachment', ?, ?, ?, ?, ?)",
-      id, userId, m.mime, m.data, Date.now(), m.w, m.h, m.size, m.duration, m.name);
-    for (const c of this.all("SELECT idx, data FROM media_chunks WHERE media_id = ? ORDER BY idx", m.id)) this.sql.exec("INSERT INTO media_chunks (media_id, idx, data) VALUES (?, ?, ?)", id, c.idx, c.data);
+    this.sql.exec("INSERT INTO media (id, user_id, mime, data, created, kind, w, h, size, duration, name, r2_key) VALUES (?, ?, ?, ?, ?, 'attachment', ?, ?, ?, ?, ?, ?)",
+      id, userId, m.mime, m.data, Date.now(), m.w, m.h, m.size, m.duration, m.name, m.r2_key);
+    if (!m.r2_key) {
+      for (const c of this.all("SELECT idx, data FROM media_chunks WHERE media_id = ? ORDER BY idx", m.id)) this.sql.exec("INSERT INTO media_chunks (media_id, idx, data) VALUES (?, ?, ?)", id, c.idx, c.data);
+      this.queueOffload();
+    }
     return { ...a, id, url: `/api/media/${id}` };
   }
   // scheduled messages: sent by the alarm
@@ -1660,7 +1665,9 @@ export class Hub extends DurableObject {
   // ----- HTTP -----
   async fetch(req) {
     try {
-      return await this.route(req);
+      const res = await this.route(req);
+      if (req.method === "POST") this.queueOffload();
+      return res;
     } catch (e) {
       if (e instanceof HttpError) return json({ error: e.message }, e.status);
       console.error(e);
@@ -1780,6 +1787,12 @@ export class Hub extends DurableObject {
       if (path === "/api/admin/restore" && method === "POST") {
         if (url.searchParams.get("confirm") !== "RESTORE") fail(400, "type RESTORE to confirm");
         return json(await this.restore(req.body));
+      }
+      if (path === "/api/admin/storage" && (method === "GET" || method === "POST")) {
+        if (method === "POST") await this.offloadPending(200, 20_000);
+        const store = this.fileStore();
+        const c = this.one("SELECT SUM(CASE WHEN r2_key IS NULL THEN 0 ELSE 1 END) AS r2, SUM(CASE WHEN r2_key IS NULL THEN 1 ELSE 0 END) AS db, COUNT(*) AS n FROM media");
+        return json({ bucket: this.env.MEDIA ? "MEDIA" : this.env.BACKUPS ? "BACKUPS (media/ folder)" : null, inR2: c.r2 || 0, inDatabase: c.db || 0, total: c.n || 0, connected: !!store });
       }
       if (path === "/api/admin/backups" && method === "GET") {
         if (!this.env.BACKUPS) return json({ enabled: false, backups: [] });
@@ -2105,27 +2118,28 @@ export class Hub extends DurableObject {
     this.sql.exec("INSERT INTO media (id, user_id, mime, data, created) VALUES (?, ?, ?, ?, ?)", id, u.id, mime, buf, Date.now());
     const col = kind === "avatar" ? "avatar" : "banner";
     this.sql.exec(`UPDATE users SET ${col} = ? WHERE id = ?`, id, u.id);
-    if (u[col]) this.sql.exec("DELETE FROM media WHERE id = ?", u[col]);
+    if (u[col]) this.deleteMedia(u[col]);
     this.pushUser(u.id);
     return json(this.privateUser(this.user(u.id)));
   }
 
   removeImage(u, kind) {
     const col = kind === "avatar" ? "avatar" : "banner";
-    if (u[col]) this.sql.exec("DELETE FROM media WHERE id = ?", u[col]);
+    if (u[col]) this.deleteMedia(u[col]);
     this.sql.exec(`UPDATE users SET ${col} = NULL WHERE id = ?`, u.id);
     this.pushUser(u.id);
     return json(this.privateUser(this.user(u.id)));
   }
 
-  serveMedia(id, u, req) {
-    const m = this.one("SELECT mime, data, kind, channel, user_id, name FROM media WHERE id = ?", id);
+  async serveMedia(id, u, req) {
+    const m = this.one("SELECT mime, data, kind, channel, user_id, name, r2_key FROM media WHERE id = ?", id);
     if (!m) return new Response("not found", { status: 404 });
     // chat images: only people who can see that chat (or the uploader, before it's sent)
     if (m.kind === "attachment") {
       const allowed = m.channel ? this.canRead(u, m.channel) : m.user_id === u.id;
       if (!allowed) return new Response("not found", { status: 404 });
     }
+    if (m.r2_key) return this.serveFromR2(m, req);
     let body = m.data;
     const chunks = this.all("SELECT data FROM media_chunks WHERE media_id = ? ORDER BY idx", id);
     if (chunks.length) {
@@ -2137,16 +2151,7 @@ export class Hub extends DurableObject {
         o += p.length;
       }
     }
-    const plays = /^(image|audio|video)\//.test(m.mime);
-    const headers = {
-      "content-type": plays ? m.mime : "application/octet-stream",
-      "cache-control": "private, max-age=31536000, immutable",
-      "x-content-type-options": "nosniff",
-      "content-security-policy": "default-src 'none'; sandbox",
-      "accept-ranges": "bytes",
-    };
-    // anything that isn't a picture, sound or video always downloads, so it can't run as a web page
-    if (!plays) headers["content-disposition"] = `attachment; filename*=UTF-8''${encodeURIComponent(m.name || "file")}`;
+    const headers = Hub.mediaHeaders(m);
     // videos ask for pieces (Range) so you can skip around
     const range = req?.headers.get("range")?.match(/^bytes=(\d*)-(\d*)$/);
     const bytes = body instanceof Uint8Array ? body : new Uint8Array(body);
@@ -2159,6 +2164,106 @@ export class Hub extends DurableObject {
     return new Response(bytes, { headers });
   }
 
+  /** the same safety headers whichever storage a file is in */
+  static mediaHeaders(m) {
+    const plays = /^(image|audio|video)\//.test(m.mime);
+    const headers = {
+      "content-type": plays ? m.mime : "application/octet-stream",
+      "cache-control": "private, max-age=31536000, immutable",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; sandbox",
+      "accept-ranges": "bytes",
+    };
+    // anything that isn't a picture, sound or video always downloads, so it can't run as a web page
+    if (!plays) headers["content-disposition"] = `attachment; filename*=UTF-8''${encodeURIComponent(m.name || "file")}`;
+    return headers;
+  }
+  async serveFromR2(m, req) {
+    const store = this.fileStore();
+    if (!store) return new Response("this file is in R2 storage, which isn't connected right now", { status: 503 });
+    const headers = Hub.mediaHeaders(m);
+    const range = req?.headers.get("range")?.match(/^bytes=(\d*)-(\d*)$/);
+    let opts;
+    if (range) {
+      if (range[1] === "" && range[2] !== "") opts = { range: { suffix: Number(range[2]) } };
+      else if (range[1] !== "") opts = { range: range[2] === "" ? { offset: Number(range[1]) } : { offset: Number(range[1]), length: Number(range[2]) - Number(range[1]) + 1 } };
+    }
+    let obj;
+    try { obj = await store.bucket.get(m.r2_key, opts); } catch { obj = null; }
+    if (!obj && opts) {
+      const head = await store.bucket.head(m.r2_key);
+      if (head) return new Response(null, { status: 416, headers: { "content-range": `bytes */${head.size}` } });
+    }
+    if (!obj) return new Response("not found", { status: 404 });
+    if (opts && obj.range) {
+      const start = obj.range.offset ?? (obj.size - obj.range.suffix);
+      const len = obj.range.length ?? (obj.size - start);
+      return new Response(obj.body, { status: 206, headers: { ...headers, "content-range": `bytes ${start}-${start + len - 1}/${obj.size}`, "content-length": String(len) } });
+    }
+    return new Response(obj.body, { headers: { ...headers, "content-length": String(obj.size) } });
+  }
+
+  // ---------- files in R2 (Cloudflare's file storage) ----------
+  // Uploads land in the database first, then move to R2 in the background, and
+  // older files are moved over a few at a time. Without a bucket nothing moves.
+  // A dedicated MEDIA bucket is used if connected, otherwise the BACKUPS bucket (under media/).
+  fileStore() {
+    if (this.env.MEDIA) return { bucket: this.env.MEDIA, prefix: "" };
+    if (this.env.BACKUPS) return { bucket: this.env.BACKUPS, prefix: "media/" };
+    return null;
+  }
+  dbMediaBytes(id) {
+    const m = this.one("SELECT data FROM media WHERE id = ?", id);
+    if (!m) return null;
+    const chunks = this.all("SELECT data FROM media_chunks WHERE media_id = ? ORDER BY idx", id);
+    if (!chunks.length) return new Uint8Array(m.data);
+    const parts = chunks.map((c) => new Uint8Array(c.data));
+    const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+    let o = 0;
+    for (const p of parts) { out.set(p, o); o += p.length; }
+    return out;
+  }
+  /** a file's bytes, wherever it's kept */
+  async readMedia(id) {
+    const m = this.one("SELECT r2_key FROM media WHERE id = ?", id);
+    if (!m) return null;
+    if (!m.r2_key) return this.dbMediaBytes(id);
+    const obj = await this.fileStore()?.bucket.get(m.r2_key).catch(() => null);
+    return obj ? new Uint8Array(await obj.arrayBuffer()) : null;
+  }
+  queueOffload() {
+    if (this.fileStore() && !this.offloading) this.ctx.waitUntil(this.offloadPending(25, 20_000));
+  }
+  /** move files that are still in the database to R2 */
+  async offloadPending(limit = 25, budgetMs = 20_000) {
+    const store = this.fileStore();
+    if (!store || this.offloading) return { moved: 0 };
+    this.offloading = true;
+    const started = Date.now();
+    let moved = 0;
+    try {
+      for (const m of this.all("SELECT id, mime FROM media WHERE r2_key IS NULL ORDER BY created LIMIT ?", limit)) {
+        if (Date.now() - started > budgetMs) break;
+        const bytes = this.dbMediaBytes(m.id);
+        if (!bytes) continue;
+        const key = `${store.prefix}${m.id}`;
+        await store.bucket.put(key, bytes, { httpMetadata: { contentType: m.mime } });
+        // it might have been deleted (or moved) while uploading
+        const still = this.one("SELECT r2_key FROM media WHERE id = ?", m.id);
+        if (!still) { await store.bucket.delete(key).catch(() => {}); continue; }
+        if (still.r2_key) continue;
+        this.sql.exec("UPDATE media SET r2_key = ?, data = ? WHERE id = ?", key, new Uint8Array(0), m.id);
+        this.sql.exec("DELETE FROM media_chunks WHERE media_id = ?", m.id);
+        moved++;
+      }
+    } catch (e) {
+      console.error("moving files to R2", e);
+    } finally {
+      this.offloading = false;
+    }
+    const left = this.one("SELECT COUNT(*) AS n FROM media WHERE r2_key IS NULL").n;
+    return { moved, left };
+  }
   async uploadAttachment(req, u, url) {
     const limit = u.turbo_since ? MAX_ATTACHMENT_TURBO : MAX_ATTACHMENT;
     const declared = Number(req.headers.get("content-length") || 0);
@@ -2233,15 +2338,7 @@ export class Hub extends DurableObject {
 
   // ---------- Download Your Data ----------
   mediaBytes(id) {
-    const m = this.one("SELECT data FROM media WHERE id = ?", id);
-    if (!m) return null;
-    const chunks = this.all("SELECT data FROM media_chunks WHERE media_id = ? ORDER BY idx", id);
-    if (!chunks.length) return new Uint8Array(m.data);
-    const parts = chunks.map((c) => new Uint8Array(c.data));
-    const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-    let o = 0;
-    for (const p of parts) { out.set(p, o); o += p.length; }
-    return out;
+    return this.readMedia(id);
   }
   /** a readable name for a chat, for file names */
   chatLabel(key, u) {
@@ -2285,7 +2382,7 @@ export class Hub extends DurableObject {
       const ext = MIME_EXT[m.mime] || "bin";
       const base = m.name ? safeFileName(m.name).replace(/\.[^.]*$/, "") : m.id === u.avatar ? "avatar" : m.id === u.banner ? "banner" : m.kind;
       const fname = `files/${m.id.slice(0, 8)}-${base}.${m.name && /\.[A-Za-z0-9]{1,8}$/.test(m.name) ? m.name.split(".").pop() : ext}`;
-      const bytes = this.mediaBytes(m.id);
+      const bytes = await this.mediaBytes(m.id);
       if (!bytes) continue;
       if (total + bytes.length > EXPORT_MEDIA_LIMIT) { skipped.push({ id: m.id, name: m.name || null, size: bytes.length }); continue; }
       total += bytes.length;
@@ -2755,8 +2852,14 @@ export class Hub extends DurableObject {
   }
 
   deleteMedia(id) {
+    const m = this.one("SELECT r2_key FROM media WHERE id = ?", id);
     this.sql.exec("DELETE FROM media_chunks WHERE media_id = ?", id);
     this.sql.exec("DELETE FROM media WHERE id = ?", id);
+    // copies (forwarded files) share one R2 object: remove it once nothing uses it
+    if (m?.r2_key && !this.one("SELECT 1 AS x FROM media WHERE r2_key = ? LIMIT 1", m.r2_key)) {
+      const store = this.fileStore();
+      if (store) this.ctx.waitUntil(store.bucket.delete(m.r2_key).catch(() => {}));
+    }
   }
 
   // ----- TMC Turbo payments (Stripe, optional) -----
