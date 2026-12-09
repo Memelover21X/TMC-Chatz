@@ -1664,3 +1664,13 @@ img.sticker { display: block; width: 160px; height: 160px; object-fit: contain; 
 .ic.up { transform: rotate(90deg); }
 .ic.down { transform: rotate(90deg); }
 .arrange-empty { margin: 0 4px; font-size: 12px; }
+
+/* ---------- timeouts & audit log ---------- */
+.timeout-opts { grid-template-columns: repeat(3, 1fr); margin-bottom: 10px; }
+.audit-list { display: flex; flex-direction: column; gap: 2px; max-height: 60vh; overflow-y: auto; }
+.audit-row { display: flex; align-items: flex-start; gap: 10px; padding: 8px; border-radius: 6px; }
+.audit-row:hover { background: var(--hover); }
+.audit-row .av { width: 28px; height: 28px; margin-top: 2px; }
+.audit-text { flex: 1; min-width: 0; font-size: 14px; color: var(--text); overflow-wrap: anywhere; }
+.audit-text b { color: var(--text-strong); }
+.audit-row .msg-time { white-space: nowrap; }

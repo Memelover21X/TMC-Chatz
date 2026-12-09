@@ -181,6 +181,14 @@ const SCHEMA = [
      server_id TEXT NOT NULL,
      name TEXT NOT NULL,
      position INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS audit_log (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     server_id TEXT,
+     actor_id TEXT NOT NULL,
+     action TEXT NOT NULL,
+     target_id TEXT,
+     details TEXT,
+     at INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS group_chats (
      id TEXT PRIMARY KEY,
      name TEXT NOT NULL DEFAULT '',
@@ -273,7 +281,8 @@ const ADDED_COLUMNS = [
   ["server_channels", "slowmode", "INTEGER NOT NULL DEFAULT 0"], // seconds between messages (staff are exempt)
   ["servers", "word_filter", "TEXT"], // JSON list of blocked words
   ["messages", "sticker", "TEXT"], // {id, name} of a server sticker
-  ["server_channels", "category_id", "TEXT"], // null = above the categories
+  ["server_channels", "category_id", "TEXT"],
+  ["server_members", "timeout_until", "INTEGER"], // timed out: can read but not post, react or talk // null = above the categories
   ["users", "turbo_gift_until", "INTEGER"], // Turbo from a gift runs out at this time (unless you also subscribe)
   ["messages", "poll", "TEXT"], // {question, options: [{id, text}], multi, endsAt, endedAt}
 ];
@@ -305,6 +314,7 @@ function findBlockedWord(text, words) {
 }
 const MAX_ROLES_PER_SERVER = 25;
 const MAX_CATEGORIES_PER_SERVER = 20;
+const TIMEOUT_MINUTES = [1, 5, 10, 60, 1440, 10080];
 const ROLE_NAME_RE = /^[A-Za-z0-9_.]{2,24}$/;
 const RESERVED_ROLE_NAMES = ["everyone", "here"];
 
@@ -811,6 +821,17 @@ export class Hub extends DurableObject {
       .filter((r) => new RegExp(`(^|[^\\w])@${r.name.toLowerCase().replace(/\./g, "\\.")}(?![\\w.])`).test(lowered)).map((r) => r.id);
   }
   /** owner/mods of the server, or site admins in #globals */
+  /** who did what, for the server's audit log (server_id null = site-wide, for admins) */
+  audit(serverId, actorId, action, targetId = null, details = null) {
+    this.sql.exec("INSERT INTO audit_log (server_id, actor_id, action, target_id, details, at) VALUES (?, ?, ?, ?, ?, ?)",
+      serverId, actorId, action, targetId, details ? JSON.stringify(details) : null, Date.now());
+    // keep the last 1000 per server
+    if (Math.random() < 0.05) this.sql.exec("DELETE FROM audit_log WHERE server_id IS ? AND id NOT IN (SELECT id FROM audit_log WHERE server_id IS ? ORDER BY id DESC LIMIT 1000)", serverId, serverId);
+  }
+  timedOutUntil(serverId, userId) {
+    const t = this.one("SELECT timeout_until FROM server_members WHERE server_id = ? AND user_id = ?", serverId, userId)?.timeout_until;
+    return t && t > Date.now() ? t : null;
+  }
   /** a thread ("t:<id>") follows the rules of the channel it's in */
   baseOf(channel) {
     return channel.startsWith("t:") ? this.one("SELECT channel FROM threads WHERE id = ?", channel.slice(2))?.channel || "" : channel;
@@ -866,6 +887,7 @@ export class Hub extends DurableObject {
     const dm = Hub.dmMembers(channel);
     if (channel.startsWith("ch:")) {
       const c = this.one("SELECT * FROM server_channels WHERE id = ?", channel.slice(3));
+      if (c && this.timedOutUntil(c.server_id, u.id)) return false;
       const send = Hub.perms(c).send;
       return !send || this.hasChannelRole(c, u.id, send);
     }
@@ -911,6 +933,7 @@ export class Hub extends DurableObject {
           return { key: `ch:${c.id}`, name: c.name, topic: c.topic, type: c.type || "text", perms: p, canSend: !forUser || allowed(p.send), slowmode: c.slowmode || 0, categoryId: c.category_id || null };
         }),
       categories: this.all("SELECT id, name FROM server_categories WHERE server_id = ? ORDER BY position", s.id),
+      timeouts: Object.fromEntries(this.all("SELECT user_id, timeout_until FROM server_members WHERE server_id = ? AND timeout_until > ?", s.id, Date.now()).map((r) => [r.user_id, r.timeout_until])),
       roles,
       memberRoles,
       wordFilter: forUser === s.owner_id ? JSON.parse(s.word_filter || "[]") : undefined,
@@ -1987,12 +2010,15 @@ export class Hub extends DurableObject {
     const id = randomId();
     this.sql.exec("INSERT INTO media (id, user_id, mime, data, created, kind) VALUES (?, ?, ?, ?, ?, 'emoji')", id, u.id, mime, buf, Date.now());
     this.sql.exec("INSERT INTO server_emoji (id, server_id, name, kind, created_by, created) VALUES (?, ?, ?, ?, ?, ?)", id, serverId, name, kind, u.id, Date.now());
+    this.audit(serverId, u.id, `${kind}_add`, null, { name });
     this.pushServer(serverId);
     return json({ id, name, kind });
   }
   deleteEmoji(u, serverId, id) {
     if (!this.isServerStaff(serverId, u.id)) fail(403, "only the server owner and mods can remove emoji");
     if (!this.one("SELECT 1 AS x FROM server_emoji WHERE id = ? AND server_id = ?", id, serverId)) fail(404, "not found");
+    const gone = this.one("SELECT name, kind FROM server_emoji WHERE id = ?", id);
+    this.audit(serverId, u.id, `${gone.kind}_remove`, null, { name: gone.name });
     this.sql.exec("DELETE FROM server_emoji WHERE id = ?", id);
     this.deleteMedia(id);
     this.pushServer(serverId);
@@ -2240,6 +2266,8 @@ export class Hub extends DurableObject {
       case "send": {
         const channel = String(d.channel ?? "");
         if (!this.canSend(u, channel)) {
+          const tsid = this.channelServer(channel);
+          if (tsid && this.timedOutUntil(tsid, u.id)) return err("you're timed out here for now ⏳");
           return err(Hub.dmMembers(channel) ? "you can only message your friends 👋" : "that chat doesn't exist");
         }
         let text = clean(d.text, u.turbo_since ? MAX_TEXT_TURBO : MAX_TEXT);
@@ -2335,6 +2363,10 @@ export class Hub extends DurableObject {
       case "delete": {
         const row = this.one("SELECT * FROM messages WHERE id = ?", String(d.id ?? ""));
         if (!row || !this.canRemoveMessage(u, row)) return;
+        if (row.user_id !== u.id) {
+          const sid = this.channelServer(row.channel);
+          if (sid || row.channel === GLOBAL_CHANNEL) this.audit(sid, u.id, "message_delete", row.user_id, { text: row.text.slice(0, 200) });
+        }
         this.removeMessage(row);
         return;
       }
@@ -2715,6 +2747,7 @@ export class Hub extends DurableObject {
           this.sql.exec("DELETE FROM server_members WHERE server_id = ? AND user_id = ?", sid, who);
           this.sql.exec("DELETE FROM member_roles WHERE server_id = ? AND user_id = ?", sid, who);
         }
+        this.audit(sid, u.id, d.type === "server_ban" ? "ban" : "kick", who, d.reason ? { reason: oneLine(d.reason, 200) } : null);
         this.pushServer(sid, theirs ? [who] : []);
         // after "server_removed", so this is the message they end up seeing
         if (theirs) this.notify(who, { type: "error", text: d.type === "server_ban" ? `you were banned from ${s.name} 🚫` : `you were kicked from ${s.name}` });
@@ -2723,10 +2756,35 @@ export class Hub extends DurableObject {
         return;
       }
 
+      case "server_timeout": {
+        const sid = String(d.id ?? ""), who = String(d.userId ?? "");
+        const mine = this.serverRole(sid, u.id), theirs = this.serverRole(sid, who);
+        const allowed = who !== u.id && theirs && (mine === "owner" ? theirs !== "owner" : mine === "mod" && theirs === "member");
+        if (!allowed) return err("you can't time them out");
+        const minutes = Number(d.minutes);
+        if (minutes && !TIMEOUT_MINUTES.includes(minutes)) return;
+        const until = minutes ? Date.now() + minutes * 60_000 : null;
+        this.sql.exec("UPDATE server_members SET timeout_until = ? WHERE server_id = ? AND user_id = ?", until, sid, who);
+        this.audit(sid, u.id, minutes ? "timeout" : "timeout_end", who, minutes ? { minutes, reason: oneLine(d.reason, 200) } : null);
+        this.pushServer(sid);
+        this.enforceVoiceAccess();
+        if (minutes) this.notify(who, { type: "error", text: `you've been timed out in ${this.one("SELECT name FROM servers WHERE id = ?", sid)?.name} ⏳` });
+        // a timeout running out needs no action: it's checked every time
+        return;
+      }
+      case "audit_log": {
+        const sid = d.id ? String(d.id) : null;
+        if (sid ? !this.isServerStaff(sid, u.id) : !this.isAdmin(u)) return;
+        const rows = this.all("SELECT * FROM audit_log WHERE server_id IS ? ORDER BY id DESC LIMIT 150", sid);
+        ws.send(JSON.stringify({ type: "audit_log", id: sid, entries: rows.map((r) => ({ actorId: r.actor_id, action: r.action, targetId: r.target_id, details: r.details ? JSON.parse(r.details) : null, at: r.at })) }));
+        return;
+      }
+
       case "server_unban": {
         const sid = String(d.id ?? "");
         if (!this.isServerStaff(sid, u.id)) return;
         this.sql.exec("DELETE FROM server_bans WHERE server_id = ? AND user_id = ?", sid, String(d.userId ?? ""));
+        this.audit(sid, u.id, "unban", String(d.userId ?? ""));
         ws.send(JSON.stringify({ type: "server_bans", id: sid, bans: this.serverBans(sid) }));
         return;
       }
@@ -2763,6 +2821,7 @@ export class Hub extends DurableObject {
           if (RESERVED_ROLE_NAMES.includes(roleName.toLowerCase())) return err("that name's reserved");
           if (this.one("SELECT 1 AS x FROM server_roles WHERE server_id = ? AND lower(name) = ? AND id != ?", s.id, roleName.toLowerCase(), String(d.roleId ?? ""))) return err("there's already a role with that name");
         }
+        this.audit(s.id, u.id, d.type, null, { role: d.type === "role_delete" ? this.one("SELECT name FROM server_roles WHERE id = ?", String(d.roleId ?? ""))?.name : roleName });
         if (d.type === "role_create") {
           const n = this.one("SELECT COUNT(*) AS n, COALESCE(MAX(position), 0) AS p FROM server_roles WHERE server_id = ?", s.id);
           if (n.n >= MAX_ROLES_PER_SERVER) return err(`servers can have up to ${MAX_ROLES_PER_SERVER} roles`);
@@ -2803,6 +2862,7 @@ export class Hub extends DurableObject {
         if (!this.one("SELECT 1 AS x FROM server_roles WHERE id = ? AND server_id = ?", roleId, s.id)) return;
         if (d.on) this.sql.exec("INSERT OR IGNORE INTO member_roles (server_id, user_id, role_id) VALUES (?, ?, ?)", s.id, who, roleId);
         else this.sql.exec("DELETE FROM member_roles WHERE server_id = ? AND user_id = ? AND role_id = ?", s.id, who, roleId);
+        this.audit(s.id, u.id, d.on ? "role_give" : "role_take", who, { role: this.one("SELECT name FROM server_roles WHERE id = ?", roleId)?.name });
         this.pushServer(s.id);
         this.enforceVoiceAccess();
         return;
@@ -2813,6 +2873,7 @@ export class Hub extends DurableObject {
         const who = String(d.userId ?? "");
         if (!s || who === u.id || !this.one("SELECT 1 AS x FROM server_members WHERE server_id = ? AND user_id = ?", s.id, who)) return;
         this.sql.exec("UPDATE server_members SET role = ? WHERE server_id = ? AND user_id = ?", d.role === "mod" ? "mod" : "member", s.id, who);
+        this.audit(s.id, u.id, d.role === "mod" ? "mod_add" : "mod_remove", who);
         this.pushServer(s.id);
         return;
       }
@@ -2884,6 +2945,7 @@ export class Hub extends DurableObject {
         } else {
           this.sql.exec("UPDATE users SET admin = ? WHERE id = ?", d.admin ? 1 : 0, t.id);
         }
+        this.audit(null, u.id, d.type === "admin_set_admin" ? (d.admin ? "admin_add" : "admin_remove") : d.type, t.id, d.reason ? { reason: oneLine(d.reason, 200) } : null);
         this.pushUser(t.id);
         ws.send(JSON.stringify({ type: "admin_done" }));
         return;
@@ -2897,7 +2959,9 @@ export class Hub extends DurableObject {
           if (!name) return err("the server needs a name");
           this.sql.exec("UPDATE servers SET name = ? WHERE id = ?", name, s.id);
         }
-        if (d.resetInvite) this.sql.exec("UPDATE servers SET invite = ? WHERE id = ?", this.newInvite(), s.id);
+        if ("name" in d && oneLine(d.name, 50) !== s.name) this.audit(s.id, u.id, "server_rename", null, { from: s.name, to: oneLine(d.name, 50) });
+        if (d.resetInvite) { this.sql.exec("UPDATE servers SET invite = ? WHERE id = ?", this.newInvite(), s.id); this.audit(s.id, u.id, "invite_reset"); }
+        if (Array.isArray(d.wordFilter) && JSON.stringify(cleanWordList(d.wordFilter)) !== (s.word_filter || "[]")) this.audit(s.id, u.id, "word_filter");
         if (Array.isArray(d.wordFilter)) this.sql.exec("UPDATE servers SET word_filter = ? WHERE id = ?", JSON.stringify(cleanWordList(d.wordFilter)), s.id);
         this.pushServer(s.id);
         return;
@@ -2936,6 +3000,7 @@ export class Hub extends DurableObject {
         const type = d.channelType === "voice" ? "voice" : "text";
         const cat = d.categoryId && this.one("SELECT id FROM server_categories WHERE id = ? AND server_id = ?", String(d.categoryId), s.id);
         this.sql.exec("INSERT INTO server_channels (id, server_id, name, topic, position, type, category_id) VALUES (?, ?, ?, ?, ?, ?, ?)", id, s.id, name, oneLine(d.topic, 120), count.p + 1, type, cat ? cat.id : null);
+        this.audit(s.id, u.id, "channel_create", null, { channel: name, type });
         this.pushServer(s.id);
         ws.send(JSON.stringify({ type: "open", channel: `ch:${id}` }));
         return;
@@ -2947,6 +3012,7 @@ export class Hub extends DurableObject {
         const s = this.ownedServer(u, d.serverId);
         if (!s) return err("only the server owner can change categories");
         const name = oneLine(d.name, 32);
+        this.audit(s.id, u.id, d.type, null, { category: name || this.one("SELECT name FROM server_categories WHERE id = ?", String(d.id ?? ""))?.name });
         if (d.type === "category_create") {
           if (!name) return err("give the category a name");
           const n = this.one("SELECT COUNT(*) AS n, COALESCE(MAX(position), 0) AS p FROM server_categories WHERE server_id = ?", s.id);
@@ -2981,6 +3047,7 @@ export class Hub extends DurableObject {
           const cat = c.categoryId && cats.has(String(c.categoryId)) ? String(c.categoryId) : null;
           this.sql.exec("UPDATE server_channels SET position = ?, category_id = ? WHERE id = ?", i + 1, cat, id);
         });
+        this.audit(s.id, u.id, "layout");
         this.pushServer(s.id);
         return;
       }
@@ -2991,6 +3058,7 @@ export class Hub extends DurableObject {
         const c = key.startsWith("ch:") && this.one("SELECT * FROM server_channels WHERE id = ?", key.slice(3));
         const s = c && this.ownedServer(u, c.server_id);
         if (!s) return err("only the server owner can change channels");
+        this.audit(s.id, u.id, d.type, null, { channel: c.name, ...(d.type === "channel_update" && d.name && Hub.channelName(d.name) !== c.name ? { newName: Hub.channelName(d.name) } : {}) });
         if (d.type === "channel_delete") {
           if (this.one("SELECT COUNT(*) AS n FROM server_channels WHERE server_id = ?", s.id).n <= 1) {
             return err("a server needs at least one channel");
@@ -3154,6 +3222,8 @@ export class Hub extends DurableObject {
 
   /** can this chat have a call? voice channels, DMs with friends, and group chats */
   callable(u, room) {
+    const sid = room.startsWith("ch:") ? this.channelServer(room) : null;
+    if (sid && this.timedOutUntil(sid, u.id)) return false;
     if (!this.canRead(u, room)) return false;
     const dm = Hub.dmMembers(room);
     if (dm) return this.areFriends(dm[0], dm[1]);

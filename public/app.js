@@ -703,6 +703,9 @@
         toast("your Turbo gift is ready to send 🎁");
         if (settingsTab === "turbo" && shown("#settings")) renderMyGifts();
         break;
+      case "audit_log":
+        renderAudit(m);
+        break;
       case "report_done":
         toast(m.already ? "you already reported that, thanks" : "thanks, it's been reported 🚩");
         break;
@@ -1231,6 +1234,7 @@
     return c;
   }
 
+  let timeoutTimer = 0;
   function renderHeader() {
     const c = S.channel;
     const icon = $("#channel-icon");
@@ -1287,11 +1291,16 @@
     $("#channel-topic").textContent = topic;
     // you can read old DMs with someone you've unfriended, but not send new ones
     const chInfo = isServerChannel(c) ? serverOfChannel(c)?.channels.find((x) => x.key === c) : null;
-    const readOnly = chInfo?.canSend === false;
+    const svHere = isServerChannel(c) ? serverOfChannel(c) : null;
+    const timedOut = svHere?.timeouts?.[S.me.id] > Date.now() ? svHere.timeouts[S.me.id] : null;
+    clearTimeout(timeoutTimer);
+    if (timedOut) timeoutTimer = setTimeout(renderHeader, timedOut - Date.now() + 500);
+    const readOnly = chInfo?.canSend === false || !!timedOut;
     const locked = (isDm(c) && friendStatus(dmPartner(c)) !== "friends") || readOnly;
     $("#input").disabled = locked;
     $("#composer").classList.toggle("locked", locked);
-    $("#input").placeholder = readOnly ? "You can't send messages in this channel"
+    $("#input").placeholder = timedOut ? `You're timed out until ${timeFmt.format(new Date(timedOut))} ⏳`
+      : readOnly ? "You can't send messages in this channel"
       : locked ? `you're not friends with ${channelTitle()} right now`
       : isDm(c) ? `Message @${channelTitle()}` : isGroup(c) || isThread(c) ? `Message ${isThread(c) ? "🧵 " : ""}${channelTitle()}` : `Message #${channelTitle()}`;
     renderVoiceButtons();
@@ -1553,6 +1562,7 @@
       isStaff(sv) ? emojiManager(sv, "emoji") : null,
       isStaff(sv) ? emojiManager(sv, "stickers") : null,
       isStaff(sv) ? emojiManager(sv, "sounds") : null,
+      h("div", { class: "btn-row", style: { margin: "4px 0 14px" } }, h("button", { class: "btn", onclick: () => auditDialog(sv.id, `${sv.name}: Audit Log`) }, ic("menu"), "Audit Log")),
       h("div", { class: "field-label", text: `Members — ${sv.members.length}` }), members,
       h("div", { class: "field-label", style: { marginTop: "14px" }, text: "Bans" }), bans,
     ].filter(Boolean), owner
@@ -1907,6 +1917,12 @@
     const sv = isServerChannel(S.channel) ? serverOfChannel(S.channel) : null;
     const mine = roleIn(sv, S.me.id), theirs = roleIn(sv, u.id);
     const canAct = sv && theirs && (mine === "owner" ? theirs !== "owner" : mine === "mod" && theirs === "member");
+    if (canAct || (sv && mine === "mod" && theirs === "member")) {
+      const until = sv.timeouts?.[u.id];
+      items.push(until > Date.now()
+        ? { icon: "refresh", text: "Remove Time Out", run: () => send({ type: "server_timeout", id: sv.id, userId: u.id, minutes: 0 }) }
+        : { icon: "ban", text: "Time Out…", run: () => timeoutDialog(sv, u) });
+    }
     if (canAct) {
       items.push({ icon: "user-minus", text: `Kick from ${sv.name}`, run: () => confirmAction(`Kick ${nameOf(u)}?`, "They can rejoin if they get a new invite.", "Kick", () => send({ type: "server_kick", id: sv.id, userId: u.id })) },
         { icon: "shield", text: `Ban from ${sv.name}`, danger: true, run: () => banDialog(u, (reason, purge) => send({ type: "server_ban", id: sv.id, userId: u.id, reason, purge }), `They won't be able to rejoin ${sv.name}.`) });
@@ -1931,6 +1947,57 @@
 
   function confirmAction(title, text, button, run) {
     modal(title, [h("p", { text })], [{ text: "Cancel" }, { text: button, cls: "danger", run }]);
+  }
+
+  // ---------- timeouts & audit log ----------
+  function timeoutDialog(sv, u) {
+    let minutes = 10;
+    const opts = h("div", { class: "gift-opts timeout-opts" }, ...[[1, "60 seconds"], [5, "5 minutes"], [10, "10 minutes"], [60, "1 hour"], [1440, "1 day"], [10080, "1 week"]].map(([m, label]) => {
+      const b = h("button", { type: "button", class: "gift-opt" + (m === minutes ? " active" : ""), onclick: () => { minutes = m; $$(".gift-opt", opts).forEach((x) => x.classList.toggle("active", x === b)); } }, h("b", { text: label }));
+      return b;
+    }));
+    const reason = h("input", { class: "input", maxlength: 200, placeholder: "reason (optional, shows in the audit log)" });
+    modal(`Time out ${nameOf(u)}?`, [h("p", { class: "hint", text: `They can still read ${sv.name}, but can't send messages, react or join voice until it ends.` }), opts, reason],
+      [{ text: "Cancel" }, { text: "Time Out", cls: "danger", run: () => send({ type: "server_timeout", id: sv.id, userId: u.id, minutes, reason: reason.value }) }]);
+  }
+  const AUDIT_TEXT = {
+    kick: "kicked", ban: "banned", unban: "unbanned", timeout: "timed out", timeout_end: "removed the time out for",
+    mod_add: "made a moderator:", mod_remove: "removed moderator from", role_give: "gave a role to", role_take: "took a role from",
+    role_create: "created a role", role_update: "edited a role", role_delete: "deleted a role",
+    channel_create: "created a channel", channel_update: "edited a channel", channel_delete: "deleted a channel",
+    category_create: "created a category", category_update: "renamed a category", category_delete: "deleted a category",
+    layout: "rearranged the channels", server_rename: "renamed the server", invite_reset: "reset the invite link", word_filter: "changed the word filter",
+    message_delete: "deleted a message from", emoji_add: "added an emoji", emoji_remove: "removed an emoji", sticker_add: "added a sticker",
+    sticker_remove: "removed a sticker", sound_add: "added a sound", sound_remove: "removed a sound",
+    admin_ban: "banned from TMC Chatz:", admin_unban: "unbanned from TMC Chatz:", admin_add: "made an admin:", admin_remove: "removed admin from",
+  };
+  function auditDialog(serverId, title) {
+    send({ type: "audit_log", id: serverId });
+    modal(title, [h("div", { id: "audit-list", class: "audit-list" }, h("p", { class: "hint", text: "loading…" }))], [{ text: "Close", cls: "brand" }], { wide: true });
+  }
+  function renderAudit(m) {
+    const box = $("#audit-list");
+    if (!box) return;
+    const detail = (e) => {
+      const d = e.details || {};
+      const bits = [];
+      if (d.role) bits.push(`@${d.role}`);
+      if (d.channel) bits.push(`#${d.channel}${d.newName ? ` → #${d.newName}` : ""}`);
+      if (d.category) bits.push(d.category);
+      if (d.name) bits.push(e.action.startsWith("emoji") ? `:${d.name}:` : d.name);
+      if (d.from) bits.push(`${d.from} → ${d.to}`);
+      if (d.minutes) bits.push(d.minutes >= 1440 ? `${d.minutes / 1440} day${d.minutes === 1440 ? "" : "s"}` : d.minutes >= 60 ? "1 hour" : `${d.minutes} min`);
+      if (d.text) bits.push(`“${d.text.slice(0, 80)}”`);
+      if (d.reason) bits.push(`reason: ${d.reason}`);
+      return bits.join(" · ");
+    };
+    fill(box, ...m.entries.map((e) => h("div", { class: "audit-row" },
+      avatarEl(userOf(e.actorId), 28, null),
+      h("div", { class: "audit-text" },
+        h("div", {}, h("b", { text: nameOf(userOf(e.actorId)) }), ` ${AUDIT_TEXT[e.action] || e.action} `, e.targetId ? h("b", { text: nameOf(userOf(e.targetId)) }) : null),
+        detail(e) ? h("div", { class: "hint", text: detail(e) }) : null),
+      h("span", { class: "msg-time", text: stamp(e.at) }))),
+      m.entries.length ? null : h("p", { class: "hint", text: "nothing yet" }));
   }
 
   // ---------- reports ----------
@@ -3136,6 +3203,11 @@
   // =====================================================================
   // Members list & user panel
   // =====================================================================
+  function timedOutBadge(userId) {
+    const sv = isServerChannel(S.channel) ? serverOfChannel(S.channel) : null;
+    const until = sv?.timeouts?.[userId];
+    return until > Date.now() ? h("span", { class: "turbo-mini", title: `Timed out until ${stamp(until)}`, text: "⏳" }) : null;
+  }
   function roleBadge(userId) {
     const sv = isServerChannel(S.channel) ? serverOfChannel(S.channel) : null;
     const r = roleIn(sv, userId);
@@ -3163,6 +3235,7 @@
         avatarEl(u, 32, u.presence),
         h("div", { class: "member-names" },
           h("div", { class: "member-name" }, styledName(u, nameIn(u), "", roleColor(u)),
+            timedOutBadge(u.id),
             roleBadge(u.id),
             u.turbo ? h("span", { class: "turbo-mini", title: "TMC Turbo", text: "⚡" }) : null),
           u.customStatus ? h("div", { class: "member-status", text: u.customStatus }) : null));
@@ -3616,6 +3689,7 @@
       h("p", { class: "hint", text: "Site admins can ban accounts, delete any message they can see (including in #globals), and make other admins." }),
       h("div", { class: "field" }, search),
       h("div", { id: "admin-users", class: "admin-users" }, h("p", { class: "hint", text: "loading…" })),
+      h("div", { class: "btn-row" }, h("button", { class: "btn", onclick: () => auditDialog(null, "Site Audit Log") }, ic("menu"), "Site Audit Log")),
       h("h3", { text: "🎁 Gift codes" }),
       h("p", { class: "hint", text: "Make a free TMC Turbo gift link, e.g. for a giveaway. Anyone with the link can redeem it once." }),
       h("div", { class: "btn-row" }, ...[[1, "1 month"], [3, "3 months"], [12, "1 year"]].map(([m, label]) => h("button", { class: "btn", text: label, onclick: async () => {

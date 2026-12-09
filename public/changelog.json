@@ -1,6 +1,17 @@
 {
   "releases": [
     {
+      "version": "3.1.0",
+      "name": "Timeout",
+      "date": "December 2026",
+      "items": [
+        "Time outs: owners and mods can time someone out for 60 seconds up to a week. They can still read, but can't send messages, react or join voice",
+        "Timed-out people show ⏳ in the member list, and their message box says when it ends",
+        "Audit log: Server Settings → Audit Log shows who kicked, banned, timed out, deleted messages, changed roles, channels and more",
+        "Admins get a site-wide audit log in Settings → Admin"
+      ]
+    },
+    {
       "version": "3.0.0",
       "name": "Blueprint",
       "date": "December 2026",
