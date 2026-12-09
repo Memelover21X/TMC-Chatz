@@ -408,10 +408,16 @@ async function installUpdate(url, version) {
     return;
   }
   win?.setProgressBar(-1);
-  // the installer closes this copy, installs over it and opens the new one
-  spawn(file, ["--updated"], { detached: true, stdio: "ignore" }).unref();
-  quitting = true;
-  app.quit();
+  win?.webContents.executeJavaScript(`window.setProgress && setProgress(100); document.getElementById("t").textContent = "Installing the update…"; document.getElementById("s").textContent = "TMC Chatz closes for a few seconds, then reopens by itself.";`).catch(() => {});
+  try {
+    new Notification({ title: "Updating TMC Chatz", body: `Installing version ${version}. It reopens by itself in a few seconds.`, icon: asset("icon.png"), silent: true }).show();
+  } catch { /* notifications off: fine */ }
+  // a quiet install (/S: no "Setup" window), then the installer opens the new version (--force-run)
+  setTimeout(() => {
+    spawn(file, ["/S", "--force-run"], { detached: true, stdio: "ignore" }).unref();
+    quitting = true;
+    app.quit();
+  }, 1200);
 }
 
 // ---------------------------------------------------------------------------
