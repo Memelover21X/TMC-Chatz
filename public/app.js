@@ -816,6 +816,12 @@
       case "server_bans":
         renderServerBans(m);
         break;
+      case "discover":
+        renderDiscover(m);
+        break;
+      case "toast":
+        toast(m.text);
+        break;
       case "automod":
         renderAutomod(m);
         if (m.saved) toast("AutoMod saved 🛡️");
@@ -1704,6 +1710,7 @@
           ic("chevron-right", "mp-chev"))),
           sv.roles?.length ? null : h("p", { class: "hint", text: "Roles give people a colour, a group in the member list, an @mention, and access to private or read-only channels." }))) : null,
       owner ? welcomeSettings(sv) : null,
+      owner ? discoverSettings(sv) : null,
       owner ? h("div", { class: "field" }, h("span", { class: "field-label", text: "Word Filter" }), filterBox,
         h("p", { class: "hint", text: "Messages with these words or phrases are blocked (one per line). The owner and mods aren't filtered." })) : null,
       isStaff(sv) ? emojiManager(sv, "emoji") : null,
@@ -1899,6 +1906,60 @@
       }
     });
     inp.click();
+  }
+
+  // ---------- Discover: public servers anyone can find ----------
+  let discoverTag = null, discoverQuery = "";
+  function discoverDialog() {
+    const search = h("input", { class: "input discover-search", placeholder: "search servers", autocomplete: "off", value: discoverQuery });
+    let t;
+    search.addEventListener("input", () => { clearTimeout(t); t = setTimeout(() => { discoverQuery = search.value; send({ type: "discover", query: discoverQuery, tag: discoverTag }); }, 250); });
+    modal("🧭 Discover Servers", [
+      h("p", { class: "hint", text: "Public servers you can join. Owners choose to list their servers here." }),
+      search,
+      h("div", { id: "discover-tags", class: "discover-tags" }),
+      h("div", { id: "discover-list", class: "discover-grid" }, h("p", { class: "hint", text: "loading…" })),
+    ], [{ text: "Close", cls: "brand" }], { wide: true });
+    send({ type: "discover", query: discoverQuery, tag: discoverTag });
+    if (innerWidth > 760) setTimeout(() => search.focus(), 50);
+  }
+  function renderDiscover(m) {
+    const box = $("#discover-list");
+    if (!box) return;
+    fill($("#discover-tags"), ...[null, ...m.tags].map((tag) => h("button", { class: "discover-tag" + (tag === discoverTag ? " active" : ""), text: tag ? `#${tag}` : "All",
+      onclick: () => { discoverTag = tag; send({ type: "discover", query: discoverQuery, tag }); } })));
+    fill(box, ...m.list.map((sv) => h("div", { class: "discover-card" },
+      h("div", { class: "discover-banner", style: { background: `linear-gradient(135deg, ${hashColor(sv.id, AVATAR_COLORS)}, ${hashColor(sv.id + "x", AVATAR_COLORS)})` } },
+        sv.icon ? h("img", { class: "discover-icon", src: sv.icon, alt: "" }) : h("div", { class: "discover-icon", text: initials(sv.name) })),
+      h("div", { class: "discover-body" },
+        h("b", { class: "discover-name", text: sv.name }),
+        h("p", { text: sv.description }),
+        sv.tags.length ? h("div", { class: "discover-card-tags" }, ...sv.tags.map((t) => h("span", { text: `#${t}` }))) : null,
+        h("div", { class: "discover-stats" }, h("span", { class: "dot-online" }), `${sv.online} online`, h("span", { class: "dot-members" }), `${sv.members} member${sv.members === 1 ? "" : "s"}`),
+        h("div", { class: "btn-row" },
+          sv.joined ? h("button", { class: "btn small-btn", onclick: () => { $("#modal-backdrop")?.click(); const first = (S.servers.get(sv.id)?.channels || []).find((c) => c.type !== "voice"); if (first) openChannel(first.key); } }, "Open")
+            : h("button", { class: "btn brand small-btn", onclick: () => { send({ type: "server_join", code: sv.code }); $("#modal-backdrop")?.click(); } }, ic("plus"), "Join"),
+          m.admin ? h("button", { class: "btn small-btn outline-danger", title: "Admins: take it off Discover", onclick: () => { send({ type: "discover_hide", serverId: sv.id, hidden: true }); setTimeout(() => send({ type: "discover", query: discoverQuery, tag: discoverTag }), 200); } }, "Hide") : null)))),
+      m.list.length ? null : h("p", { class: "hint", text: discoverQuery || discoverTag ? "No servers match that." : "No servers are listed yet. Owners can list theirs in Server Settings." }));
+  }
+  function discoverSettings(sv) {
+    const d = sv.discover || { on: false, description: "", tags: [] };
+    const on = h("input", { type: "checkbox", class: "switch", checked: d.on });
+    const desc = h("textarea", { class: "input", rows: 2, maxlength: 200, placeholder: "What's your server about? (shown in Discover)" });
+    desc.value = d.description;
+    const picked = new Set(d.tags);
+    const tags = h("div", { class: "discover-tags" }, ...["gaming", "music", "art", "school", "tech", "anime", "memes", "sport", "chill", "friends", "study", "creative"].map((t) => {
+      const b = h("button", { type: "button", class: "discover-tag" + (picked.has(t) ? " active" : ""), text: `#${t}`, onclick: () => {
+        if (picked.has(t)) picked.delete(t); else if (picked.size < 3) picked.add(t); else return toast("pick up to 3 tags");
+        b.classList.toggle("active", picked.has(t));
+      } });
+      return b;
+    }));
+    return h("div", { class: "field discover-settings" },
+      h("label", { class: "toggle-row" }, h("div", {}, h("span", { class: "field-label", text: "List in Discover" }),
+        h("p", { class: "hint", text: d.hidden ? "A TMC Chatz admin has taken this server off Discover." : "Anyone on TMC Chatz can find your server and join it with your main invite link." })), on),
+      desc, h("span", { class: "hint", text: "Tags (up to 3)" }), tags,
+      h("div", { class: "btn-row" }, h("button", { class: "btn small-btn brand", type: "button", onclick: () => send({ type: "discover_settings", serverId: sv.id, on: on.checked, description: desc.value, tags: [...picked] }) }, "Save Listing")));
   }
 
   // ---------- Shield: AutoMod ----------
@@ -2848,6 +2909,7 @@ def tmc():
     layout: "rearranged the channels", server_rename: "renamed the server", invite_reset: "reset the invite link", word_filter: "changed the word filter",
     message_delete: "deleted a message from", emoji_add: "added an emoji", emoji_remove: "removed an emoji", sticker_add: "added a sticker",
     sticker_remove: "removed a sticker", sound_add: "added a sound", sound_remove: "removed a sound",
+    discover_on: "listed the server in Discover", discover_off: "took the server off Discover", discover_hide: "hid a server from Discover:", discover_unhide: "put a server back in Discover:",
     automod: "was stopped by AutoMod:", automod_update: "changed AutoMod", invite_create: "made an invite", invite_delete: "deleted an invite",
     bot_create: "added a bot", bot_update: "changed a bot's script", bot_delete: "removed a bot", bot_token: "made a new Bot API token for",
     webhook_create: "made a webhook", webhook_update: "edited a webhook", webhook_reset: "reset a webhook's URL", webhook_delete: "deleted a webhook",
@@ -6953,6 +7015,7 @@ def tmc():
   $("#settings-btn").addEventListener("click", () => openSettings());
   $("#rail-turbo").addEventListener("click", () => openSettings("turbo"));
   $("#rail-add").addEventListener("click", addServerDialog);
+  $("#rail-discover").addEventListener("click", () => discoverDialog());
   $("#me-button").addEventListener("click", (e) => { e.stopPropagation(); openStatusMenu($("#me-button")); });
   $("#header-me").addEventListener("click", (e) => { e.stopPropagation(); openStatusMenu($("#header-me")); });
   $("#menu-btn").addEventListener("click", () => backToList());

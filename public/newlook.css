@@ -557,3 +557,25 @@ img.bot-av { object-fit: cover; padding: 0; }
 .share-row { width: 100%; border: none; background: none; color: var(--text); text-align: left; cursor: pointer; border-radius: 12px; }
 .share-row:hover { background: var(--hover); }
 .share-row .ic:last-child { margin-left: auto; color: var(--muted); }
+
+/* 4.4.2 Discover */
+.rail-icon.discover { color: #3fd0e0; }
+.rail-icon.discover:hover { background: linear-gradient(135deg, #3fd0e0, #6f7cff) !important; color: #fff; }
+.discover-search { margin: 6px 0 10px; }
+.discover-tags { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 12px; }
+.discover-tag { border: none; padding: 5px 11px; border-radius: 999px; font-size: 13px; font-weight: 650; color: var(--text); background: var(--hover-2); box-shadow: inset 0 0 0 1px var(--line); }
+.discover-tag.active { color: #fff; background: linear-gradient(135deg, #3fd0e0, #6f7cff); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .3); }
+.discover-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; }
+.discover-card { border-radius: 18px; overflow: hidden; background: var(--hover); box-shadow: inset 0 0 0 1px var(--line), 0 12px 30px -20px rgba(0, 0, 0, .7); transition: transform .2s var(--spring); }
+.discover-card:hover { transform: translateY(-2px); }
+.discover-banner { height: 64px; position: relative; }
+.discover-icon { position: absolute; left: 14px; bottom: -22px; width: 48px; height: 48px; border-radius: 15px; object-fit: cover; display: grid; place-items: center; font-weight: 800; color: #fff;
+  background: var(--bg-2); border: 3px solid var(--bg-2); font-family: var(--font-display); }
+.discover-body { padding: 28px 14px 14px; display: flex; flex-direction: column; gap: 6px; }
+.discover-name { color: var(--text-strong); font-family: var(--font-display); font-size: 16px; }
+.discover-body p { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.discover-card-tags { display: flex; gap: 6px; flex-wrap: wrap; font-size: 12px; color: #3fd0e0; }
+.discover-stats { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+.dot-online, .dot-members { width: 8px; height: 8px; border-radius: 50%; background: var(--green); }
+.dot-members { background: var(--muted); margin-left: 6px; }
+.discover-settings .discover-tags { margin: 6px 0; }

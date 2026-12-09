@@ -1,6 +1,15 @@
 {
   "releases": [
     {
+      "version": "4.4.2",
+      "name": "Bot Lab 2",
+      "date": "December 2026",
+      "items": [
+        "Discover: find public servers with the new compass button, search them or browse by tag, and join in one tap",
+        "Owners can list their server in Discover from Server Settings, with a description and up to 3 tags"
+      ]
+    },
+    {
       "version": "4.4.1",
       "name": "Bot Lab 2",
       "date": "December 2026",

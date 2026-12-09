@@ -366,6 +366,10 @@ const ADDED_COLUMNS = [
   ["media", "r2_key", "TEXT"],
   ["servers", "automod", "TEXT"],
   ["bots", "avatar", "TEXT"], // media id
+  ["servers", "discoverable", "INTEGER NOT NULL DEFAULT 0"], // listed in Discover
+  ["servers", "description", "TEXT"],
+  ["servers", "tags", "TEXT"], // JSON list
+  ["servers", "discover_hidden", "INTEGER NOT NULL DEFAULT 0"], // a site admin took it off Discover
   ["bots", "timezone", "TEXT"], // for "every day at 9:00"
   ["messages", "buttons", "TEXT"], // a bot message's buttons (JSON list of labels) // AutoMod rules (JSON), see cleanAutomod()
   ["server_members", "invite_code", "TEXT"], // which invite they joined with // the file lives in R2 under this key (copies share it); null = still in the database // {id, name, avatar}: posted by a server webhook (user_id is "wh:<id>") // {userId, ts, from} for a forwarded message
@@ -407,6 +411,7 @@ const MAX_ROLES_PER_SERVER = 25;
 const MAX_WEBHOOKS_PER_SERVER = 10;
 const MAX_BOTS_PER_SERVER = 5;
 const MAX_INVITES_PER_SERVER = 25;
+const DISCOVER_TAGS = ["gaming", "music", "art", "school", "tech", "anime", "memes", "sport", "chill", "friends", "study", "creative"];
 const INVITE_EXPIRY = [0, 1800, 3600, 21600, 43200, 86400, 604800]; // seconds; 0 = never
 const INVITE_USES = [0, 1, 5, 10, 25, 50, 100]; // 0 = no limit
 /** AutoMod settings, made safe (anything unknown is dropped) */
@@ -1178,6 +1183,7 @@ export class Hub extends DurableObject {
       welcome: this.welcomeOf(s.id),
       events: this.eventsOf(s.id),
       botCommands: this.botCommandsOf(s.id),
+      discover: { on: !!s.discoverable, description: s.description || "", tags: s.tags ? JSON.parse(s.tags) : [], hidden: !!s.discover_hidden },
       acceptedRules: forUser ? !this.mustAccept(s.id, forUser) : true,
       timeouts: Object.fromEntries(this.all("SELECT user_id, timeout_until FROM server_members WHERE server_id = ? AND timeout_until > ?", s.id, Date.now()).map((r) => [r.user_id, r.timeout_until])),
       roles,
@@ -4065,6 +4071,49 @@ export class Hub extends DurableObject {
         return;
       }
 
+      case "discover": {
+        // public servers: busiest first, filtered by words and a tag
+        const q = oneLine(d.query ?? "", 60).toLowerCase();
+        const tag = DISCOVER_TAGS.includes(d.tag) ? d.tag : null;
+        const rows = this.all(`SELECT s.id, s.name, s.icon, s.description, s.tags, s.invite, s.created,
+            (SELECT COUNT(*) FROM server_members m WHERE m.server_id = s.id) AS members,
+            (SELECT COUNT(*) FROM messages x JOIN server_channels c ON x.channel = 'ch:' || c.id WHERE c.server_id = s.id AND x.ts > ?) AS recent
+          FROM servers s WHERE s.discoverable = 1 AND s.discover_hidden = 0`, Date.now() - 7 * 86400e3);
+        const online = (sid) => this.all("SELECT user_id FROM server_members WHERE server_id = ?", sid).map((r) => this.user(r.user_id)).filter((x) => x && this.presence(x) !== "offline").length;
+        const list = rows
+          .map((r) => ({ ...r, tags: r.tags ? JSON.parse(r.tags) : [] }))
+          .filter((r) => (!tag || r.tags.includes(tag)) && (!q || `${r.name} ${r.description || ""} ${r.tags.join(" ")}`.toLowerCase().includes(q)))
+          .sort((a, b) => (b.members + b.recent / 20) - (a.members + a.recent / 20))
+          .slice(0, 60)
+          .map((r) => ({ id: r.id, name: r.name, icon: r.icon ? `/api/media/${r.icon}` : null, description: r.description || "", tags: r.tags, members: r.members, online: online(r.id),
+            active: r.recent, code: r.invite, joined: !!this.one("SELECT 1 AS x FROM server_members WHERE server_id = ? AND user_id = ?", r.id, u.id) }));
+        ws.send(JSON.stringify({ type: "discover", list, tags: DISCOVER_TAGS, admin: this.isAdmin(u) }));
+        return;
+      }
+      case "discover_settings": {
+        const s = this.ownedServer(u, d.serverId);
+        if (!s) return err("only the server owner can list the server");
+        const description = clean(d.description ?? "", 200);
+        const tags = (Array.isArray(d.tags) ? d.tags : []).filter((t) => DISCOVER_TAGS.includes(t)).slice(0, 3);
+        if (d.on && description.length < 10) return err("write a short description first (at least 10 characters) so people know what it's about");
+        if (d.on && findBlockedWord(`${s.name} ${description}`, cleanWordList(["nsfw", "18+"]))) return err("adult servers can't be listed in Discover");
+        this.sql.exec("UPDATE servers SET discoverable = ?, description = ?, tags = ? WHERE id = ?", d.on ? 1 : 0, description || null, JSON.stringify(tags), s.id);
+        this.audit(s.id, u.id, d.on ? "discover_on" : "discover_off");
+        this.pushServer(s.id);
+        ws.send(JSON.stringify({ type: "toast", text: d.on ? "listed in Discover 🧭" : "taken off Discover" }));
+        return;
+      }
+      case "discover_hide": {
+        // site admins: take a server off Discover (or put it back)
+        if (!this.isAdmin(u)) return;
+        const s = this.one("SELECT id, name FROM servers WHERE id = ?", String(d.serverId ?? ""));
+        if (!s) return;
+        this.sql.exec("UPDATE servers SET discover_hidden = ? WHERE id = ?", d.hidden ? 1 : 0, s.id);
+        this.audit(null, u.id, d.hidden ? "discover_hide" : "discover_unhide", null, { name: s.name });
+        this.pushServer(s.id);
+        ws.send(JSON.stringify({ type: "toast", text: d.hidden ? `${s.name} is off Discover` : `${s.name} is back in Discover` }));
+        return;
+      }
       case "automod_get": {
         const sid = String(d.serverId ?? "");
         if (!this.isServerStaff(sid, u.id)) return;
