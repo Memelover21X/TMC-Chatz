@@ -697,6 +697,7 @@
       }
       case "open": {
         openChannel(m.channel);
+        if (m.welcome) setTimeout(() => S.servers.get(m.welcome) && welcomeScreen(S.servers.get(m.welcome)), 300);
         break;
       }
       case "gift_ready":
@@ -1295,11 +1296,14 @@
     const timedOut = svHere?.timeouts?.[S.me.id] > Date.now() ? svHere.timeouts[S.me.id] : null;
     clearTimeout(timeoutTimer);
     if (timedOut) timeoutTimer = setTimeout(renderHeader, timedOut - Date.now() + 500);
-    const readOnly = chInfo?.canSend === false || !!timedOut;
+    const needsAccept = svHere && svHere.acceptedRules === false;
+    const readOnly = chInfo?.canSend === false || !!timedOut || needsAccept;
     const locked = (isDm(c) && friendStatus(dmPartner(c)) !== "friends") || readOnly;
     $("#input").disabled = locked;
     $("#composer").classList.toggle("locked", locked);
-    $("#input").placeholder = timedOut ? `You're timed out until ${timeFmt.format(new Date(timedOut))} ⏳`
+    $("#composer").onclick = needsAccept ? () => welcomeScreen(svHere) : null;
+    $("#input").placeholder = needsAccept ? "Accept the server rules to start chatting (tap here)"
+      : timedOut ? `You're timed out until ${timeFmt.format(new Date(timedOut))} ⏳`
       : readOnly ? "You can't send messages in this channel"
       : locked ? `you're not friends with ${channelTitle()} right now`
       : isDm(c) ? `Message @${channelTitle()}` : isGroup(c) || isThread(c) ? `Message ${isThread(c) ? "🧵 " : ""}${channelTitle()}` : `Message #${channelTitle()}`;
@@ -1420,6 +1424,7 @@
 
   function serverMenu(sv, anchor) {
     const items = [{ icon: "user-plus", text: "Invite People", run: () => inviteDialog(sv) },
+      ...(sv.welcome?.enabled || sv.roles?.some((r) => r.selfAssign) ? [{ icon: "sparkles", text: "Welcome & Roles", run: () => welcomeScreen(sv) }] : []),
       muteActive(`server:${sv.id}`)
         ? { icon: "bell", text: "Unmute Server", run: () => send({ type: "mute", target: `server:${sv.id}`, minutes: 0 }) }
         : { icon: "bell-off", text: "Mute Server", run: () => setTimeout(() => muteMenu(`server:${sv.id}`, $("#server-header")), 0) },
@@ -1557,6 +1562,7 @@
           h("span", { class: "hint", text: `${Object.values(sv.memberRoles || {}).filter((ids) => ids.includes(r.id)).length} members` }),
           ic("chevron-right", "mp-chev"))),
           sv.roles?.length ? null : h("p", { class: "hint", text: "Roles give people a colour, a group in the member list, an @mention, and access to private or read-only channels." }))) : null,
+      owner ? welcomeSettings(sv) : null,
       owner ? h("div", { class: "field" }, h("span", { class: "field-label", text: "Word Filter" }), filterBox,
         h("p", { class: "hint", text: "Messages with these words or phrases are blocked (one per line). The owner and mods aren't filtered." })) : null,
       isStaff(sv) ? emojiManager(sv, "emoji") : null,
@@ -1687,6 +1693,7 @@
         h("input", { type: "color", class: "xt-color-input", value: color || "#5865f2", oninput: (e) => { color = e.target.value; } })));
     drawSwatches();
     const mention = h("input", { type: "checkbox", class: "switch", checked: role ? role.mentionable : true });
+    const selfPick = h("input", { type: "checkbox", class: "switch", checked: !!role?.selfAssign });
     const has = new Set(role ? Object.entries(sv.memberRoles || {}).filter(([, ids]) => ids.includes(role.id)).map(([id]) => id) : []);
     const picks = role ? h("div", { class: "pick-list" }, ...sv.members.map((id) => {
       const u = userOf(id);
@@ -1694,11 +1701,11 @@
       box.addEventListener("change", () => send({ type: "role_assign", serverId: sv.id, roleId: role.id, userId: id, on: box.checked }));
       return h("label", { class: "pick-row" }, avatarEl(u, 32, null), h("span", { class: "pick-name", text: nameOf(u) }), box);
     })) : null;
-    const move = (by) => send({ type: "role_update", serverId: sv.id, roleId: role.id, name: role.name, color: role.color, mentionable: role.mentionable, position: role.position + by });
+    const move = (by) => send({ type: "role_update", serverId: sv.id, roleId: role.id, name: role.name, color: role.color, mentionable: role.mentionable, selfAssign: role.selfAssign, position: role.position + by });
     const save = () => {
       const n = name.value.trim();
       if (!/^[A-Za-z0-9_.]{2,24}$/.test(n)) { toast("role names: 2–24 letters, numbers, _ or . (no spaces)"); return false; }
-      send({ type: role ? "role_update" : "role_create", serverId: sv.id, roleId: role?.id, name: n, color, mentionable: mention.checked, position: role?.position });
+      send({ type: role ? "role_update" : "role_create", serverId: sv.id, roleId: role?.id, name: n, color, mentionable: mention.checked, selfAssign: selfPick.checked, position: role?.position });
       setTimeout(() => serverSettingsDialog(S.servers.get(sv.id)), 300);
     };
     modal(role ? `Edit role: ${role.name}` : "Create Role", [
@@ -1706,6 +1713,8 @@
       h("div", { class: "field" }, h("span", { class: "field-label", text: "Colour" }), swatches),
       h("label", { class: "toggle-row" }, h("div", {}, h("div", { class: "section-label", text: "Allow anyone to @mention this role" }),
         h("p", { text: "Everyone with the role gets pinged, even in muted chats." })), mention),
+      h("label", { class: "toggle-row" }, h("div", {}, h("div", { class: "section-label", text: "Members can pick this role themselves" }),
+        h("p", { text: "It shows on the welcome screen and in Welcome & Roles. Don't use this for roles that unlock private channels you want to keep private." })), selfPick),
       picks ? h("div", { class: "field-label", style: { marginTop: "14px" }, text: "Members with this role" }) : h("p", { class: "hint", text: "Create it, then open it again to give it to people." }),
       picks,
       role ? h("div", { class: "btn-row", style: { marginTop: "12px" } },
@@ -1947,6 +1956,53 @@
 
   function confirmAction(title, text, button, run) {
     modal(title, [h("p", { text })], [{ text: "Cancel" }, { text: button, cls: "danger", run }]);
+  }
+
+  // ---------- welcome screen & self-assign roles ----------
+  function welcomeScreen(sv) {
+    const w = sv.welcome || {};
+    const mine = new Set(sv.memberRoles?.[S.me.id] || []);
+    const pickable = (sv.roles || []).filter((r) => r.selfAssign);
+    const needs = sv.acceptedRules === false;
+    const agree = h("input", { type: "checkbox", class: "switch" });
+    const close = modal("", [
+      h("div", { class: "welcome-hero" },
+        sv.icon ? h("img", { class: "server-big", src: sv.icon, alt: "" }) : h("div", { class: "server-big", text: initials(sv.name) }),
+        h("h2", { text: `Welcome to ${sv.name}!` }),
+        w.message ? h("p", {}, ...formatText(w.message, { noEmbeds: true })) : null),
+      w.rules?.length ? h("div", { class: "welcome-rules" }, h("div", { class: "field-label", text: "Server Rules" }),
+        h("ol", {}, ...w.rules.map((r) => h("li", {}, ...formatText(r, { noEmbeds: true }))))) : null,
+      pickable.length ? h("div", { class: "welcome-roles" }, h("div", { class: "field-label", text: "Pick your roles" }),
+        h("div", { class: "role-checks" }, ...pickable.map((r) => {
+          const box = h("input", { type: "checkbox", checked: mine.has(r.id) });
+          box.addEventListener("change", () => send({ type: "self_role", serverId: sv.id, roleId: r.id, on: box.checked }));
+          return h("label", { class: "role-check" }, box, h("span", { class: "role-dot", style: { background: r.color || "var(--muted)" } }), r.name);
+        }))) : null,
+      needs ? h("label", { class: "toggle-row welcome-agree" }, h("div", {}, h("div", { class: "section-label", text: "I've read and agree to the rules" })), agree) : null,
+    ], [{ text: needs ? "Accept & Continue" : "Let's Go!", cls: "brand", run: () => {
+      if (needs && !agree.checked) { toast("tick the box to agree to the rules"); return false; }
+      if (needs) send({ type: "accept_rules", id: sv.id });
+    } }]);
+    return close;
+  }
+  function welcomeSettings(sv) {
+    const w = sv.welcome || {};
+    const on = h("input", { type: "checkbox", class: "switch", checked: !!w.enabled });
+    const msg = h("textarea", { class: "input", rows: 3, maxlength: 600, placeholder: "Say hi to new members! What's this server about?" });
+    msg.value = w.message || "";
+    const rules = h("textarea", { class: "input", rows: 4, placeholder: "one rule per line, e.g. Be nice" });
+    rules.value = (w.rules || []).join("\n");
+    const must = h("input", { type: "checkbox", class: "switch", checked: !!w.requireAccept });
+    return h("div", { class: "field welcome-settings" },
+      h("span", { class: "field-label", text: "Welcome Screen" }),
+      h("label", { class: "toggle-row" }, h("div", {}, h("div", { class: "section-label", text: "Show a welcome screen to new members" }),
+        h("p", { text: "With your rules, and the roles people can pick themselves (turn that on per role)." })), on),
+      msg, rules,
+      h("label", { class: "toggle-row" }, h("div", {}, h("div", { class: "section-label", text: "Members must accept the rules before chatting" })), must),
+      h("div", { class: "btn-row" }, h("button", { class: "btn brand", text: "Save Welcome Screen", onclick: () => {
+        send({ type: "server_welcome", id: sv.id, enabled: on.checked, message: msg.value, rules: rules.value.split("\n"), requireAccept: must.checked });
+        toast("welcome screen saved ✨");
+      } }), h("button", { class: "btn", text: "Preview", onclick: () => welcomeScreen({ ...sv, welcome: { enabled: true, message: msg.value, rules: rules.value.split("\n").filter((x) => x.trim()) }, acceptedRules: true }) })));
   }
 
   // ---------- timeouts & audit log ----------

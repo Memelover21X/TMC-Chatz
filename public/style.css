@@ -1674,3 +1674,17 @@ img.sticker { display: block; width: 160px; height: 160px; object-fit: contain; 
 .audit-text { flex: 1; min-width: 0; font-size: 14px; color: var(--text); overflow-wrap: anywhere; }
 .audit-text b { color: var(--text-strong); }
 .audit-row .msg-time { white-space: nowrap; }
+
+/* ---------- welcome screen ---------- */
+.welcome-hero { text-align: center; padding: 4px 0 10px; }
+.welcome-hero .server-big { width: 80px; height: 80px; border-radius: 24px; background: var(--brand); color: #fff; display: grid; place-items: center; font-size: 28px; font-weight: 800; margin: 0 auto 10px; object-fit: cover; }
+.welcome-hero h2 { margin: 0 0 6px; color: var(--text-strong); }
+.welcome-hero p { margin: 0; color: var(--text); white-space: pre-wrap; }
+.welcome-rules { background: var(--bg-2); border-radius: 10px; padding: 12px 14px; margin: 10px 0; }
+.welcome-rules ol { margin: 6px 0 0; padding-left: 22px; color: var(--text); }
+.welcome-rules li { margin: 4px 0; }
+.welcome-roles { margin: 10px 0; }
+.welcome-agree { margin-top: 10px; background: var(--bg-2); border-radius: 10px; padding: 10px 14px; }
+.welcome-settings textarea { margin-top: 8px; }
+.welcome-settings .toggle-row { margin-top: 8px; }
+.composer:has(#input:disabled) { cursor: pointer; }

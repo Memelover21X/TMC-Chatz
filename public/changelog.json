@@ -1,6 +1,16 @@
 {
   "releases": [
     {
+      "version": "3.2.0",
+      "name": "Welcome Mat",
+      "date": "December 2026",
+      "items": [
+        "Welcome screens: owners write a welcome message and server rules that new members see when they join",
+        "Optionally, members must accept the rules before they can chat",
+        "Self-assign roles: owners can let members pick roles themselves (like Gamers or pronoun roles), on the welcome screen or any time from Welcome & Roles in the server menu"
+      ]
+    },
+    {
       "version": "3.1.0",
       "name": "Timeout",
       "date": "December 2026",

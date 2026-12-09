@@ -282,7 +282,10 @@ const ADDED_COLUMNS = [
   ["servers", "word_filter", "TEXT"], // JSON list of blocked words
   ["messages", "sticker", "TEXT"], // {id, name} of a server sticker
   ["server_channels", "category_id", "TEXT"],
-  ["server_members", "timeout_until", "INTEGER"], // timed out: can read but not post, react or talk // null = above the categories
+  ["server_members", "timeout_until", "INTEGER"], // timed out: can read but not post, react or talk
+  ["servers", "welcome", "TEXT"], // {enabled, message, rules: [], requireAccept}
+  ["server_members", "accepted_at", "INTEGER"], // accepted the rules (when the server asks)
+  ["server_roles", "self_assign", "INTEGER NOT NULL DEFAULT 0"], // members can pick it themselves // null = above the categories
   ["users", "turbo_gift_until", "INTEGER"], // Turbo from a gift runs out at this time (unless you also subscribe)
   ["messages", "poll", "TEXT"], // {question, options: [{id, text}], multi, endsAt, endedAt}
 ];
@@ -828,6 +831,21 @@ export class Hub extends DurableObject {
     // keep the last 1000 per server
     if (Math.random() < 0.05) this.sql.exec("DELETE FROM audit_log WHERE server_id IS ? AND id NOT IN (SELECT id FROM audit_log WHERE server_id IS ? ORDER BY id DESC LIMIT 1000)", serverId, serverId);
   }
+  welcomeOf(serverId) {
+    try {
+      const w = JSON.parse(this.one("SELECT welcome FROM servers WHERE id = ?", serverId)?.welcome || "null");
+      return w && typeof w === "object" ? w : null;
+    } catch {
+      return null;
+    }
+  }
+  /** the server asks new members to accept its rules first, and this person hasn't yet */
+  mustAccept(serverId, userId) {
+    const w = this.welcomeOf(serverId);
+    if (!w?.enabled || !w.requireAccept || !w.rules?.length) return false;
+    if (this.isServerStaff(serverId, userId)) return false;
+    return !this.one("SELECT accepted_at FROM server_members WHERE server_id = ? AND user_id = ?", serverId, userId)?.accepted_at;
+  }
   timedOutUntil(serverId, userId) {
     const t = this.one("SELECT timeout_until FROM server_members WHERE server_id = ? AND user_id = ?", serverId, userId)?.timeout_until;
     return t && t > Date.now() ? t : null;
@@ -887,7 +905,7 @@ export class Hub extends DurableObject {
     const dm = Hub.dmMembers(channel);
     if (channel.startsWith("ch:")) {
       const c = this.one("SELECT * FROM server_channels WHERE id = ?", channel.slice(3));
-      if (c && this.timedOutUntil(c.server_id, u.id)) return false;
+      if (c && (this.timedOutUntil(c.server_id, u.id) || this.mustAccept(c.server_id, u.id))) return false;
       const send = Hub.perms(c).send;
       return !send || this.hasChannelRole(c, u.id, send);
     }
@@ -911,7 +929,7 @@ export class Hub extends DurableObject {
   // ----- servers -----
   serverView(s, forUser) {
     const roles = this.all("SELECT * FROM server_roles WHERE server_id = ? ORDER BY position", s.id)
-      .map((r) => ({ id: r.id, name: r.name, color: r.color, position: r.position, mentionable: !!r.mentionable }));
+      .map((r) => ({ id: r.id, name: r.name, color: r.color, position: r.position, mentionable: !!r.mentionable, selfAssign: !!r.self_assign }));
     const memberRoles = {};
     for (const r of this.all("SELECT mr.user_id, mr.role_id FROM member_roles mr JOIN server_members m ON m.server_id = mr.server_id AND m.user_id = mr.user_id WHERE mr.server_id = ?", s.id)) {
       (memberRoles[r.user_id] ||= []).push(r.role_id);
@@ -933,6 +951,8 @@ export class Hub extends DurableObject {
           return { key: `ch:${c.id}`, name: c.name, topic: c.topic, type: c.type || "text", perms: p, canSend: !forUser || allowed(p.send), slowmode: c.slowmode || 0, categoryId: c.category_id || null };
         }),
       categories: this.all("SELECT id, name FROM server_categories WHERE server_id = ? ORDER BY position", s.id),
+      welcome: this.welcomeOf(s.id),
+      acceptedRules: forUser ? !this.mustAccept(s.id, forUser) : true,
       timeouts: Object.fromEntries(this.all("SELECT user_id, timeout_until FROM server_members WHERE server_id = ? AND timeout_until > ?", s.id, Date.now()).map((r) => [r.user_id, r.timeout_until])),
       roles,
       memberRoles,
@@ -2714,7 +2734,36 @@ export class Hub extends DurableObject {
           if (first) this.systemNote(`ch:${first.id}`, u.id, "joined the server 👋");
         }
         const first = this.one("SELECT id FROM server_channels WHERE server_id = ? ORDER BY position LIMIT 1", s.id);
-        if (first) ws.send(JSON.stringify({ type: "open", channel: `ch:${first.id}` }));
+        if (first) ws.send(JSON.stringify({ type: "open", channel: `ch:${first.id}`, welcome: this.welcomeOf(s.id)?.enabled ? s.id : null }));
+        return;
+      }
+
+      case "server_welcome": {
+        const s = this.ownedServer(u, d.id);
+        if (!s) return err("only the server owner can change the welcome screen");
+        const rules = (Array.isArray(d.rules) ? d.rules : []).map((r) => oneLine(r, 200)).filter(Boolean).slice(0, 15);
+        const w = { enabled: !!d.enabled, message: clean(d.message, 600), rules, requireAccept: !!d.requireAccept && rules.length > 0 };
+        this.sql.exec("UPDATE servers SET welcome = ? WHERE id = ?", JSON.stringify(w), s.id);
+        this.audit(s.id, u.id, "welcome_update");
+        this.pushServer(s.id);
+        return;
+      }
+      case "accept_rules": {
+        const sid = String(d.id ?? "");
+        if (!this.serverRole(sid, u.id)) return;
+        this.sql.exec("UPDATE server_members SET accepted_at = ? WHERE server_id = ? AND user_id = ? AND accepted_at IS NULL", Date.now(), sid, u.id);
+        this.pushServer(sid);
+        return;
+      }
+      // members pick their own roles (only ones the owner marked "self-assign")
+      case "self_role": {
+        const sid = String(d.serverId ?? ""), roleId = String(d.roleId ?? "");
+        if (!this.serverRole(sid, u.id)) return;
+        if (!this.one("SELECT 1 AS x FROM server_roles WHERE id = ? AND server_id = ? AND self_assign = 1", roleId, sid)) return err("that role can't be picked");
+        if (d.on) this.sql.exec("INSERT OR IGNORE INTO member_roles (server_id, user_id, role_id) VALUES (?, ?, ?)", sid, u.id, roleId);
+        else this.sql.exec("DELETE FROM member_roles WHERE server_id = ? AND user_id = ? AND role_id = ?", sid, u.id, roleId);
+        this.pushServer(sid);
+        this.enforceVoiceAccess();
         return;
       }
 
@@ -2825,8 +2874,8 @@ export class Hub extends DurableObject {
         if (d.type === "role_create") {
           const n = this.one("SELECT COUNT(*) AS n, COALESCE(MAX(position), 0) AS p FROM server_roles WHERE server_id = ?", s.id);
           if (n.n >= MAX_ROLES_PER_SERVER) return err(`servers can have up to ${MAX_ROLES_PER_SERVER} roles`);
-          this.sql.exec("INSERT INTO server_roles (id, server_id, name, color, position, mentionable) VALUES (?, ?, ?, ?, ?, ?)",
-            randomId(), s.id, roleName, color, n.p + 1, d.mentionable === false ? 0 : 1);
+          this.sql.exec("INSERT INTO server_roles (id, server_id, name, color, position, mentionable, self_assign) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            randomId(), s.id, roleName, color, n.p + 1, d.mentionable === false ? 0 : 1, d.selfAssign ? 1 : 0);
         } else {
           const r = this.one("SELECT * FROM server_roles WHERE id = ? AND server_id = ?", String(d.roleId ?? ""), s.id);
           if (!r) return;
@@ -2842,7 +2891,7 @@ export class Hub extends DurableObject {
             }
             this.enforceVoiceAccess();
           } else {
-            this.sql.exec("UPDATE server_roles SET name = ?, color = ?, mentionable = ? WHERE id = ?", roleName, color, d.mentionable === false ? 0 : 1, r.id);
+            this.sql.exec("UPDATE server_roles SET name = ?, color = ?, mentionable = ?, self_assign = ? WHERE id = ?", roleName, color, d.mentionable === false ? 0 : 1, d.selfAssign ? 1 : 0, r.id);
             if (Number.isInteger(d.position) && d.position !== r.position) {
               // move it in the list, then number them 1, 2, 3… again
               const list = this.all("SELECT id FROM server_roles WHERE server_id = ? AND id != ? ORDER BY position", s.id, r.id).map((x) => x.id);
