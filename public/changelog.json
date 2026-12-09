@@ -1,6 +1,15 @@
 {
   "releases": [
     {
+      "version": "4.4.5",
+      "name": "New Mark",
+      "date": "December 2026",
+      "items": [
+        "Windows app: App Lock with Windows Hello (face, fingerprint or PIN) in Settings → Privacy & Safety",
+        "Locks when you open the app or come back after the time you choose; your password always works too"
+      ]
+    },
+    {
       "version": "4.4.4",
       "name": "New Mark",
       "date": "December 2026",

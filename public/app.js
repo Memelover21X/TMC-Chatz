@@ -686,6 +686,7 @@
         // unread badges saved on the server (so they survive restarts and sync across devices)
         S.unread = new Set(Object.keys(m.unread || {}));
         setTimeout(() => window.tmcShareReady?.(), 600);
+        if (inDesktopApp && dlock.on && !S.lockedOnce) { S.lockedOnce = true; lockDesktop(); }
         S.mutes = m.mutes || {};
         S.detached.clear();
         S.mentions = new Map(Object.entries(m.unread || {}).filter(([, v]) => v.mentions > 0).map(([k, v]) => [k, v.mentions]));
@@ -4949,6 +4950,7 @@ def tmc():
     if (settingsTab === "privacy") showTab("privacy");
   };
   function appLockSection() {
+    if (inDesktopApp) return desktopLockSection();
     if (!inAndroidApp || !window.TMCApp?.appLockState) return null;
     const st = safe(() => JSON.parse(TMCApp.appLockState()), null);
     if (!st || !("on" in st)) return null;
@@ -4964,6 +4966,103 @@ def tmc():
             ? "Ask for your face, fingerprint or phone PIN when you open TMC Chatz. Notifications still arrive, and the app's preview is hidden in your recent apps."
             : "Set a screen lock (PIN, pattern or password) on your phone first, then you can lock TMC Chatz with it." })),
         on),
+      h("div", { class: "field", style: { marginTop: "10px" } }, h("span", { class: "field-label", text: "Lock" }), after));
+  }
+
+  // ----- App Lock in the Windows app: Windows Hello (a passkey kept on this PC), or your password -----
+  const dlock = {
+    get on() { return localStorage.getItem("tmc-dlock") === "on"; },
+    get after() { return Number(localStorage.getItem("tmc-dlock-after") || 0); },
+    get cred() { return localStorage.getItem("tmc-dlock-cred") || ""; },
+    awayAt: 0, locked: false,
+  };
+  const helloAvailable = async () => { try { return !!window.PublicKeyCredential && await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable(); } catch { return false; } };
+  /** make the "unlock" passkey for this PC (it only ever unlocks this app on this PC) */
+  async function helloSetup() {
+    const cred = await navigator.credentials.create({ publicKey: {
+      challenge: crypto.getRandomValues(new Uint8Array(32)),
+      rp: { name: "TMC Chatz App Lock", id: location.hostname },
+      user: { id: new TextEncoder().encode(`applock:${S.me.id}`), name: `${S.me.username} (App Lock)`, displayName: "TMC Chatz App Lock" },
+      pubKeyCredParams: [{ type: "public-key", alg: -7 }, { type: "public-key", alg: -257 }],
+      authenticatorSelection: { authenticatorAttachment: "platform", userVerification: "required", residentKey: "discouraged" },
+      timeout: 60000, attestation: "none",
+    } });
+    return toB64url(cred.rawId);
+  }
+  async function helloCheck() {
+    if (!dlock.cred) return false;
+    const got = await navigator.credentials.get({ publicKey: {
+      challenge: crypto.getRandomValues(new Uint8Array(32)), rpId: location.hostname, timeout: 60000, userVerification: "required",
+      allowCredentials: [{ type: "public-key", id: fromB64url(dlock.cred), transports: ["internal"] }],
+    } });
+    return !!got;
+  }
+  function lockDesktop() {
+    if (dlock.locked || !S.me) return;
+    dlock.locked = true;
+    const pw = h("input", { class: "input", type: "password", placeholder: "your TMC Chatz password", autocomplete: "current-password" });
+    const errEl = h("p", { class: "dlock-err" });
+    const unlock = () => { dlock.locked = false; cover.classList.add("leaving"); setTimeout(() => cover.remove(), 300); };
+    const tryHello = async () => {
+      errEl.textContent = "";
+      try { if (await helloCheck()) unlock(); } catch (e) { if (e?.name !== "NotAllowedError") errEl.textContent = "Windows Hello didn't work. Use your password instead."; }
+    };
+    const tryPassword = async () => {
+      errEl.textContent = "";
+      try { await api("/api/me/check-password", { method: "POST", body: { password: pw.value } }); unlock(); } catch (e) { errEl.textContent = e.message; pw.select(); }
+    };
+    pw.addEventListener("keydown", (e) => e.key === "Enter" && tryPassword());
+    const cover = h("div", { id: "dlock", class: "dlock" },
+      h("div", { class: "dlock-card" },
+        h("img", { class: "dlock-mark", src: "/icons/logo.svg", alt: "" }),
+        h("h2", { text: "TMC Chatz is locked" }),
+        dlock.cred ? h("button", { class: "btn brand big", onclick: tryHello }, ic("lock"), "Unlock with Windows Hello") : null,
+        h("div", { class: "dlock-pw" }, pw, h("button", { class: "btn", onclick: tryPassword }, "Unlock")),
+        errEl));
+    document.body.append(cover);
+    if (dlock.cred) setTimeout(tryHello, 300); else setTimeout(() => pw.focus(), 100);
+  }
+  setTimeout(() => { // (after the rest of the page's code has run: inDesktopApp is defined further down)
+  if (inDesktopApp) {
+    // lock when you come back after being away long enough (minimised, in the tray, or another window)
+    const away = () => { if (!dlock.awayAt) dlock.awayAt = Date.now(); };
+    const back = () => {
+      if (dlock.on && dlock.awayAt && Date.now() - dlock.awayAt >= dlock.after * 1000) lockDesktop();
+      dlock.awayAt = 0;
+    };
+    setInterval(() => { try { if (TMCApp.isLooking?.() === false) away(); } catch {} }, 1500);
+    window.addEventListener("blur", away);
+    window.addEventListener("tmc-looking", back);
+    window.addEventListener("focus", back);
+  }
+  }, 0);
+  function desktopLockSection() {
+    const on = h("input", { type: "checkbox", class: "switch", checked: dlock.on });
+    const after = h("select", { class: "input", disabled: !dlock.on }, ...LOCK_AFTER.map(([v, label]) => h("option", { value: v, text: label, selected: v === dlock.after })));
+    const note = h("p", { class: "hint", text: "checking for Windows Hello…" });
+    helloAvailable().then((ok) => { note.textContent = ok ? "Uses Windows Hello (your face, fingerprint or PIN). Your password always works too." : "Windows Hello isn't set up on this PC, so App Lock will ask for your TMC Chatz password. (Set up Windows Hello in Windows Settings → Accounts → Sign-in options.)"; });
+    on.addEventListener("change", async () => {
+      if (on.checked) {
+        try {
+          if (await helloAvailable()) localStorage.setItem("tmc-dlock-cred", await helloSetup());
+          else localStorage.removeItem("tmc-dlock-cred");
+          localStorage.setItem("tmc-dlock", "on");
+          toast("App Lock is on 🔒");
+        } catch (e) {
+          on.checked = false;
+          toast(e?.name === "NotAllowedError" ? "App Lock wasn't turned on" : "Windows Hello didn't work, try again");
+        }
+      } else {
+        // turning it off needs you to unlock first
+        lockDesktop();
+        const wait = setInterval(() => { if (!dlock.locked) { clearInterval(wait); localStorage.setItem("tmc-dlock", "off"); localStorage.removeItem("tmc-dlock-cred"); toast("App Lock is off"); if (settingsTab === "privacy") showTab("privacy"); } }, 300);
+      }
+      after.disabled = !on.checked;
+    });
+    after.addEventListener("change", () => localStorage.setItem("tmc-dlock-after", after.value));
+    return h("div", { class: "section-box app-lock", style: { margin: "16px 0" } },
+      h("label", { class: "toggle-row" }, h("div", {}, h("div", { class: "section-label", text: "App Lock" }),
+        h("p", { text: "Ask for Windows Hello (or your password) when you open TMC Chatz or come back to it." }), note), on),
       h("div", { class: "field", style: { marginTop: "10px" } }, h("span", { class: "field-label", text: "Lock" }), after));
   }
 

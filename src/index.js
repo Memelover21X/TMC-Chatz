@@ -1991,6 +1991,17 @@ export class Hub extends DurableObject {
     }
     if (path === "/api/me/export" && method === "GET") return this.exportData(u);
     if (path === "/api/quick-reply" && method === "POST") return this.quickReply(u, await readJson(req));
+    if (path === "/api/me/check-password" && method === "POST") {
+      // App Lock in the Windows app, when Windows Hello isn't available: 5 tries a minute
+      this.pwChecks ??= new Map();
+      const now = Date.now();
+      const tries = (this.pwChecks.get(u.id) || []).filter((t) => t > now - 60_000);
+      if (tries.length >= 5) fail(429, "too many tries, wait a minute");
+      this.pwChecks.set(u.id, [...tries, now]);
+      const b = await readJson(req);
+      if (!(await checkPassword(String(b.password ?? ""), u.pass))) fail(401, "that password is wrong");
+      return json({ ok: true });
+    }
     const img = path.match(/^\/api\/me\/(avatar|banner)$/);
     if (img && method === "POST") return this.upload(req, u, img[1]);
     if (img && method === "DELETE") return this.removeImage(u, img[1]);
