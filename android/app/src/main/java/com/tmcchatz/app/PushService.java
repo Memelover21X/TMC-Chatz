@@ -5,6 +5,8 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.app.RemoteInput;
+import android.graphics.drawable.Icon;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -52,7 +54,7 @@ public class PushService extends FirebaseMessagingService {
                 .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_NEW_TASK);
         PendingIntent tap = PendingIntent.getActivity(this, tag.hashCode(), open,
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-        Notification n = new Notification.Builder(this, call ? RINGING : MESSAGES)
+        Notification.Builder nb = new Notification.Builder(this, call ? RINGING : MESSAGES)
                 .setSmallIcon(R.drawable.ic_notify)
                 .setContentTitle(title)
                 .setContentText(body)
@@ -60,8 +62,18 @@ public class PushService extends FirebaseMessagingService {
                 .setAutoCancel(true)
                 .setContentIntent(tap)
                 .setCategory(call ? Notification.CATEGORY_CALL : Notification.CATEGORY_MESSAGE)
-                .setTimeoutAfter(call ? 45_000 : 0)
-                .build();
-        getSystemService(NotificationManager.class).notify(tag, 1, n);
+                .setTimeoutAfter(call ? 45_000 : 0);
+        // messages: a Reply box right in the notification
+        if ("message".equals(d.get("kind")) && tag.matches("^(dm|g|ch|t):.+|^globals$")) {
+            Intent reply = new Intent(this, ReplyReceiver.class)
+                    .putExtra("channel", tag).putExtra("tag", tag).putExtra("title", title);
+            int flags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0);
+            PendingIntent replyIntent = PendingIntent.getBroadcast(this, ("reply:" + tag).hashCode(), reply, flags);
+            RemoteInput input = new RemoteInput.Builder(ReplyReceiver.KEY).setLabel("Reply to " + title).build();
+            nb.addAction(new Notification.Action.Builder(Icon.createWithResource(this, R.drawable.ic_notify), "Reply", replyIntent)
+                    .addRemoteInput(input).setAllowGeneratedReplies(true).build());
+            UnreadWidget.bump(this, tag, title);
+        }
+        getSystemService(NotificationManager.class).notify(tag, 1, nb.build());
     }
 }

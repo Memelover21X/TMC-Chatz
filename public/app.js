@@ -685,6 +685,7 @@
         S.voice = new Map(Object.entries(m.voice || {}));
         // unread badges saved on the server (so they survive restarts and sync across devices)
         S.unread = new Set(Object.keys(m.unread || {}));
+        setTimeout(() => window.tmcShareReady?.(), 600);
         S.mutes = m.mutes || {};
         S.detached.clear();
         S.mentions = new Map(Object.entries(m.unread || {}).filter(([, v]) => v.mentions > 0).map(([k, v]) => [k, v.mentions]));
@@ -4035,6 +4036,48 @@ def tmc():
       for (const c of sv.channels) if (c.type !== "voice" && c.canSend !== false) out.push({ key: c.key, label: `#${c.name}`, sub: sv.name, icon: "hash" });
     }
     return out;
+  }
+  // ----- shared into the Android app from another app -----
+  window.tmcShareReady = () => {
+    if (!S.me || !window.TMCApp?.takeShare) return;
+    let data = null;
+    try { data = JSON.parse(TMCApp.takeShare() || "null"); } catch {}
+    if (data) shareDialog(data);
+  };
+  function shareDialog(data) {
+    const text = h("textarea", { class: "input", rows: 3, placeholder: "add a message (optional)" });
+    text.value = [data.subject, data.text].filter(Boolean).join("\n").slice(0, 4000);
+    const files = data.attachments || [];
+    const search = h("input", { class: "input", placeholder: "search chats", autocomplete: "off" });
+    const list = h("div", { class: "pick-list share-list" });
+    const chats = sendableChats();
+    const draw = () => {
+      const q = search.value.trim().toLowerCase();
+      fill(list, ...chats.filter((c) => !q || `${c.label} ${c.sub || ""}`.toLowerCase().includes(q)).slice(0, 60).map((c) => h("button", { class: "pick-row share-row", onclick: () => {
+        send({ type: "send", channel: c.key, text: text.value.trim(), attachments: files.map((f) => f.id) });
+        $("#modal-backdrop")?.click();
+        openChannel(c.key);
+        toast(`shared to ${c.label} ✨`);
+      } }, ic(c.icon), h("span", { class: "pick-name", text: c.label }), c.sub ? h("span", { class: "hint", text: c.sub }) : null, ic("send"))));
+    };
+    search.addEventListener("input", draw);
+    draw();
+    modal("Share to…", [
+      files.length ? h("div", { class: "share-files" }, ...files.map((f) => f.mime?.startsWith("image/")
+        ? h("img", { class: "share-thumb", src: f.url, alt: f.name || "" })
+        : h("div", { class: "share-file" }, ic("file"), h("span", { text: f.name || "file" })))) : null,
+      text, search, list,
+    ].filter(Boolean), [{ text: "Cancel" }]);
+  }
+  // the Android home screen widget: which chats are unread
+  if (window.TMCApp?.setWidget) {
+    let lastWidget = "";
+    setInterval(() => {
+      if (!S.me || !S.unread) return;
+      const keys = [...S.unread].filter((k) => isUnread(k));
+      const body = JSON.stringify({ total: keys.length, chats: keys.slice(0, 8).map((k) => ({ key: k, name: safe(() => (isServerChannel(k) ? `#${channelTitle(k)} · ${serverOfChannel(k)?.name || ""}` : isDm(k) ? `@${channelTitle(k)}` : k === GLOBAL ? "#globals" : channelTitle(k)), k), mention: S.mentions?.has(k) || false })) });
+      if (body !== lastWidget) { lastWidget = body; try { TMCApp.setWidget(body); } catch {} }
+    }, 3000);
   }
   function forwardDialog(m) {
     const chosen = new Set();

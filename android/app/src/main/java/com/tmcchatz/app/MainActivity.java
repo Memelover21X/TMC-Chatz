@@ -62,6 +62,15 @@ import androidx.credentials.exceptions.GetCredentialCancellationException;
 import androidx.credentials.exceptions.GetCredentialException;
 import androidx.credentials.exceptions.NoCredentialException;
 import androidx.credentials.exceptions.publickeycredential.CreatePublicKeyCredentialDomException;
+import android.database.Cursor;
+import android.provider.OpenableColumns;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLEncoder;
+import org.json.JSONArray;
 import java.util.ArrayList;
 import java.util.concurrent.Executor;
 
@@ -95,6 +104,7 @@ public class MainActivity extends Activity {
     private long backgroundAt = 0;
     private View lockView;
     private Runnable unlockOk, unlockFailed;
+    private String pendingShare; // something shared from another app, waiting for the page to pick it up
 
     // full-screen video
     private View fullscreenView;
@@ -141,6 +151,7 @@ public class MainActivity extends Activity {
             }
         }
         openFromNotification(getIntent());
+        handleShare(getIntent());
         applyRecentsPrivacy();
         if (appLockOn()) lock();
     }
@@ -173,6 +184,7 @@ public class MainActivity extends Activity {
         super.onNewIntent(intent);
         setIntent(intent);
         openFromNotification(intent);
+        handleShare(intent);
     }
 
     /** Small bridge so the web page's Settings can show the app version and check for updates. */
@@ -274,6 +286,20 @@ public class MainActivity extends Activity {
             });
         }
 
+        /** the home screen widget: the page tells it what's unread */
+        @JavascriptInterface
+        public void setWidget(String json) {
+            if (json != null && json.length() < 20_000) UnreadWidget.save(MainActivity.this, json);
+        }
+
+        /** something shared into the app (JSON: text, subject, attachments), once */
+        @JavascriptInterface
+        public String takeShare() {
+            String s = pendingShare;
+            pendingShare = null;
+            return s;
+        }
+
         /** passkeys through Android's Credential Manager (Android 9+) */
         @JavascriptInterface
         public boolean passkeysAvailable() {
@@ -288,6 +314,104 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void passkeyGet(String requestJson, String callbackId) {
             runOnUiThread(() -> getPasskey(requestJson, callbackId));
+        }
+    }
+
+    // ---------- sharing into TMC Chatz from other apps ----------
+    @SuppressWarnings("deprecation")
+    private void handleShare(Intent intent) {
+        if (intent == null) return;
+        String action = intent.getAction();
+        if (!Intent.ACTION_SEND.equals(action) && !Intent.ACTION_SEND_MULTIPLE.equals(action)) return;
+        String text = intent.getStringExtra(Intent.EXTRA_TEXT);
+        String subject = intent.getStringExtra(Intent.EXTRA_SUBJECT);
+        ArrayList<Uri> uris = new ArrayList<>();
+        if (Intent.ACTION_SEND.equals(action)) {
+            Uri u = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+            if (u != null) uris.add(u);
+        } else {
+            ArrayList<Uri> list = intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
+            if (list != null) uris.addAll(list);
+        }
+        intent.setAction(null); // don't share it twice (e.g. after turning the phone)
+        if (uris.isEmpty()) {
+            deliverShare(text, subject, new JSONArray());
+            return;
+        }
+        Toast.makeText(this, uris.size() == 1 ? "Getting it ready…" : "Getting " + Math.min(uris.size(), 10) + " files ready…", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            JSONArray atts = new JSONArray();
+            for (Uri u : uris.subList(0, Math.min(uris.size(), 10))) {
+                JSONObject a = uploadShared(u);
+                if (a != null) atts.put(a);
+            }
+            runOnUiThread(() -> deliverShare(text, subject, atts));
+        }).start();
+    }
+
+    /** upload a shared file as an attachment (like picking it in the page), using your login */
+    private JSONObject uploadShared(Uri uri) {
+        try {
+            String type = getContentResolver().getType(uri);
+            String name = "file";
+            try (Cursor c = getContentResolver().query(uri, new String[] {OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+                if (c != null && c.moveToFirst() && c.getString(0) != null) name = c.getString(0);
+            }
+            ByteArrayOutputStream buf = new ByteArrayOutputStream();
+            try (InputStream in = getContentResolver().openInputStream(uri)) {
+                if (in == null) return null;
+                byte[] b = new byte[64 * 1024];
+                int n;
+                while ((n = in.read(b)) > 0) {
+                    buf.write(b, 0, n);
+                    if (buf.size() > 50 * 1024 * 1024) {
+                        runOnUiThread(() -> Toast.makeText(this, "That file is over 50 MB", Toast.LENGTH_LONG).show());
+                        return null;
+                    }
+                }
+            }
+            String base = baseUrl == null ? BuildConfig.CHAT_URL : baseUrl;
+            if (!base.endsWith("/")) base += "/";
+            HttpURLConnection c = (HttpURLConnection) new URL(base + "api/attachments?name=" + URLEncoder.encode(name, "UTF-8")).openConnection();
+            c.setRequestMethod("POST");
+            c.setDoOutput(true);
+            c.setConnectTimeout(15_000);
+            c.setReadTimeout(60_000);
+            c.setRequestProperty("Content-Type", type == null ? "application/octet-stream" : type);
+            String cookie = CookieManager.getInstance().getCookie(base);
+            if (cookie != null) c.setRequestProperty("Cookie", cookie);
+            c.setFixedLengthStreamingMode(buf.size());
+            try (OutputStream out = c.getOutputStream()) {
+                buf.writeTo(out);
+            }
+            int code = c.getResponseCode();
+            InputStream in = code >= 200 && code < 300 ? c.getInputStream() : c.getErrorStream();
+            ByteArrayOutputStream res = new ByteArrayOutputStream();
+            if (in != null) {
+                byte[] b = new byte[8192];
+                int n;
+                while ((n = in.read(b)) > 0) res.write(b, 0, n);
+                in.close();
+            }
+            JSONObject j = new JSONObject(res.toString("UTF-8"));
+            if (code < 200 || code >= 300) {
+                String msg = j.optString("error", "That file couldn't be sent");
+                runOnUiThread(() -> Toast.makeText(this, msg, Toast.LENGTH_LONG).show());
+                return null;
+            }
+            return j;
+        } catch (Exception e) {
+            runOnUiThread(() -> Toast.makeText(this, "That file couldn't be read", Toast.LENGTH_LONG).show());
+            return null;
+        }
+    }
+
+    private void deliverShare(String text, String subject, JSONArray attachments) {
+        try {
+            if ((text == null || text.isEmpty()) && attachments.length() == 0) return;
+            pendingShare = new JSONObject().put("text", text == null ? "" : text).put("subject", subject == null ? "" : subject).put("attachments", attachments).toString();
+            web.evaluateJavascript("window.tmcShareReady && window.tmcShareReady()", null);
+        } catch (Exception ignored) {
         }
     }
 

@@ -548,3 +548,12 @@ img.bot-av { object-fit: cover; padding: 0; }
 .cmd-av { width: 24px; height: 24px; border-radius: 8px; object-fit: cover; flex: none; display: grid; place-items: center; background: linear-gradient(135deg, #3fd0e0, #6f7cff); color: #fff; }
 .cmd-av .ic { width: 15px; height: 15px; }
 @media (max-width: 760px) { .bot-top { grid-template-columns: auto 1fr 80px !important; } .bot-tell { bottom: calc(100px + env(safe-area-inset-bottom)); right: 12px; left: 12px; max-width: none; } }
+
+/* 4.4.1: share into the app */
+.share-files { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+.share-thumb { width: 72px; height: 72px; object-fit: cover; border-radius: 12px; box-shadow: inset 0 0 0 1px var(--line); }
+.share-file { display: flex; align-items: center; gap: 6px; padding: 8px 12px; border-radius: 12px; background: var(--hover); font-size: 13px; }
+.share-list { max-height: 45vh; overflow-y: auto; margin-top: 8px; }
+.share-row { width: 100%; border: none; background: none; color: var(--text); text-align: left; cursor: pointer; border-radius: 12px; }
+.share-row:hover { background: var(--hover); }
+.share-row .ic:last-child { margin-left: auto; color: var(--muted); }

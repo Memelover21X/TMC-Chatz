@@ -1563,7 +1563,7 @@ export class Hub extends DurableObject {
     this.pushForMessage(u, { channel, text: text.replace(CUSTOM_EMOJI_RE, ":$1:") || (attachments.length ? "📎 file" : ""), kind: "text", attachments, replyTo: null });
     this.sendTo(channel, { type: "message", message: this.message(this.one("SELECT * FROM messages WHERE id = ?", id)) });
     if (channel.startsWith("t:")) this.bumpThread(channel.slice(2), ts);
-    return true;
+    return id; // (truthy: it was sent)
   }
   /** a copy of an attachment for another chat (people there might not be able to see the original chat) */
   copyMedia(a, userId) {
@@ -1924,6 +1924,7 @@ export class Hub extends DurableObject {
       return json({ ok: true }, 200, { "Set-Cookie": sessionCookie("", 0) });
     }
     if (path === "/api/me/export" && method === "GET") return this.exportData(u);
+    if (path === "/api/quick-reply" && method === "POST") return this.quickReply(u, await readJson(req));
     const img = path.match(/^\/api\/me\/(avatar|banner)$/);
     if (img && method === "POST") return this.upload(req, u, img[1]);
     if (img && method === "DELETE") return this.removeImage(u, img[1]);
@@ -2508,6 +2509,26 @@ export class Hub extends DurableObject {
         title: g.title || "",
       })).filter((g) => g.preview && g.url),
     });
+  }
+
+  /** a reply typed into a notification (the Android app), without the page open */
+  quickReply(u, b) {
+    const channel = String(b.channel ?? "");
+    const text = clean(b.text, u.turbo_since ? MAX_TEXT_TURBO : MAX_TEXT);
+    if (!text) fail(400, "type a message");
+    if (!this.canSend(u, channel)) {
+      const sid = this.channelServer(channel);
+      fail(403, sid && this.timedOutUntil(sid, u.id) ? "you're timed out there" : "you can't send messages there");
+    }
+    if (!this.staffHere(u, channel) && findBlockedWord(text, this.wordFilterFor(channel))) fail(400, "that has a word that's blocked there");
+    const am = this.automodCheck(u, channel, text);
+    if (am) fail(400, this.automodHit(u, channel, am, text).replace(/^🛡️ /, ""));
+    if (this.tooFast(u.id)) fail(429, "slow down a little");
+    const id = this.postMessage(u, channel, { text });
+    if (!id) fail(400, "that couldn't be sent");
+    const sid = this.channelServer(channel);
+    if (sid) this.ctx.waitUntil(this.runBots(sid, { type: "message", user: u, channel, messageId: id, text }).catch((e) => console.error("bots", e)));
+    return json({ ok: true, id });
   }
 
   // ---------- Download Your Data ----------

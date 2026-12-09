@@ -1,6 +1,16 @@
 {
   "releases": [
     {
+      "version": "4.4.1",
+      "name": "Bot Lab 2",
+      "date": "December 2026",
+      "items": [
+        "Android: reply to messages straight from the notification",
+        "Android: share photos, videos, files, links and text into TMC Chatz from any app",
+        "Android: a home screen widget showing your unread chats"
+      ]
+    },
+    {
       "version": "4.4.0",
       "name": "Bot Lab 2",
       "date": "December 2026",
