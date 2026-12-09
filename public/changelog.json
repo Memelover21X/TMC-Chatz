@@ -1,6 +1,17 @@
 {
   "releases": [
     {
+      "version": "3.7.0",
+      "name": "Cargo",
+      "date": "December 2026",
+      "items": [
+        "Send any file: ＋ → Upload a File (or drag files in). PDFs, documents, zips, music and more",
+        "Videos play right in the chat and you can skip around in them; other files show as a card with a download button",
+        "For safety, programs and scripts (like .exe or .bat) can't be sent, and files always download instead of opening in the app",
+        "TMC Turbo now lets you send files up to 50 MB (8 MB without Turbo)"
+      ]
+    },
+    {
       "version": "3.6.0",
       "name": "Now Playing",
       "date": "December 2026",

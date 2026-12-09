@@ -33,7 +33,9 @@ const HISTORY_PAGE = 50;
 const KEEP_PER_CHANNEL = 10000;
 const MAX_UPLOAD = 1_500_000; // bytes (avatars & banners)
 const MAX_ATTACHMENT = 8 * 1024 * 1024; // images & GIFs in chat
-const MAX_ATTACHMENT_TURBO = 25 * 1024 * 1024;
+const MAX_ATTACHMENT_TURBO = 50 * 1024 * 1024;
+// programs and scripts that could harm a computer if someone opened them
+const BLOCKED_FILE_TYPES = /\.(exe|scr|bat|cmd|com|msi|msp|vbs|vbe|js|jse|wsf|wsh|ps1|psm1|jar|lnk|pif|hta|reg|cpl|dll|sys|apk|appx|msix|iso|img|vhd|vhdx|docm|xlsm|pptm)$/i;
 const MAX_ATTACHMENTS_PER_MESSAGE = 4;
 const CHUNK = 1_000_000; // a single SQLite value can't exceed 2 MB, so big files are stored in pieces
 const SESSION_DAYS = 30;
@@ -308,6 +310,7 @@ const ADDED_COLUMNS = [
   ["messages", "sticker", "TEXT"], // {id, name} of a server sticker
   ["server_channels", "category_id", "TEXT"],
   ["server_members", "timeout_until", "INTEGER"], // timed out: can read but not post, react or talk
+  ["media", "name", "TEXT"], // the file's name, for files that aren't pictures or sounds
   ["users", "activity", "TEXT"], // {type: playing | listening | watching, name, details, since, auto}
   ["servers", "welcome", "TEXT"], // {enabled, message, rules: [], requireAccept}
   ["server_members", "accepted_at", "INTEGER"], // accepted the rules (when the server asks)
@@ -666,6 +669,14 @@ function sniffImage(b) {
   return null;
 }
 
+/** mp4 / mov videos (an "ftyp" box that isn't an audio-only brand) */
+function sniffVideo(b) {
+  const str = (i, n) => String.fromCharCode(...b.slice(i, i + n));
+  if (str(4, 4) !== "ftyp") return null;
+  const brand = str(8, 4);
+  if (/^M4[AB] /.test(brand)) return null;
+  return brand === "qt  " ? "video/quicktime" : "video/mp4";
+}
 /** voice messages: the browser records webm/ogg (Opus) or mp4/m4a */
 function sniffAudio(b) {
   const str = (i, n) => String.fromCharCode(...b.slice(i, i + n));
@@ -1655,7 +1666,7 @@ export class Hub extends DurableObject {
       }
     }
     const media = path.match(/^\/api\/media\/([A-Za-z0-9_-]{1,40})$/);
-    if (media && method === "GET") return this.serveMedia(media[1], u);
+    if (media && method === "GET") return this.serveMedia(media[1], u, req);
     if (path === "/api/attachments" && method === "POST") return this.uploadAttachment(req, u, url);
 
     fail(404, "not found");
@@ -1969,8 +1980,8 @@ export class Hub extends DurableObject {
     return json(this.privateUser(this.user(u.id)));
   }
 
-  serveMedia(id, u) {
-    const m = this.one("SELECT mime, data, kind, channel, user_id FROM media WHERE id = ?", id);
+  serveMedia(id, u, req) {
+    const m = this.one("SELECT mime, data, kind, channel, user_id, name FROM media WHERE id = ?", id);
     if (!m) return new Response("not found", { status: 404 });
     // chat images: only people who can see that chat (or the uploader, before it's sent)
     if (m.kind === "attachment") {
@@ -1988,33 +1999,52 @@ export class Hub extends DurableObject {
         o += p.length;
       }
     }
-    return new Response(body, {
-      headers: {
-        "content-type": m.mime,
-        "cache-control": "private, max-age=31536000, immutable",
-        "x-content-type-options": "nosniff",
-        "content-security-policy": "default-src 'none'",
-      },
-    });
+    const plays = /^(image|audio|video)\//.test(m.mime);
+    const headers = {
+      "content-type": plays ? m.mime : "application/octet-stream",
+      "cache-control": "private, max-age=31536000, immutable",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; sandbox",
+      "accept-ranges": "bytes",
+    };
+    // anything that isn't a picture, sound or video always downloads, so it can't run as a web page
+    if (!plays) headers["content-disposition"] = `attachment; filename*=UTF-8''${encodeURIComponent(m.name || "file")}`;
+    // videos ask for pieces (Range) so you can skip around
+    const range = req?.headers.get("range")?.match(/^bytes=(\d*)-(\d*)$/);
+    const bytes = body instanceof Uint8Array ? body : new Uint8Array(body);
+    if (range && bytes.length) {
+      let start = range[1] === "" ? bytes.length - Number(range[2]) : Number(range[1]);
+      let end = range[1] === "" || range[2] === "" ? bytes.length - 1 : Math.min(Number(range[2]), bytes.length - 1);
+      if (!(start >= 0) || start > end) return new Response(null, { status: 416, headers: { "content-range": `bytes */${bytes.length}` } });
+      return new Response(bytes.subarray(start, end + 1), { status: 206, headers: { ...headers, "content-range": `bytes ${start}-${end}/${bytes.length}` } });
+    }
+    return new Response(bytes, { headers });
   }
 
   async uploadAttachment(req, u, url) {
     const limit = u.turbo_since ? MAX_ATTACHMENT_TURBO : MAX_ATTACHMENT;
     const declared = Number(req.headers.get("content-length") || 0);
-    if (declared > limit) fail(413, u.turbo_since ? "that file is over 25 MB 😅" : "that file is over 8 MB (TMC Turbo allows 25 MB ⚡)");
+    if (declared > limit) fail(413, u.turbo_since ? "that file is over 50 MB 😅" : "that file is over 8 MB (TMC Turbo allows 50 MB ⚡)");
     const recent = this.one("SELECT COUNT(*) AS n FROM media WHERE user_id = ? AND kind = 'attachment' AND created > ?", u.id, Date.now() - 60_000).n;
     if (recent >= 30) fail(429, "that's a lot of uploads, give it a minute 🐢");
     const buf = new Uint8Array(await req.arrayBuffer());
-    if (buf.byteLength > limit) fail(413, u.turbo_since ? "that file is over 25 MB 😅" : "that file is over 8 MB (TMC Turbo allows 25 MB ⚡)");
+    if (buf.byteLength > limit) fail(413, u.turbo_since ? "that file is over 50 MB 😅" : "that file is over 8 MB (TMC Turbo allows 50 MB ⚡)");
     if (!buf.byteLength) fail(400, "that file is empty");
-    const mime = sniffImage(buf.subarray(0, 16)) || sniffAudio(buf.subarray(0, 16));
-    if (!mime) fail(415, "you can send JPG, PNG, WebP or GIF images, or voice messages");
+    const head = buf.subarray(0, 16);
+    const declaredType = String(req.headers.get("content-type") || "");
+    const name = oneLine(url.searchParams.get("name") || "", 120).replace(/[\\/:*?"<>|]/g, "_");
+    if (BLOCKED_FILE_TYPES.test(name)) fail(415, "for everyone's safety you can't send programs or scripts (like .exe or .bat). Zip it first if you really need to");
+    // pictures, sounds and videos play in the chat; anything else is a download
+    let mime = sniffImage(head) || sniffVideo(head) || sniffAudio(head);
+    if (mime === "audio/webm" && declaredType.startsWith("video/")) mime = "video/webm";
+    if (mime === "video/mp4" && declaredType.startsWith("audio/")) mime = "audio/mp4"; // e.g. voice messages recorded on iPhones
+    if (!mime) mime = "application/octet-stream";
     const dim = (v) => Math.min(20000, Math.max(0, parseInt(v, 10) || 0)) || null;
     const id = randomId();
     this.sql.exec(
-      "INSERT INTO media (id, user_id, mime, data, created, kind, w, h, size, duration) VALUES (?, ?, ?, ?, ?, 'attachment', ?, ?, ?, ?)",
+      "INSERT INTO media (id, user_id, mime, data, created, kind, w, h, size, duration, name) VALUES (?, ?, ?, ?, ?, 'attachment', ?, ?, ?, ?, ?)",
       id, u.id, mime, new Uint8Array(0), Date.now(), dim(url.searchParams.get("w")), dim(url.searchParams.get("h")), buf.byteLength,
-      Math.min(600_000, Math.max(0, parseInt(url.searchParams.get("d"), 10) || 0)) || null,
+      Math.min(600_000, Math.max(0, parseInt(url.searchParams.get("d"), 10) || 0)) || null, name || null,
     );
     for (let i = 0, idx = 0; i < buf.byteLength; i += CHUNK, idx++) {
       this.sql.exec("INSERT INTO media_chunks (media_id, idx, data) VALUES (?, ?, ?)", id, idx, buf.subarray(i, i + CHUNK));
@@ -2023,7 +2053,7 @@ export class Hub extends DurableObject {
     for (const old of this.all("SELECT id FROM media WHERE kind = 'attachment' AND channel IS NULL AND created < ?", Date.now() - 86_400_000)) {
       this.deleteMedia(old.id);
     }
-    return json({ id, url: `/api/media/${id}`, mime });
+    return json({ id, url: `/api/media/${id}`, mime, name });
   }
 
   /** delete every message in a chat, and the images sent in it */
@@ -2368,8 +2398,8 @@ export class Hub extends DurableObject {
         const ids = [...new Set((Array.isArray(d.attachments) ? d.attachments : []).map(String))].slice(0, MAX_ATTACHMENTS_PER_MESSAGE);
         const attachments = [];
         for (const mid of ids) {
-          const m = this.one("SELECT id, mime, w, h, size, duration FROM media WHERE id = ? AND user_id = ? AND kind = 'attachment' AND channel IS NULL", mid, u.id);
-          if (m) attachments.push({ id: m.id, url: `/api/media/${m.id}`, mime: m.mime, w: m.w, h: m.h, size: m.size, duration: m.duration });
+          const m = this.one("SELECT id, mime, w, h, size, duration, name FROM media WHERE id = ? AND user_id = ? AND kind = 'attachment' AND channel IS NULL", mid, u.id);
+          if (m) attachments.push({ id: m.id, url: `/api/media/${m.id}`, mime: m.mime, w: m.w, h: m.h, size: m.size, duration: m.duration, ...(m.name ? { name: m.name } : {}) });
         }
         let poll = null;
         if (d.poll && typeof d.poll === "object") {

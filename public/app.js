@@ -2775,7 +2775,17 @@
   const IMAGE_ACCEPT = () => (inAndroidApp ? "image/*" : "image/png,image/jpeg,image/webp,image/gif");
   // picking several at once needs app 1.2.0+ (older versions only return the first)
   const canPickMany = () => !inAndroidApp || typeof window.TMCApp?.supportsMultiplePick === "function";
-  const maxBytes = () => (S.me?.turbo ? 25 : 8) * 1024 * 1024;
+  const maxBytes = () => (S.me?.turbo ? 50 : 8) * 1024 * 1024;
+  const BLOCKED_FILES = /\.(exe|scr|bat|cmd|com|msi|msp|vbs|vbe|js|jse|wsf|wsh|ps1|psm1|jar|lnk|pif|hta|reg|cpl|dll|sys|apk|appx|msix|iso|img|vhd|vhdx|docm|xlsm|pptm)$/i;
+  const isPicture = (f) => /^image\/(png|jpe?g|webp|gif)$/i.test(f.type);
+  /** a file that isn't a picture: sent as it is (videos play in the chat, everything else downloads) */
+  function prepareFile(file) {
+    const name = file.name || "file";
+    if (BLOCKED_FILES.test(name)) throw new Error(`${name}: for everyone's safety you can't send programs or scripts. Zip it first if you really need to`);
+    if (!file.size) throw new Error(`${name} is empty`);
+    if (file.size > maxBytes()) throw new Error(`${name} is ${fmtSize(file.size)}: the limit is ${S.me.turbo ? "50 MB" : "8 MB (50 MB with TMC Turbo ⚡)"}`);
+    return { blob: file, name, file: true };
+  }
   const fmtSize = (n) => (n > 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB");
   S.pending = []; // [{ blob, url, w, h, name }]
   let uploading = false;
@@ -2797,7 +2807,7 @@
     const big = Math.max(w, hgt) > 1600;
     if (file.type === "image/gif" || (!big && file.size < 1_500_000)) {
       bmp.close?.();
-      if (file.size > maxBytes()) throw new Error(`${file.name || "that file"} is ${fmtSize(file.size)}: the limit is ${S.me.turbo ? "25 MB" : "8 MB (25 MB with TMC Turbo ⚡)"}`);
+      if (file.size > maxBytes()) throw new Error(`${file.name || "that file"} is ${fmtSize(file.size)}: the limit is ${S.me.turbo ? "50 MB" : "8 MB (50 MB with TMC Turbo ⚡)"}`);
       return { blob: file, w, h: hgt };
     }
     const scale = Math.min(1, 1600 / Math.max(w, hgt));
@@ -2812,10 +2822,11 @@
   async function addFiles(files) {
     if ($("#input").disabled) return toast("you can't send messages here");
     for (const file of [...files]) {
-      if (S.pending.length >= MAX_FILES) { toast(`up to ${MAX_FILES} images per message`); break; }
+      if (S.pending.length >= MAX_FILES) { toast(`up to ${MAX_FILES} files per message`); break; }
       try {
-        const p = await prepareImage(file);
-        S.pending.push({ ...p, url: URL.createObjectURL(p.blob), name: file.name || "image" });
+        const heic = /heic|heif/i.test(file.type) || /\.(heic|heif)$/i.test(file.name || "");
+        const p = isPicture(file) || heic ? await prepareImage(file) : prepareFile(file);
+        S.pending.push({ ...p, url: URL.createObjectURL(p.blob), name: file.name || (p.file ? "file" : "image") });
       } catch (e) {
         toast(e.message);
       }
@@ -2827,8 +2838,8 @@
   function renderTray() {
     const tray = $("#attach-tray");
     tray.classList.toggle("hidden", !S.pending.length);
-    fill(tray, ...S.pending.map((p, i) => h("div", { class: "tray-item" },
-      h("img", { src: p.url, alt: p.name }),
+    fill(tray, ...S.pending.map((p, i) => h("div", { class: "tray-item" + (p.file ? " file" : "") },
+      p.file ? h("div", { class: "tray-file" }, ic(fileIcon(p.name, p.blob.type)), h("span", { text: p.name })) : h("img", { src: p.url, alt: p.name }),
       h("button", { type: "button", class: "tray-x", title: "Remove", onclick: () => {
         URL.revokeObjectURL(p.url);
         S.pending.splice(i, 1);
@@ -2842,7 +2853,7 @@
   function uploadOne(p, onProgress) {
     return new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest();
-      xhr.open("POST", `/api/attachments?w=${p.w || ""}&h=${p.h || ""}&d=${p.d || ""}`);
+      xhr.open("POST", `/api/attachments?w=${p.w || ""}&h=${p.h || ""}&d=${p.d || ""}${p.file ? `&name=${encodeURIComponent(p.name)}` : ""}`);
       xhr.setRequestHeader("content-type", p.blob.type || "application/octet-stream");
       xhr.upload.onprogress = (e) => e.lengthComputable && onProgress(e.loaded / e.total);
       xhr.onload = () => {
@@ -2930,7 +2941,13 @@
   function attachmentsEl(list) {
     const wrap = h("div", { class: "attachments" + (list.filter((a) => a.mime?.startsWith("image/")).length > 1 ? " multi" : "") });
     list.forEach((a, i) => {
-      if (a.mime?.startsWith("audio/")) return wrap.append(voiceEl(a));
+      if (a.mime?.startsWith("audio/") && !a.name) return wrap.append(voiceEl(a));
+      if (a.mime?.startsWith("video/")) {
+        return wrap.append(h("div", { class: "att-video" },
+          h("video", { src: a.url, controls: true, preload: "metadata", playsinline: true, onloadedmetadata: () => stickToBottom() }),
+          a.name ? h("div", { class: "att-video-name" }, h("span", { text: a.name }), h("a", { href: a.url, download: a.name, title: "Download" }, ic("download"))) : null));
+      }
+      if (!a.mime?.startsWith("image/")) return wrap.append(fileCard(a));
       const img = h("img", { class: "att-img", src: a.url, alt: "image", loading: "lazy", onload: () => stickToBottom() });
       if (a.w && a.h) {
         // reserve the right space before it loads, so the chat doesn't jump
@@ -2943,6 +2960,24 @@
         a.mime === "image/gif" ? h("span", { class: "gif-tag", text: "GIF" }) : null));
     });
     return wrap;
+  }
+
+  /** a file in a message: icon, name, size and a download button */
+  function fileIcon(name, mime = "") {
+    const ext = (String(name).match(/\.([a-z0-9]+)$/i) || [])[1]?.toLowerCase() || "";
+    if (/^(zip|rar|7z|tar|gz)$/.test(ext)) return "archive";
+    if (/^(mp3|wav|ogg|m4a|flac|aac)$/.test(ext) || mime.startsWith("audio/")) return "music";
+    if (/^(mp4|mov|webm|mkv|avi)$/.test(ext) || mime.startsWith("video/")) return "video";
+    if (/^(png|jpe?g|gif|webp|bmp|svg|heic)$/.test(ext)) return "image";
+    return "file";
+  }
+  function fileCard(a) {
+    const name = a.name || "file";
+    const ext = (name.match(/\.([a-z0-9]{1,6})$/i) || [])[1]?.toUpperCase() || "FILE";
+    return h("div", { class: "file-card" },
+      h("div", { class: "file-ic" }, ic(fileIcon(name, a.mime)), h("span", { text: ext })),
+      h("div", { class: "file-meta" }, h("a", { href: a.url, download: name, text: name }), h("span", { class: "hint", text: fmtSize(a.size || 0) })),
+      h("a", { class: "icon-btn file-dl", href: a.url, download: name, title: `Download ${name}` }, ic("download")));
   }
 
   // full-screen viewer
@@ -2973,11 +3008,12 @@
   // pick, paste, or drag & drop
   $("#attach-btn").addEventListener("click", (e) => showMenu(e.currentTarget, [
     { icon: "image", text: "Upload Images", run: pickChatFiles },
+    { icon: "file", text: "Upload a File", run: () => pickChatFiles(true) },
     { icon: "bar-chart", text: "Create Poll", run: pollDialog },
   ]));
-  function pickChatFiles() {
+  function pickChatFiles(anyFile = false) {
     $("#chat-file")?.remove();
-    const f = h("input", { type: "file", id: "chat-file", class: "hidden", accept: IMAGE_ACCEPT(), multiple: canPickMany() });
+    const f = h("input", { type: "file", id: "chat-file", class: "hidden", accept: anyFile ? "" : IMAGE_ACCEPT(), multiple: canPickMany() });
     document.body.append(f);
     f.addEventListener("change", () => { addFiles(f.files); f.remove(); });
     f.click();
@@ -4833,12 +4869,12 @@
       ["🎞️", "Animated avatar & banner", "Upload GIFs that actually move."],
       ["⚡", "Turbo badge", "A shiny ⚡ by your name and a glowing profile card."],
       ["📝", "Longer messages", "Up to 4,000 characters instead of 2,000."],
-      ["🖼️", "Bigger uploads", "Images and GIFs up to 25 MB instead of 8 MB."],
+      ["🖼️", "Bigger uploads", "Send pictures, videos and files up to 50 MB instead of 8 MB."],
     ];
     const rows = [
       ["Display name styles", false, true], ["Avatar decorations", false, true], ["Profile effects", false, true], ["Nameplates", false, true],
       ["Per-server profiles", false, true], ["Custom banner colour", false, true], ["Animated avatar & banner", false, true],
-      ["Message length", "2,000", "4,000"], ["Upload size", "8 MB", "25 MB"], ["Turbo badge", false, true],
+      ["Message length", "2,000", "4,000"], ["Upload size", "8 MB", "50 MB"], ["Turbo badge", false, true],
       ["Chats, servers, calls & screen share", true, true],
     ];
     const cell = (v) => h("td", {}, v === true ? h("span", { class: "tb-yes" }, ic("check")) : v === false ? h("span", { class: "tb-no" }, ic("x")) : h("b", { text: v }));

@@ -38,7 +38,7 @@ No servers to manage, and it fits in the free plan.
 - Unread markers and @mention badges.
 - Realtime messages, edit (✏️ or press ↑) and delete, emoji reactions, typing indicator.
 - **Send images and GIFs:** up to 4 per message, by ➕, paste or drag & drop. Photos are shrunk before upload and
-  GIFs keep animating. 8 MB per file (25 MB with TMC Turbo). Only people who can see the chat can open its images.
+  GIFs keep animating. 8 MB per file (50 MB with TMC Turbo). Videos play in the chat and any other file (except programs and scripts) is a download. Only people who can see the chat can open its files.
 - `**bold**`, `_italic_`, `` `code` ``, links, inline image/GIF links, `@username` mentions.
 - Fun commands: `/roll [sides]`, `/flip`, `/me`, `/shrug`, `/tableflip`, `/unflip`, `/lenny`, `/party` 🎉
 - Infinite scroll back through history.
