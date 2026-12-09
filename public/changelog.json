@@ -1,6 +1,16 @@
 {
   "releases": [
     {
+      "version": "2.7.0",
+      "name": "Ballot",
+      "date": "December 2026",
+      "items": [
+        "Polls! Tap the ＋ by the message box → Create Poll: up to 10 answers, one or many choices, from 1 hour to a week",
+        "Results update live with bars and percentages, and you can see who voted for what",
+        "Change or remove your vote any time before it closes; the person who made it (or mods) can end it early"
+      ]
+    },
+    {
       "version": "2.6.0",
       "name": "Emote",
       "date": "December 2026",

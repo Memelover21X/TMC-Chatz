@@ -1736,7 +1736,8 @@
     if (S.editing === m.id) {
       content.append(editBox(m));
     } else {
-      if (m.text || m.kind === "action") {
+      if (m.poll) content.append(pollEl(m));
+      else if (m.text || m.kind === "action") {
         const text = h("div", { class: "msg-text" + (m.kind === "text" && isJumbo(m.text) ? " jumbo" : "") });
         if (m.kind === "action") text.append(h("b", { text: nameOf(u) + " " }));
         text.append(...formatText(m.text));
@@ -1776,7 +1777,7 @@
     }, ic("smile-plus")));
     actions.append(h("button", { title: "Reply", onclick: () => startReply(m) }, ic("reply")));
     if (canPinHere(m.channel)) actions.append(h("button", { title: m.pinned ? "Unpin" : "Pin", onclick: () => send({ type: m.pinned ? "unpin" : "pin", id: m.id }) }, ic("pin")));
-    if (mine && m.kind === "text") actions.append(h("button", { title: "Edit", onclick: () => startEdit(m.id) }, ic("pencil")));
+    if (mine && m.kind === "text" && !m.poll) actions.append(h("button", { title: "Edit", onclick: () => startEdit(m.id) }, ic("pencil")));
     if (canRemove(m)) actions.append(h("button", { title: mine ? "Delete" : "Delete (moderator)", onclick: (e) => confirmDelete(m, e.shiftKey) }, ic("trash")));
     row.append(actions);
     // phones: long-press (Android fires "contextmenu" for it) opens the message sheet
@@ -2248,13 +2249,17 @@
   $("#lightbox").addEventListener("click", (e) => { if (e.target.id === "lightbox" || e.target.tagName === "IMG") closeLightbox(); });
 
   // pick, paste, or drag & drop
-  $("#attach-btn").addEventListener("click", () => {
+  $("#attach-btn").addEventListener("click", (e) => showMenu(e.currentTarget, [
+    { icon: "image", text: "Upload Images", run: pickChatFiles },
+    { icon: "bar-chart", text: "Create Poll", run: pollDialog },
+  ]));
+  function pickChatFiles() {
     $("#chat-file")?.remove();
     const f = h("input", { type: "file", id: "chat-file", class: "hidden", accept: IMAGE_ACCEPT(), multiple: canPickMany() });
     document.body.append(f);
     f.addEventListener("change", () => { addFiles(f.files); f.remove(); });
     f.click();
-  });
+  }
   input.addEventListener("paste", (e) => {
     const files = [...(e.clipboardData?.files || [])].filter((f) => f.type.startsWith("image/"));
     if (files.length) {
@@ -2358,6 +2363,79 @@
       }
       return all;
     });
+  }
+
+  // ---------- polls ----------
+  const POLL_LENGTHS = [[3600e3, "1 hour"], [4 * 3600e3, "4 hours"], [8 * 3600e3, "8 hours"], [86400e3, "24 hours"], [3 * 86400e3, "3 days"], [7 * 86400e3, "1 week"], [0, "Until I end it"]];
+  function pollDialog() {
+    const question = h("input", { class: "input", maxlength: 200, placeholder: "What should we play tonight?" });
+    const list = h("div", { class: "poll-opts" });
+    const addOpt = (value = "") => {
+      if (list.childElementCount >= 10) return toast("polls can have up to 10 answers");
+      const inp = h("input", { class: "input", maxlength: 80, placeholder: `Answer ${list.childElementCount + 1}`, value });
+      const row = h("div", { class: "poll-opt-row" }, inp, h("button", { type: "button", class: "icon-btn small", title: "Remove answer", onclick: () => {
+        if (list.childElementCount <= 2) return toast("a poll needs at least 2 answers");
+        row.remove();
+      } }, ic("x")));
+      list.append(row);
+      return inp;
+    };
+    addOpt(); addOpt();
+    const multi = h("input", { type: "checkbox", class: "switch" });
+    const length = h("select", { class: "input" }, ...POLL_LENGTHS.map(([v, t]) => h("option", { value: v, text: t, selected: v === 86400e3 })));
+    modal("Create a Poll", [
+      field("Question", question),
+      h("div", { class: "field" }, h("span", { class: "field-label", text: "Answers" }), list,
+        h("button", { type: "button", class: "btn small-btn", onclick: () => addOpt()?.focus() }, ic("plus"), "Add Answer")),
+      h("div", { class: "field" }, h("span", { class: "field-label", text: "Duration" }), length),
+      h("label", { class: "toggle-row" }, h("div", {}, h("div", { class: "section-label", text: "Allow multiple answers" })), multi),
+    ], [{ text: "Cancel" }, { text: "Post", cls: "brand", run: () => {
+      const opts = $$("input", list).map((i) => i.value.trim()).filter(Boolean);
+      if (!question.value.trim()) { toast("add a question"); return false; }
+      if (new Set(opts.map((o) => o.toLowerCase())).size < 2) { toast("add at least 2 different answers"); return false; }
+      send({ type: "send", channel: S.channel, poll: { question: question.value, options: opts, multi: multi.checked, duration: Number(length.value) } });
+    } }]);
+    if (innerWidth > 760) setTimeout(() => question.focus(), 50);
+  }
+  const timeLeft = (ms) => {
+    const m = Math.round(ms / 60000);
+    if (m < 60) return `${Math.max(1, m)}m`;
+    const hr = Math.round(m / 60);
+    return hr < 48 ? `${hr}h` : `${Math.round(hr / 24)}d`;
+  };
+  function pollEl(m) {
+    const p = m.poll;
+    const ended = p.ended || (p.endsAt && p.endsAt <= Date.now());
+    const total = new Set(Object.values(p.votes).flat()).size;
+    const mine = new Set(Object.entries(p.votes).filter(([, who]) => who.includes(S.me.id)).map(([id]) => id));
+    const most = Math.max(0, ...Object.values(p.votes).map((v) => v.length));
+    const showResults = ended || mine.size > 0;
+    const vote = (id) => {
+      if (ended) return;
+      const next = p.multi ? (mine.has(id) ? [...mine].filter((x) => x !== id) : [...mine, id]) : (mine.has(id) ? [] : [id]);
+      send({ type: "poll_vote", id: m.id, options: next });
+    };
+    const card = h("div", { class: "poll" + (ended ? " ended" : "") },
+      h("div", { class: "poll-q" }, ...formatText(p.question, { noEmbeds: true })),
+      h("div", { class: "poll-sub", text: p.multi ? "Select one or more answers" : "Select one answer" }),
+      ...p.options.map((o) => {
+        const n = p.votes[o.id]?.length || 0;
+        const pct = total ? Math.round((n / total) * 100) : 0;
+        const winner = ended && n > 0 && n === most;
+        return h("button", {
+          type: "button", class: "poll-opt" + (mine.has(o.id) ? " mine" : "") + (winner ? " winner" : ""), disabled: ended,
+          title: n ? (p.votes[o.id].map((id) => nameOf(userOf(id))).join(", ")) : "", onclick: () => vote(o.id),
+        },
+          showResults ? h("span", { class: "poll-bar", style: { width: pct + "%" } }) : null,
+          h("span", { class: "poll-check" + (p.multi ? " square" : "") }, mine.has(o.id) ? ic("check") : null),
+          h("span", { class: "poll-text", text: o.text }),
+          showResults ? h("span", { class: "poll-pct", text: `${n} · ${pct}%` }) : null);
+      }),
+      h("div", { class: "poll-foot" },
+        h("span", { text: `${total} vote${total === 1 ? "" : "s"} · ${ended ? "Poll closed" : p.endsAt ? `${timeLeft(p.endsAt - Date.now())} left` : "Open until ended"}` }),
+        !ended && mine.size ? h("button", { class: "btn link", text: "Remove vote", onclick: () => send({ type: "poll_vote", id: m.id, options: [] }) }) : null,
+        !ended && (m.userId === S.me.id || canRemove(m)) ? h("button", { class: "btn link", text: "End poll", onclick: () => confirmAction("End this poll now?", "Nobody can vote after it ends.", "End Poll", () => send({ type: "poll_end", id: m.id })) }) : null));
+    return card;
   }
 
   // ---------- slowmode ----------
@@ -4710,7 +4788,7 @@
 
   document.addEventListener("click", (e) => {
     if (!e.target.closest("#popout, .av, .msg-author, .member, .mention-chip, #status-menu, .modal-backdrop")) closePopout();
-    if (!e.target.closest("#status-menu, #me-button, #header-me, #server-header, #chan-menu-btn, #mute-chat-btn")) $("#status-menu").classList.add("hidden");
+    if (!e.target.closest("#status-menu, #me-button, #header-me, #server-header, #chan-menu-btn, #mute-chat-btn, #attach-btn")) $("#status-menu").classList.add("hidden");
     updateScrim();
     if (!e.target.closest("#emoji-picker, #emoji-btn, .msg-actions")) closeEmojiPicker();
   });

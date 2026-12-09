@@ -124,6 +124,11 @@ const SCHEMA = [
      kind TEXT NOT NULL DEFAULT 'emoji',
      created_by TEXT NOT NULL,
      created INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS poll_votes (
+     message_id TEXT NOT NULL,
+     user_id TEXT NOT NULL,
+     option_id TEXT NOT NULL,
+     PRIMARY KEY (message_id, user_id, option_id))`,
   `CREATE TABLE IF NOT EXISTS group_chats (
      id TEXT PRIMARY KEY,
      name TEXT NOT NULL DEFAULT '',
@@ -216,7 +221,9 @@ const ADDED_COLUMNS = [
   ["server_channels", "slowmode", "INTEGER NOT NULL DEFAULT 0"], // seconds between messages (staff are exempt)
   ["servers", "word_filter", "TEXT"], // JSON list of blocked words
   ["messages", "sticker", "TEXT"], // {id, name} of a server sticker
+  ["messages", "poll", "TEXT"], // {question, options: [{id, text}], multi, endsAt, endedAt}
 ];
+const POLL_DURATIONS = [0, 3600e3, 4 * 3600e3, 8 * 3600e3, 86400e3, 3 * 86400e3, 7 * 86400e3]; // 0 = until the author ends it
 // custom emoji are written <:name:id> in messages (the id is also the image's media id)
 const CUSTOM_EMOJI_RE = /<:([A-Za-z0-9_]{2,32}):([A-Za-z0-9_-]{8,40})>/g;
 const EMOJI_NAME_RE = /^[A-Za-z0-9_]{2,32}$/;
@@ -1030,6 +1037,7 @@ export class Hub extends DurableObject {
   }
   removeMessage(row) {
     this.sql.exec("DELETE FROM messages WHERE id = ?", row.id);
+    if (row.poll) this.sql.exec("DELETE FROM poll_votes WHERE message_id = ?", row.id);
     for (const a of row.attachments ? JSON.parse(row.attachments) : []) this.deleteMedia(a.id);
     this.sendTo(row.channel, { type: "message_delete", id: row.id, channel: row.channel });
   }
@@ -1053,9 +1061,18 @@ export class Hub extends DurableObject {
       pinned: !!row.pinned_at,
       embed: row.embed ? JSON.parse(row.embed) : null,
       sticker: row.sticker ? JSON.parse(row.sticker) : null,
+      poll: row.poll ? this.pollView(row) : null,
     };
   }
 
+  /** a poll with everyone's votes: { ..., votes: { optionId: [userIds] }, ended } */
+  pollView(row) {
+    const p = JSON.parse(row.poll);
+    const votes = {};
+    for (const o of p.options) votes[o.id] = [];
+    for (const v of this.all("SELECT user_id, option_id FROM poll_votes WHERE message_id = ?", row.id)) votes[v.option_id]?.push(v.user_id);
+    return { ...p, votes, ended: !!p.endedAt || (!!p.endsAt && p.endsAt <= Date.now()) };
+  }
   /** after a message with a link is sent: fetch a preview (cached for a day) and add it */
   async addPreview(messageId, channel, text) {
     const url = (text.match(/https?:\/\/[^\s<>"]+/) || [])[0]?.replace(/[).,!?'"]+$/, "");
@@ -1642,6 +1659,7 @@ export class Hub extends DurableObject {
   /** delete every message in a chat, and the images sent in it */
   deleteChat(channel) {
     for (const m of this.all("SELECT id FROM media WHERE kind = 'attachment' AND channel = ?", channel)) this.deleteMedia(m.id);
+    this.sql.exec("DELETE FROM poll_votes WHERE message_id IN (SELECT id FROM messages WHERE channel = ? AND poll IS NOT NULL)", channel);
     this.sql.exec("DELETE FROM messages WHERE channel = ?", channel);
   }
 
@@ -1900,6 +1918,16 @@ export class Hub extends DurableObject {
           const m = this.one("SELECT id, mime, w, h, size, duration FROM media WHERE id = ? AND user_id = ? AND kind = 'attachment' AND channel IS NULL", mid, u.id);
           if (m) attachments.push({ id: m.id, url: `/api/media/${m.id}`, mime: m.mime, w: m.w, h: m.h, size: m.size, duration: m.duration });
         }
+        let poll = null;
+        if (d.poll && typeof d.poll === "object") {
+          const question = oneLine(d.poll.question, 200);
+          const opts = (Array.isArray(d.poll.options) ? d.poll.options : []).map((o) => oneLine(o, 80)).filter(Boolean).slice(0, 10);
+          if (!question) return err("your poll needs a question");
+          if (new Set(opts.map((o) => o.toLowerCase())).size < 2 || opts.length < 2) return err("a poll needs at least 2 different answers");
+          const dur = POLL_DURATIONS.includes(d.poll.duration) ? d.poll.duration : 86400e3;
+          poll = { question, options: opts.map((t, i) => ({ id: String(i + 1), text: t })), multi: !!d.poll.multi, endsAt: dur ? Date.now() + dur : null, endedAt: null };
+          text = question;
+        }
         let sticker = null;
         if (d.sticker) {
           const st = this.canUseEmoji(u, String(d.sticker), channel, "sticker");
@@ -1909,6 +1937,16 @@ export class Hub extends DurableObject {
         }
         if (text) text = this.gateEmoji(u, text, channel);
         if (!text && !attachments.length && !sticker) return;
+        if (poll) {
+          if (this.tooFast(u.id)) return err("whoa, slow down there speedy 🐢");
+          const ts = Date.now();
+          const id = `${ts.toString(36)}${b64url(randomBytes(6))}`;
+          this.sql.exec("INSERT INTO messages (id, channel, user_id, kind, text, ts, poll) VALUES (?, ?, ?, 'poll', ?, ?, ?)", id, channel, u.id, text, ts, JSON.stringify(poll));
+          this.markRead(u, channel, ts);
+          this.pushForMessage(u, { channel, text: `📊 ${text}`, kind: "poll", attachments: [], replyTo: null });
+          this.sendTo(channel, { type: "message", message: this.message(this.one("SELECT * FROM messages WHERE id = ?", id)) });
+          return;
+        }
         if (!this.staffHere(u, channel)) {
           const bad = findBlockedWord(text, this.wordFilterFor(channel));
           if (bad) return ws.send(JSON.stringify({ type: "error", text: "that message has a word that's blocked here 🚫", restore: { channel, text } }));
@@ -1986,6 +2024,28 @@ export class Hub extends DurableObject {
         if (Object.keys(reactions).length > 20) return err("that's enough reactions on one message 😅");
         this.sql.exec("UPDATE messages SET reactions = ? WHERE id = ?", JSON.stringify(reactions), row.id);
         this.sendTo(row.channel, { type: "reactions", id: row.id, channel: row.channel, reactions });
+        return;
+      }
+
+      case "poll_vote":
+      case "poll_end": {
+        const row = this.one("SELECT * FROM messages WHERE id = ?", String(d.id ?? ""));
+        if (!row?.poll || !this.canRead(u, row.channel)) return;
+        const p = JSON.parse(row.poll);
+        if (p.endedAt || (p.endsAt && p.endsAt <= Date.now())) return err("that poll has ended");
+        if (d.type === "poll_end") {
+          if (row.user_id !== u.id && !this.staffHere(u, row.channel)) return;
+          p.endedAt = Date.now();
+          this.sql.exec("UPDATE messages SET poll = ? WHERE id = ?", JSON.stringify(p), row.id);
+        } else {
+          if (!this.canSend(u, row.channel)) return err("you can't vote here");
+          const valid = new Set(p.options.map((o) => o.id));
+          let picks = [...new Set((Array.isArray(d.options) ? d.options : []).map(String))].filter((o) => valid.has(o));
+          if (!p.multi) picks = picks.slice(0, 1);
+          this.sql.exec("DELETE FROM poll_votes WHERE message_id = ? AND user_id = ?", row.id, u.id);
+          for (const o of picks) this.sql.exec("INSERT INTO poll_votes (message_id, user_id, option_id) VALUES (?, ?, ?)", row.id, u.id, o);
+        }
+        this.sendTo(row.channel, { type: "message_update", message: this.message(this.one("SELECT * FROM messages WHERE id = ?", row.id)) });
         return;
       }
 
