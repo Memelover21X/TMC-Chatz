@@ -204,6 +204,15 @@ function setUpBridge() {
   ipcMain.on("tmc:window-state", (e) => { e.returnValue = win ? { visible: win.isVisible(), minimized: win.isMinimized(), focused: win.isFocused() } : null; });
   ipcMain.on("tmc:looking", (e) => { e.returnValue = !!win && win.isVisible() && !win.isMinimized() && win.isFocused(); });
   ipcMain.on("tmc:check-updates", (e) => { if (trusted(e)) checkForUpdates(true); });
+  // the answer to an update offer shown in the page
+  ipcMain.on("tmc:update-choice", (e, id, choice) => {
+    if (!trusted(e)) return;
+    const o = pendingOffers.get(String(id));
+    if (!o) return;
+    pendingOffers.delete(String(id));
+    if (choice === "skip") { settings.skippedVersion = o.version; saveSettings(); }
+    else if (choice === "update") installUpdate(o.url, o.version);
+  });
   ipcMain.on("tmc:locked", (e, on) => {
     if (!trusted(e)) return;
     appLocked = !!on;
@@ -333,6 +342,12 @@ const newer = (a, b) => {
   return false;
 };
 let checking = false;
+const pendingOffers = new Map(); // offers shown in the page, waiting for an answer
+/** a short message: a notice in the page, or a Windows box if the page can't show it */
+async function tellPage(text, type = "info") {
+  const ok = await win?.webContents.executeJavaScript(`window.tmcToast ? window.tmcToast(${JSON.stringify(text)}) : false`).catch(() => false);
+  if (!ok) dialog.showMessageBox(win, { type, title: "TMC Chatz", message: text });
+}
 // App Lock: while the page is locked, update pop-ups wait (so the lock is always the first thing you see)
 let appLocked = null; // null = the page hasn't said yet
 let afterUnlock = [];
@@ -352,10 +367,16 @@ async function checkForUpdates(manual = false) {
     const installer = release?.assets?.find((a) => a.name.toLowerCase().endsWith(".exe"));
     const version = release ? release.tag_name.replace("windows-v", "") : null;
     if (!release || !installer || !newer(version, app.getVersion())) {
-      if (manual) dialog.showMessageBox(win, { type: "info", title: "TMC Chatz", message: `You're on the latest version (${app.getVersion()}) ✅` });
+      if (manual) await tellPage(`You're on the latest version (${app.getVersion()}) ✅`, "info");
       return;
     }
     if (!manual && settings.skippedVersion === version) return;
+    // shown inside TMC Chatz (its own pop-up); the plain Windows box only if the page can't
+    const offer = { id: `w${version}`, version, title: release.name || `TMC Chatz ${version}`, current: app.getVersion(), notes: (release.body || "").slice(0, 1500), platform: "windows" };
+    pendingOffers.set(offer.id, { url: installer.browser_download_url, version });
+    const shown = await win?.webContents.executeJavaScript(`window.tmcUpdateOffer ? window.tmcUpdateOffer(${JSON.stringify(offer)}) : false`).catch(() => false);
+    if (shown) return;
+    pendingOffers.delete(offer.id);
     const { response } = await dialog.showMessageBox(win, {
       type: "info",
       title: "Update available",
@@ -370,7 +391,7 @@ async function checkForUpdates(manual = false) {
     if (response !== 0) return;
     await installUpdate(installer.browser_download_url, version);
   } catch (err) {
-    if (manual) dialog.showMessageBox(win, { type: "warning", title: "TMC Chatz", message: "Couldn't check for updates", detail: String(err.message || err) });
+    if (manual) await tellPage(`Couldn't check for updates: ${String(err.message || err)}`, "warning");
   } finally {
     checking = false;
   }

@@ -1,6 +1,15 @@
 {
   "releases": [
     {
+      "version": "4.4.11",
+      "name": "In-App Updates",
+      "date": "December 2026",
+      "items": [
+        "App updates (Windows and Android) are now offered in TMC Chatz's own pop-up instead of a plain system box",
+        "\"You're on the latest version\" and similar messages show as in-app notices"
+      ]
+    },
+    {
       "version": "4.4.10",
       "name": "Tidy Up",
       "date": "December 2026",

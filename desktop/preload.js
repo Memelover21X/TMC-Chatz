@@ -33,6 +33,8 @@ contextBridge.exposeInMainWorld("TMCApp", {
   focusWindow: () => ipcRenderer.invoke("tmc:focus"),
   /** {visible, minimized, focused} for App Lock */
   windowState: () => ipcRenderer.sendSync("tmc:window-state"),
+  /** the answer to an update offer the app asked the page to show: "update" | "later" | "skip" */
+  updateChoice: (id, choice) => ipcRenderer.send("tmc:update-choice", String(id), String(choice)),
 });
 
 // the game you're playing changed (game detection)

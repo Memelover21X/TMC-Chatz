@@ -109,6 +109,7 @@ public class MainActivity extends Activity {
     private View loadingView; // the loading screen (start-up and app updates)
     private TextView loadingTitle, loadingSub;
     private String pendingShare; // something shared from another app, waiting for the page to pick it up
+    private final java.util.HashMap<String, Runnable[]> pendingOffers = new java.util.HashMap<>(); // update offers shown in the page
 
     // full-screen video
     private View fullscreenView;
@@ -297,6 +298,17 @@ public class MainActivity extends Activity {
             if (json != null && json.length() < 20_000) UnreadWidget.save(MainActivity.this, json);
         }
 
+        /** the answer to an update offer shown in the page: "update" | "later" | "skip" */
+        @JavascriptInterface
+        public void updateChoice(String id, String choice) {
+            runOnUiThread(() -> {
+                Runnable[] r = pendingOffers.remove(id);
+                if (r == null) return;
+                if ("update".equals(choice)) r[0].run();
+                else if ("skip".equals(choice)) r[1].run();
+            });
+        }
+
         /** something shared into the app (JSON: text, subject, attachments), once */
         @JavascriptInterface
         public String takeShare() {
@@ -320,6 +332,25 @@ public class MainActivity extends Activity {
         public void passkeyGet(String requestJson, String callbackId) {
             runOnUiThread(() -> getPasskey(requestJson, callbackId));
         }
+    }
+
+    // ---------- update offers, shown by the page ----------
+    /** ask the page to show the offer; if it can't (not loaded, locked…), fall back */
+    void offerUpdate(JSONObject offer, Runnable update, Runnable skip, Runnable fallback) {
+        String id = offer.optString("id");
+        pendingOffers.put(id, new Runnable[] {update, skip});
+        web.evaluateJavascript("window.tmcUpdateOffer ? window.tmcUpdateOffer(" + offer + ") : false", result -> {
+            if (!"true".equals(result)) {
+                pendingOffers.remove(id);
+                fallback.run();
+            }
+        });
+    }
+
+    void toastInPage(String text) {
+        web.evaluateJavascript("window.tmcToast ? window.tmcToast(" + JSONObject.quote(text) + ") : false", result -> {
+            if (!"true".equals(result)) Toast.makeText(this, text, Toast.LENGTH_SHORT).show();
+        });
     }
 
     // ---------- sharing into TMC Chatz from other apps ----------

@@ -1,8 +1,8 @@
 {
   "name": "tmc-chatz-desktop",
   "productName": "TMC Chatz",
-  "version": "1.6.4",
-  "codename": "Tidy Up",
+  "version": "1.6.5",
+  "codename": "In-App Updates",
   "description": "TMC Chatz for Windows",
   "main": "main.js",
   "private": true,

@@ -5419,6 +5419,32 @@ def tmc():
     ), users.length ? null : h("p", { class: "hint", text: "no one matches" }));
   }
 
+  // ----- app updates (Windows / Android): the app asks, the page shows it in TMC Chatz's own style -----
+  /** called by the app: show the offer and send the choice back (TMCApp.updateChoice). Returns false if it can't be shown now */
+  window.tmcUpdateOffer = (offer) => {
+    try {
+      if (!offer || typeof offer !== "object" || !window.TMCApp?.updateChoice) return false;
+      if (typeof dlock !== "undefined" && dlock.locked) return false; // the app waits for the unlock
+      let answered = false;
+      const reply = (choice) => { if (!answered) { answered = true; TMCApp.updateChoice(String(offer.id), choice); } };
+      const notes = String(offer.notes || "").split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 12);
+      modal("Update ready ⚡", [
+        h("div", { class: "upd-head" },
+          h("img", { class: "upd-mark", src: "/icons/logo.svg", alt: "" }),
+          h("div", {}, h("b", { class: "upd-title", text: offer.title || `TMC Chatz ${offer.version}` }),
+            h("div", { class: "hint", text: `You have ${offer.current}. ${offer.platform === "android" ? "It downloads, then Android asks you to install it." : "It downloads, installs and reopens TMC Chatz by itself."}` }))),
+        notes.length ? h("div", { class: "upd-notes" }, ...notes.map((l) => h("p", {}, ...formatText(l.replace(/^[-•*]\s*/, "• "))))) : null,
+      ].filter(Boolean), [
+        { text: "Skip this version", run: () => reply("skip") },
+        { text: "Later", run: () => reply("later") },
+        { text: "Update", cls: "brand", run: () => reply("update") },
+      ], { onClose: () => reply("later") });
+      return true;
+    } catch { return false; }
+  };
+  /** small messages from the app ("you're on the latest version"…) */
+  window.tmcToast = (text) => { try { toast(String(text).slice(0, 200)); return true; } catch { return false; } };
+
   // ----- new versions of the site: reload into them, behind the loading screen -----
   let updateWaiting = null;
   async function checkForSiteUpdate() {

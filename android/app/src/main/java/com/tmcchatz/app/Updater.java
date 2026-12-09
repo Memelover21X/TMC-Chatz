@@ -62,8 +62,7 @@ final class Updater {
                 if (!m.find()) return;
                 int latest = Integer.parseInt(m.group(1));
                 if (latest <= BuildConfig.VERSION_CODE) {
-                    if (manual) main.post(() -> Toast.makeText(activity,
-                            "You're on the latest version (" + BuildConfig.VERSION_NAME + ") ✅", Toast.LENGTH_SHORT).show());
+                    if (manual) main.post(() -> say(activity, "You're on the latest version (" + BuildConfig.VERSION_NAME + ") ✅"));
                     return;
                 }
                 if (latest == prefs.getInt("skippedVersion", -1) && !force) return;
@@ -88,6 +87,43 @@ final class Updater {
                 final String url = apkUrl;
                 main.post(() -> {
                     if (activity.isFinishing()) return;
+                    // shown inside TMC Chatz in its own style; the plain Android box only if the page can't
+                    if (activity instanceof MainActivity) {
+                        MainActivity ma = (MainActivity) activity;
+                        try {
+                            JSONObject offer = new JSONObject()
+                                    .put("id", "a" + latest).put("version", versionName)
+                                    .put("title", "TMC Chatz for Android " + versionName)
+                                    .put("current", BuildConfig.VERSION_NAME)
+                                    .put("notes", notes.length() > 1500 ? notes.substring(0, 1500) : notes)
+                                    .put("platform", "android");
+                            ma.offerUpdate(offer,
+                                    () -> download(activity, url, latest, versionName),
+                                    () -> prefs.edit().putInt("skippedVersion", latest).apply(),
+                                    () -> showNativeOffer(activity, prefs, url, latest, versionName, notes));
+                            return;
+                        } catch (Exception ignored) {
+                        }
+                    }
+                    showNativeOffer(activity, prefs, url, latest, versionName, notes);
+                });
+            } catch (Exception e) {
+                // offline or GitHub unreachable: try again next time
+                if (manual) main.post(() -> say(activity, "Couldn't check for updates, try again later"));
+            } finally {
+                busy = false;
+            }
+        });
+    }
+
+    /** a short message: a notice in the page if it's there, otherwise a toast */
+    static void say(Activity activity, String text) {
+        if (activity instanceof MainActivity) ((MainActivity) activity).toastInPage(text);
+        else Toast.makeText(activity, text, Toast.LENGTH_SHORT).show();
+    }
+
+    static void showNativeOffer(Activity activity, SharedPreferences prefs, String url, int latest, String versionName, String notes) {
+                    if (activity.isFinishing()) return;
                     new AlertDialog.Builder(activity)
                             .setTitle("Update available ⚡")
                             .setMessage("TMC Chatz " + versionName + " is ready (you have " + BuildConfig.VERSION_NAME + ")."
@@ -96,14 +132,6 @@ final class Updater {
                             .setNegativeButton("Later", null)
                             .setNeutralButton("Skip this version", (d, w) -> prefs.edit().putInt("skippedVersion", latest).apply())
                             .show();
-                });
-            } catch (Exception e) {
-                // offline or GitHub unreachable: try again next time
-                if (manual) main.post(() -> Toast.makeText(activity, "Couldn't check for updates, try again later", Toast.LENGTH_SHORT).show());
-            } finally {
-                busy = false;
-            }
-        });
     }
 
     private static String get(String url) throws Exception {
@@ -123,7 +151,7 @@ final class Updater {
         }
     }
 
-    private static void download(Activity activity, String url, int version, String versionName) {
+    static void download(Activity activity, String url, int version, String versionName) {
         // Android 8+: the user has to allow "install unknown apps" for us once
         if (!activity.getPackageManager().canRequestPackageInstalls()) {
             Toast.makeText(activity, "Allow TMC Chatz to install updates, then tap Update again", Toast.LENGTH_LONG).show();
