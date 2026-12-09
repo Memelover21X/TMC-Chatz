@@ -5503,7 +5503,11 @@ def tmc():
     if (!changelog?.releases?.length) return [];
     const [latest, ...older] = changelog.releases;
     const rel = (r, open) => h("details", { class: "release", open },
-      h("summary", {}, h("b", { text: `${r.version} “${r.name}”` }), h("span", { class: "hint", text: ` · ${r.date}` })),
+      // older entries have a version number; newer ones (see scripts/release.py) list the app versions they bring
+      h("summary", {}, h("b", { text: r.version ? `${r.version} “${r.name}”` : `“${r.name}”` }),
+        r.android ? h("span", { class: "rel-chip", text: `Android ${r.android}` }) : null,
+        r.windows ? h("span", { class: "rel-chip", text: `Windows ${r.windows}` }) : null,
+        h("span", { class: "hint", text: ` · ${r.date}` })),
       h("ul", {}, ...r.items.map((it) => h("li", { text: it }))));
     return [rel(latest, true), ...older.map((r) => rel(r, false))];
   }

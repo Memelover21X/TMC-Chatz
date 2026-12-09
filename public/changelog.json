@@ -1,6 +1,15 @@
 {
   "releases": [
     {
+      "id": "2026-12-09-version-rules",
+      "name": "Version Rules",
+      "date": "9 December 2026",
+      "items": [
+        "Updates now follow clear version rules: the Android and Windows apps only get a new version when that app changes, and everything else counts as the next feature version",
+        "What's New and the TMC Updates bot say which apps (if any) you need to update"
+      ]
+    },
+    {
       "version": "4.4.12",
       "name": "Announcer",
       "date": "December 2026",

@@ -44,6 +44,17 @@ No servers to manage, and it fits in the free plan.
 - Infinite scroll back through history.
 - Works on phones too.
 
+## Versions and releases
+
+- **Android app** (`android/version.properties`) and **Windows app** (`desktop/package.json`) each have their own
+  version, which only changes when that app changes: **minor** x.x.(x+1), **major** x.(x+1).0, **max** (x+1).0.0.
+- **General updates** (the website and server, for everyone) have no number of their own: they count as the next
+  **feature version**, which the server adds 1 to on every deploy by itself.
+- Settings → About shows both: `v<app version>-<feature version>`.
+- Write each release with `scripts/release.py "Name" [--android minor|major|max] [--windows minor|major|max] "what's new" …`.
+  It adds the What's New entry (which the TMC Updates bot posts in #globals) and bumps only the apps you name.
+- Only touch `android/` or `desktop/` when that app really changes: any change there makes GitHub build a new app.
+
 ## Run it locally
 
 ```bash

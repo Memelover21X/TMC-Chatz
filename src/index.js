@@ -2110,7 +2110,7 @@ export class Hub extends DurableObject {
       row = { n, deployed };
       // a new deploy (something was merged): the update bot may have news for #globals
       // (AUTO_ANNOUNCE=off in .dev.vars keeps local test servers quiet)
-      if (meta?.id && this.env.AUTO_ANNOUNCE !== "off") this.ctx.waitUntil(this.announceUpdate().catch((e) => console.error("update announcement", e)));
+      if (meta?.id && this.env.AUTO_ANNOUNCE !== "off") this.ctx.waitUntil(this.announceUpdate({ feature: n }).catch((e) => console.error("update announcement", e)));
     }
     return { number: row.n, deployedAt: row.deployed };
   }
@@ -5116,28 +5116,29 @@ export class Hub extends DurableObject {
     return c?.releases?.[0] || null;
   }
   /** post the newest version in #globals, once per version (force: post it again anyway) */
-  async announceUpdate({ force = false } = {}) {
+  async announceUpdate({ force = false, feature = null } = {}) {
     if (this.setting("announce_updates") === "off" && !force) return { posted: false, reason: "off" };
     const rel = await this.latestRelease();
-    if (!rel?.version) return { posted: false, reason: "no release notes found" };
-    if (!force && this.setting("announced_version") === rel.version) return { posted: false, reason: "already announced" };
-    this.setSetting("announced_version", rel.version);
+    const key = rel?.id || rel?.version; // newer entries have an id; older ones a version number
+    if (!key) return { posted: false, reason: "no release notes found" };
+    if (!force && this.setting("announced_version") === key) return { posted: false, reason: "already announced" };
+    this.setSetting("announced_version", key);
+    feature ??= this.one("SELECT MAX(n) AS m FROM versions")?.m || null;
     const items = (Array.isArray(rel.items) ? rel.items : []).slice(0, 10).map((x) => `• ${oneLine(x, 300)}`);
-    const apps = items.some((x) => /android|windows|app\b/i.test(x));
-    const body = [
-      ...items,
-      "",
-      "**How to update**",
-      "🌐 Website: it updates by itself (refresh if you've had it open a while)",
-      `📱 Android & 💻 Windows apps: Settings → About → **Check for Updates**${apps ? " (this one changes the apps too)" : ""}`,
-    ].join("\n");
-    const card = { site: "TMC Updates", title: `🚀 TMC Chatz ${oneLine(rel.version, 20)}${rel.name ? ` “${oneLine(rel.name, 60)}”` : ""} is out!`, description: clean(body, 3500), color: "#8f62f5", card: true };
+    // which apps need updating (the version rules: Android / Windows numbers only move when that app changed)
+    const apps = [rel.android && `📱 **Android app ${oneLine(rel.android, 20)}**`, rel.windows && `💻 **Windows app ${oneLine(rel.windows, 20)}**`].filter(Boolean);
+    const how = apps.length
+      ? ["**Update now**", ...apps.map((a) => `${a}: Settings → About → Check for Updates`), "🌐 The website updates by itself."]
+      : ["**Nothing to install**: it's already live on the website and in the apps (refresh if you've had TMC Chatz open a while)."];
+    const body = [...items, "", ...how].join("\n");
+    const label = rel.version ? `TMC Chatz ${oneLine(rel.version, 20)}` : `Update${feature ? ` #${feature}` : ""}`;
+    const card = { site: "TMC Updates", title: `🚀 ${label}${rel.name ? ` “${oneLine(rel.name, 60)}”` : ""} is out!`, description: clean(body, 3500), color: "#8f62f5", card: true };
     const ts = Date.now();
     const id = `${ts.toString(36)}${b64url(randomBytes(6))}`;
     this.sql.exec("INSERT INTO messages (id, channel, user_id, kind, text, ts, webhook, embed) VALUES (?, ?, 'bot:updates', 'text', '', ?, ?, ?)",
       id, GLOBAL_CHANNEL, ts, JSON.stringify({ id: "updates", name: "TMC Updates", avatar: "/icons/logo-256.png", bot: true }), JSON.stringify(card));
     this.sendTo(GLOBAL_CHANNEL, { type: "message", message: this.message(this.one("SELECT * FROM messages WHERE id = ?", id)) });
-    return { posted: true, version: rel.version };
+    return { posted: true, version: rel.version || rel.name };
   }
   /** the Web Push (VAPID) key pair, made the first time it's needed */
   async vapid(origin) {
