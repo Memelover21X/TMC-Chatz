@@ -381,7 +381,20 @@
     return out;
   }
 
+  // ---------- custom server emoji: written <:name:id> (id = the image) ----------
+  const CUSTOM_EMOJI_SPLIT = /(<:[A-Za-z0-9_]{2,32}:[A-Za-z0-9_-]{8,40}>)/;
+  const CUSTOM_EMOJI_ONE = /^<:([A-Za-z0-9_]{2,32}):([A-Za-z0-9_-]{8,40})>$/;
+  const plainEmoji = (t) => String(t || "").replace(/<:([A-Za-z0-9_]{2,32}):[A-Za-z0-9_-]{8,40}>/g, ":$1:");
+  function customEmojiEl(token, cls = "cemoji") {
+    const m = token.match(CUSTOM_EMOJI_ONE);
+    const img = h("img", { class: cls, src: `/api/media/${m[2]}`, alt: `:${m[1]}:`, title: `:${m[1]}:`, draggable: false, loading: "lazy" });
+    img.addEventListener("error", () => img.replaceWith(document.createTextNode(`:${m[1]}:`)), { once: true });
+    return img;
+  }
   function styled(text) {
+    return text.split(CUSTOM_EMOJI_SPLIT).filter(Boolean).flatMap((chunk) => (CUSTOM_EMOJI_ONE.test(chunk) ? [customEmojiEl(chunk)] : styledPlain(chunk)));
+  }
+  function styledPlain(text) {
     return text.split(STYLE_RE).filter(Boolean).map((part) => {
       if (/^\*\*.+\*\*$/.test(part)) return h("b", { text: part.slice(2, -2) });
       if (/^_.+_$/.test(part) && part.length > 2) return h("i", { text: part.slice(1, -1) });
@@ -397,7 +410,10 @@
     });
   }
 
-  const isJumbo = (t) => t.length <= 24 && /^(\p{Extended_Pictographic}|\p{Emoji_Modifier}|‍|️|\s)+$/u.test(t);
+  const isJumbo = (t) => {
+    const rest = t.replace(/<:[A-Za-z0-9_]{2,32}:[A-Za-z0-9_-]{8,40}>/g, "\u2b50"); // count custom emoji like normal ones
+    return rest.length <= 24 && /^(\p{Extended_Pictographic}|\p{Emoji_Modifier}|‍|️|\s)+$/u.test(rest);
+  };
   const mentionRe = (name) => new RegExp(`(^|[^\\w])@${name.replace(/\./g, "\\.")}(?![\\w.])`, "i");
   /** you're @mentioned by name, or by a role you have (in a server) */
   const mentionsMe = (t, key = S.channel, authorId = null) => !!S.me && (mentionRe(S.me.username).test(t) ||
@@ -1258,11 +1274,67 @@
           sv.roles?.length ? null : h("p", { class: "hint", text: "Roles give people a colour, a group in the member list, an @mention, and access to private or read-only channels." }))) : null,
       owner ? h("div", { class: "field" }, h("span", { class: "field-label", text: "Word Filter" }), filterBox,
         h("p", { class: "hint", text: "Messages with these words or phrases are blocked (one per line). The owner and mods aren't filtered." })) : null,
+      isStaff(sv) ? emojiManager(sv, "emoji") : null,
+      isStaff(sv) ? emojiManager(sv, "stickers") : null,
       h("div", { class: "field-label", text: `Members — ${sv.members.length}` }), members,
       h("div", { class: "field-label", style: { marginTop: "14px" }, text: "Bans" }), bans,
     ].filter(Boolean), owner
       ? [{ text: "Cancel" }, { text: "Save", cls: "brand", run: () => send({ type: "server_update", id: sv.id, name: name.value, wordFilter: filterBox.value.split(/[\n,]/) }) }]
       : [{ text: "Done", cls: "brand" }], { wide: true });
+  }
+
+  /** Server Settings: add and remove custom emoji or stickers (owner & mods) */
+  function emojiManager(sv, kind) {
+    const sticker = kind === "stickers";
+    const items = sv[kind] || [];
+    const max = sticker ? 20 : 50;
+    const grid = h("div", { class: sticker ? "em-grid stickers" : "em-grid" }, ...items.map((e) => h("div", { class: "em-item" },
+      h("img", { src: `/api/media/${e.id}`, alt: e.name, loading: "lazy" }), h("span", { text: sticker ? e.name : `:${e.name}:` }),
+      h("button", { class: "em-x", title: "Remove", onclick: () => confirmAction(`Remove ${sticker ? e.name : `:${e.name}:`}?`, "Messages that used it will show its name instead.", "Remove",
+        async () => { try { await api(`/api/servers/${sv.id}/emoji/${e.id}`, { method: "DELETE" }); refreshSettings(); } catch (err) { toast(err.message); } }) }, ic("x")))));
+    const refreshSettings = () => setTimeout(() => { if (shown("#modal-backdrop")) serverSettingsDialog(S.servers.get(sv.id)); }, 400);
+    const add = () => {
+      $("#file-pick")?.remove();
+      const inp = h("input", { type: "file", id: "file-pick", class: "hidden", accept: "image/png,image/jpeg,image/webp,image/gif" });
+      document.body.append(inp);
+      inp.addEventListener("change", async () => {
+        const file = inp.files[0];
+        inp.remove();
+        if (!file) return;
+        const guess = file.name.replace(/\.[^.]+$/, "").replace(/[^A-Za-z0-9_]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 32) || "emoji";
+        const name = h("input", { class: "input", maxlength: 32, value: guess.length >= 2 ? guess : `${guess}_1` });
+        modal(sticker ? "Add Sticker" : "Add Emoji", [
+          h("div", { class: "em-preview" }, h("img", { src: URL.createObjectURL(file), alt: "" })),
+          field("Name", name),
+          h("p", { class: "hint", text: sticker ? "Up to 512 KB. GIFs stay animated." : "Use it by typing :name: or from the picker. Up to 256 KB; GIFs stay animated." }),
+        ], [{ text: "Cancel" }, { text: "Upload", cls: "brand", run: async () => {
+          if (!/^[A-Za-z0-9_]{2,32}$/.test(name.value)) { toast("names: 2–32 letters, numbers or _"); return false; }
+          try {
+            const blob = file.type === "image/gif" ? file : await shrinkImage(file, sticker ? 320 : 128);
+            await api(`/api/servers/${sv.id}/emoji?kind=${sticker ? "sticker" : "emoji"}&name=${encodeURIComponent(name.value)}`, { method: "POST", raw: blob });
+            toast(sticker ? "sticker added 🎉" : `:${name.value}: added 🎉`);
+            setTimeout(() => serverSettingsDialog(S.servers.get(sv.id)), 400);
+          } catch (e) { toast(e.message); }
+        } }]);
+      });
+      inp.click();
+    };
+    return h("div", { class: "field" },
+      h("div", { class: "roles-head" }, h("span", { class: "field-label", text: `${sticker ? "Stickers" : "Emoji"} — ${items.length}/${max}` }),
+        items.length < max ? h("button", { class: "btn small-btn brand", onclick: add }, ic("plus"), sticker ? "Add Sticker" : "Add Emoji") : null),
+      items.length ? grid : h("p", { class: "hint", text: sticker
+        ? "Stickers are big pictures people send on their own, from the Stickers tab in the picker."
+        : "Custom emoji for this server. Members use them here for free; using them in other servers and DMs needs TMC Turbo." }));
+  }
+  /** shrink a picture to fit in max×max (keeps transparency) */
+  async function shrinkImage(file, max) {
+    const bmp = await createImageBitmap(file);
+    const scale = Math.min(1, max / Math.max(bmp.width, bmp.height));
+    const c = document.createElement("canvas");
+    c.width = Math.round(bmp.width * scale);
+    c.height = Math.round(bmp.height * scale);
+    c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+    return await new Promise((res) => c.toBlob(res, "image/webp", 0.9)) || await new Promise((res) => c.toBlob(res, "image/png"));
   }
 
   const ROLE_COLORS = ["#e74c3c", "#e67e22", "#f1c40f", "#2ecc71", "#1abc9c", "#3498db", "#5865f2", "#9b59b6", "#e91e63", "#95a5a6"];
@@ -1673,15 +1745,20 @@
       }
     }
     if (m.attachments?.length) content.append(attachmentsEl(m.attachments));
+    if (m.sticker) {
+      const st = h("img", { class: "sticker", src: `/api/media/${m.sticker.id}`, alt: m.sticker.name, title: m.sticker.name, loading: "lazy", onload: () => stickToBottom() });
+      st.addEventListener("error", () => st.replaceWith(h("div", { class: "sticker-gone", text: `[sticker: ${m.sticker.name}]` })), { once: true });
+      content.append(st);
+    }
     if (m.embed) content.append(embedEl(m.embed));
 
     const reactions = h("div", { class: "reactions" });
     for (const [emoji, who] of Object.entries(m.reactions || {})) {
       reactions.append(h("button", {
         class: "reaction" + (who.includes(S.me.id) ? " mine" : ""),
-        title: who.map((id) => nameOf(userOf(id))).join(", ") + ` reacted with ${emoji}`,
+        title: who.map((id) => nameOf(userOf(id))).join(", ") + ` reacted with ${plainEmoji(emoji)}`,
         onclick: () => send({ type: "react", id: m.id, emoji }),
-      }, h("span", { text: emoji }), h("span", { text: who.length })));
+      }, CUSTOM_EMOJI_ONE.test(emoji) ? customEmojiEl(emoji, "cemoji react") : h("span", { text: emoji }), h("span", { text: who.length })));
     }
     if (reactions.childElementCount) content.append(reactions);
     row.append(content);
@@ -1762,7 +1839,7 @@
     const u = userOf(m.userId);
     fill($("#reply-bar"),
       h("span", {}, "Replying to ", h("b", { text: nameOf(u) })),
-      h("span", { class: "reply-snippet", text: m.text ? m.text.slice(0, 80) : m.attachments?.length ? "🖼️ image" : "" }),
+      h("span", { class: "reply-snippet", text: m.text ? plainEmoji(m.text).slice(0, 80) : m.sticker ? `sticker: ${m.sticker.name}` : m.attachments?.length ? "🖼️ image" : "" }),
       h("button", { class: "icon-btn small", title: "Cancel reply", onclick: clearReply }, ic("x")));
     $("#reply-bar").classList.remove("hidden");
     $("#input").focus();
@@ -1779,7 +1856,7 @@
     return h("div", { class: "reply-line", onclick: () => jumpTo(channel, rt.id) },
       h("span", { class: "reply-curve" }), av,
       h("b", { text: nameOf(u) }),
-      h("span", { class: "reply-snippet", text: rt.text || (rt.attachments ? "🖼️ image" : "") }));
+      h("span", { class: "reply-snippet", text: plainEmoji(rt.text) || (rt.attachments ? "🖼️ image" : "sticker") }));
   }
 
   // ---------- jumping to a message (replies, pins, search) ----------
@@ -1850,7 +1927,7 @@
   function resultRow(msg, showChat, unpin, highlight) {
     const u = userOf(msg.userId);
     const text = h("div", { class: "result-text" });
-    const body = msg.text || (msg.attachments?.length ? "🖼️ image" : "");
+    const body = plainEmoji(msg.text) || (msg.sticker ? `sticker: ${msg.sticker.name}` : msg.attachments?.length ? "🖼️ image" : "");
     if (highlight) {
       const lower = body.toLowerCase(), q = highlight.toLowerCase();
       let i = 0, at;
@@ -1894,12 +1971,12 @@
 
   function editBox(m) {
     const finish = (save) => {
-      if (save && ta.value.trim() && ta.value.trim() !== m.text) send({ type: "edit", id: m.id, text: ta.value });
+      if (save && ta.value.trim() && ta.value.trim() !== plainEmoji(m.text)) send({ type: "edit", id: m.id, text: withCustomEmoji(ta.value) });
       S.editing = null;
       rerenderMessage(m.id);
     };
     const ta = h("textarea", { class: "edit-box", rows: Math.min(8, m.text.split("\n").length + 1), maxlength: S.me.turbo ? 4000 : 2000 });
-    ta.value = m.text;
+    ta.value = plainEmoji(m.text);
     ta.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); finish(true); }
       if (e.key === "Escape") { e.preventDefault(); finish(false); }
@@ -2270,6 +2347,19 @@
   }
   $("#voice-btn").addEventListener("click", startRecording);
 
+  /** ":party:" -> that server emoji (this server's first; your other servers' with Turbo) */
+  function withCustomEmoji(text) {
+    const sets = customSets("emoji").filter((x) => !x.locked);
+    if (!sets.length) return text;
+    return text.replace(/(?<![<\w]):([A-Za-z0-9_]{2,32}):(?![A-Za-z0-9_-]*>)/g, (all, name) => {
+      for (const { items } of sets) {
+        const e = items.find((x) => x.name.toLowerCase() === name.toLowerCase());
+        if (e) return `<:${e.name}:${e.id}>`;
+      }
+      return all;
+    });
+  }
+
   // ---------- slowmode ----------
   S.slowUntil = new Map(); // channel -> when you can send again
   const slowmodeHere = () => {
@@ -2309,7 +2399,7 @@
     }
     const cmd = text.split(/\s/)[0].toLowerCase();
     if (SLASH[cmd]) text = (text.slice(cmd.length).trim() + " " + SLASH[cmd]).trim();
-    send({ type: "send", channel: S.channel, text, replyTo: S.replyTo?.id });
+    send({ type: "send", channel: S.channel, text: withCustomEmoji(text), replyTo: S.replyTo?.id });
     clearReply();
     input.value = "";
     autosize();
@@ -2342,18 +2432,38 @@
   // emoji picker (used by composer and reactions)
   let pickerDone = null;
   /** emoji grid, plus a GIF search tab (when onGif is given and GIF search is set up) */
-  function openEmojiPicker(anchor, onPick, onClose, onGif) {
+  /** custom emoji/stickers you can pick: this server's first, then your other servers' (those need Turbo outside their server) */
+  function customSets(kind) {
+    const here = isServerChannel(S.channel) ? serverOfChannel(S.channel) : null;
+    const servers = [...S.servers.values()].sort((a, b) => (a === here ? -1 : b === here ? 1 : 0));
+    return servers.map((sv) => ({ sv, items: sv[kind] || [], locked: sv !== here && !S.me.turbo })).filter((x) => x.items.length);
+  }
+  function customGrid(kind, pick) {
+    const sets = customSets(kind);
+    if (!sets.length) return h("p", { class: "hint picker-empty", text: kind === "stickers" ? "No stickers yet. Server owners and mods can add them in Server Settings." : "No server emoji yet. Server owners and mods can add them in Server Settings." });
+    return h("div", { class: "custom-sets" }, ...sets.map(({ sv, items, locked }) => h("div", { class: "custom-set" },
+      h("div", { class: "custom-set-title" }, sv.name, locked ? h("span", { class: "xt-badge" }, ic("zap"), "TURBO") : null),
+      h("div", { class: kind === "stickers" ? "sticker-grid" : "emoji-grid" }, ...items.map((e) => h("button", {
+        type: "button", class: locked ? "locked" : "", title: `:${e.name}:`,
+        onclick: () => { closeEmojiPicker(); if (locked) return turboUpsell(kind === "stickers" ? "Stickers from other servers need TMC Turbo" : "Emoji from other servers need TMC Turbo"); pick(e); },
+      }, h("img", { src: `/api/media/${e.id}`, alt: e.name, loading: "lazy" })))))));
+  }
+  function openEmojiPicker(anchor, onPick, onClose, onGif, onSticker) {
     const p = $("#emoji-picker");
     pickerDone?.();
     pickerDone = onClose || null;
     const emojiGrid = () => h("div", { class: "emoji-grid" }, ...EMOJIS.map((em) => h("button", { type: "button", text: em, onclick: () => { onPick(em); closeEmojiPicker(); } })));
-    if (onGif && S.gifSearch) {
+    const tabsList = [["😀 Emoji", emojiGrid]];
+    if ([...S.servers.values()].some((sv) => sv.emoji?.length)) tabsList.push(["Server", () => customGrid("emoji", (e) => onPick(`<:${e.name}:${e.id}>`))]);
+    if (onSticker && [...S.servers.values()].some((sv) => sv.stickers?.length)) tabsList.push(["Stickers", () => customGrid("stickers", onSticker)]);
+    if (onGif && S.gifSearch) tabsList.push(["GIFs", () => gifPanel(onGif)]);
+    if (tabsList.length > 1) {
       const body = h("div", { class: "picker-body" }, emojiGrid());
       const tab = (name, make) => h("button", { type: "button", class: "picker-tab", text: name, onclick: (ev) => {
         $$(".picker-tab", p).forEach((t) => t.classList.toggle("active", t === ev.currentTarget));
         fill(body, make());
       } });
-      const tabs = h("div", { class: "picker-tabs" }, tab("😀 Emoji", emojiGrid), tab("GIFs", () => gifPanel(onGif)));
+      const tabs = h("div", { class: "picker-tabs" }, ...tabsList.map(([n, make]) => tab(n, make)));
       tabs.firstChild.classList.add("active");
       fill(p, tabs, body);
     } else fill(p, emojiGrid());
@@ -2395,6 +2505,7 @@
     e.stopPropagation();
     if (!$("#emoji-picker").classList.contains("hidden")) return closeEmojiPicker();
     openEmojiPicker(e.currentTarget, (em) => {
+      em = plainEmoji(em); // custom emoji show as :name: in the box, and turn back into the image when sent
       const pos = input.selectionStart ?? input.value.length;
       input.value = input.value.slice(0, pos) + em + input.value.slice(pos);
       input.focus();
@@ -2403,6 +2514,9 @@
     }, null, (gifUrl) => {
       // a GIF is sent as its own message (it shows inline)
       send({ type: "send", channel: S.channel, text: gifUrl, replyTo: S.replyTo?.id });
+      clearReply();
+    }, (sticker) => {
+      send({ type: "send", channel: S.channel, sticker: sticker.id, replyTo: S.replyTo?.id });
       clearReply();
     });
   });

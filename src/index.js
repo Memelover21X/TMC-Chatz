@@ -117,6 +117,13 @@ const SCHEMA = [
      user_id TEXT NOT NULL,
      role_id TEXT NOT NULL,
      PRIMARY KEY (server_id, user_id, role_id))`,
+  `CREATE TABLE IF NOT EXISTS server_emoji (
+     id TEXT PRIMARY KEY,
+     server_id TEXT NOT NULL,
+     name TEXT NOT NULL,
+     kind TEXT NOT NULL DEFAULT 'emoji',
+     created_by TEXT NOT NULL,
+     created INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS group_chats (
      id TEXT PRIMARY KEY,
      name TEXT NOT NULL DEFAULT '',
@@ -208,7 +215,13 @@ const ADDED_COLUMNS = [
   ["server_channels", "perms", "TEXT"], // {view: [roleIds] | null, send: [roleIds] | null}
   ["server_channels", "slowmode", "INTEGER NOT NULL DEFAULT 0"], // seconds between messages (staff are exempt)
   ["servers", "word_filter", "TEXT"], // JSON list of blocked words
+  ["messages", "sticker", "TEXT"], // {id, name} of a server sticker
 ];
+// custom emoji are written <:name:id> in messages (the id is also the image's media id)
+const CUSTOM_EMOJI_RE = /<:([A-Za-z0-9_]{2,32}):([A-Za-z0-9_-]{8,40})>/g;
+const EMOJI_NAME_RE = /^[A-Za-z0-9_]{2,32}$/;
+const MAX_EMOJI_PER_SERVER = 50;
+const MAX_STICKERS_PER_SERVER = 20;
 const SLOWMODES = [0, 5, 10, 30, 60, 300, 900, 3600];
 const MAX_FILTER_WORDS = 100;
 /** blocked words, matched as whole words (or phrases), ignoring case */
@@ -741,6 +754,16 @@ export class Hub extends DurableObject {
   slowmodeOf(channel) {
     return channel.startsWith("ch:") ? this.one("SELECT slowmode FROM server_channels WHERE id = ?", channel.slice(3))?.slowmode || 0 : 0;
   }
+  /** custom emoji from this chat's server are free; from your other servers (or outside servers) they need TMC Turbo */
+  canUseEmoji(u, emojiId, channel, kind = "emoji") {
+    const e = this.one("SELECT * FROM server_emoji WHERE id = ? AND kind = ?", emojiId, kind);
+    if (!e || !this.one("SELECT 1 AS x FROM server_members WHERE server_id = ? AND user_id = ?", e.server_id, u.id)) return null;
+    return this.channelServer(channel) === e.server_id || u.turbo_since ? e : null;
+  }
+  /** keep the custom emoji you're allowed to use; others become plain :name: */
+  gateEmoji(u, text, channel) {
+    return text.replace(CUSTOM_EMOJI_RE, (all, name, id) => (this.canUseEmoji(u, id, channel) ? all : `:${name}:`));
+  }
   canRead(u, channel) {
     const members = this.membersOf(channel);
     return members === null || members.includes(u.id);
@@ -798,6 +821,8 @@ export class Hub extends DurableObject {
       roles,
       memberRoles,
       wordFilter: forUser === s.owner_id ? JSON.parse(s.word_filter || "[]") : undefined,
+      emoji: this.all("SELECT id, name FROM server_emoji WHERE server_id = ? AND kind = 'emoji' ORDER BY created", s.id),
+      stickers: this.all("SELECT id, name FROM server_emoji WHERE server_id = ? AND kind = 'sticker' ORDER BY created", s.id),
       members: this.all("SELECT user_id FROM server_members WHERE server_id = ? ORDER BY joined", s.id).map((r) => r.user_id),
       mods: this.all("SELECT user_id FROM server_members WHERE server_id = ? AND role = 'mod'", s.id).map((r) => r.user_id),
       // per-server profiles (TMC Turbo): only shown while that person has Turbo
@@ -1027,6 +1052,7 @@ export class Hub extends DurableObject {
       replyTo: row.reply_to ? this.replyPreview(row.reply_to) : null,
       pinned: !!row.pinned_at,
       embed: row.embed ? JSON.parse(row.embed) : null,
+      sticker: row.sticker ? JSON.parse(row.sticker) : null,
     };
   }
 
@@ -1186,6 +1212,9 @@ export class Hub extends DurableObject {
       return json({ ok: true, devices: n });
     }
     if (path === "/api/gifs" && method === "GET") return this.gifSearch(url.searchParams.get("q") || "");
+    const em = path.match(/^\/api\/servers\/([A-Za-z0-9_-]{1,40})\/emoji(?:\/([A-Za-z0-9_-]{8,40}))?$/);
+    if (em && method === "POST" && !em[2]) return this.uploadEmoji(req, u, em[1], url);
+    if (em && method === "DELETE" && em[2]) return this.deleteEmoji(u, em[1], em[2]);
     const icon = path.match(/^\/api\/servers\/([A-Za-z0-9_-]{1,40})\/icon$/);
     if (icon && (method === "POST" || method === "DELETE")) return this.serverIcon(req, u, icon[1], method);
     if (path === "/api/me" && method === "GET") return json(this.privateUser(u));
@@ -1664,6 +1693,35 @@ export class Hub extends DurableObject {
     return json({ ok: true });
   }
 
+  /** server owner & mods add custom emoji (small images) and stickers */
+  async uploadEmoji(req, u, serverId, url) {
+    if (!this.isServerStaff(serverId, u.id)) fail(403, "only the server owner and mods can add emoji");
+    const kind = url.searchParams.get("kind") === "sticker" ? "sticker" : "emoji";
+    const name = String(url.searchParams.get("name") || "").trim();
+    if (!EMOJI_NAME_RE.test(name)) fail(400, "names: 2–32 letters, numbers or _");
+    const max = kind === "sticker" ? MAX_STICKERS_PER_SERVER : MAX_EMOJI_PER_SERVER;
+    if (this.one("SELECT COUNT(*) AS n FROM server_emoji WHERE server_id = ? AND kind = ?", serverId, kind).n >= max) fail(400, `servers can have up to ${max} ${kind === "sticker" ? "stickers" : "emoji"}`);
+    if (this.one("SELECT 1 AS x FROM server_emoji WHERE server_id = ? AND kind = ? AND lower(name) = ?", serverId, kind, name.toLowerCase())) fail(400, "there's already one with that name");
+    const buf = await req.arrayBuffer();
+    const limit = kind === "sticker" ? 512 * 1024 : 256 * 1024;
+    if (buf.byteLength > limit) fail(413, `that image is too big (max ${limit / 1024} KB)`);
+    const mime = sniffImage(new Uint8Array(buf, 0, Math.min(16, buf.byteLength)));
+    if (!mime) fail(415, "that doesn't look like a JPG, PNG, WebP or GIF");
+    const id = randomId();
+    this.sql.exec("INSERT INTO media (id, user_id, mime, data, created, kind) VALUES (?, ?, ?, ?, ?, 'emoji')", id, u.id, mime, buf, Date.now());
+    this.sql.exec("INSERT INTO server_emoji (id, server_id, name, kind, created_by, created) VALUES (?, ?, ?, ?, ?, ?)", id, serverId, name, kind, u.id, Date.now());
+    this.pushServer(serverId);
+    return json({ id, name, kind });
+  }
+  deleteEmoji(u, serverId, id) {
+    if (!this.isServerStaff(serverId, u.id)) fail(403, "only the server owner and mods can remove emoji");
+    if (!this.one("SELECT 1 AS x FROM server_emoji WHERE id = ? AND server_id = ?", id, serverId)) fail(404, "not found");
+    this.sql.exec("DELETE FROM server_emoji WHERE id = ?", id);
+    this.deleteMedia(id);
+    this.pushServer(serverId);
+    return json({ ok: true });
+  }
+
   deleteMedia(id) {
     this.sql.exec("DELETE FROM media_chunks WHERE media_id = ?", id);
     this.sql.exec("DELETE FROM media WHERE id = ?", id);
@@ -1842,7 +1900,15 @@ export class Hub extends DurableObject {
           const m = this.one("SELECT id, mime, w, h, size, duration FROM media WHERE id = ? AND user_id = ? AND kind = 'attachment' AND channel IS NULL", mid, u.id);
           if (m) attachments.push({ id: m.id, url: `/api/media/${m.id}`, mime: m.mime, w: m.w, h: m.h, size: m.size, duration: m.duration });
         }
-        if (!text && !attachments.length) return;
+        let sticker = null;
+        if (d.sticker) {
+          const st = this.canUseEmoji(u, String(d.sticker), channel, "sticker");
+          if (!st) return err(u.turbo_since ? "that sticker isn't available" : "stickers from other servers need TMC Turbo ⚡");
+          sticker = { id: st.id, name: st.name };
+          text = "";
+        }
+        if (text) text = this.gateEmoji(u, text, channel);
+        if (!text && !attachments.length && !sticker) return;
         if (!this.staffHere(u, channel)) {
           const bad = findBlockedWord(text, this.wordFilterFor(channel));
           if (bad) return ws.send(JSON.stringify({ type: "error", text: "that message has a word that's blocked here 🚫", restore: { channel, text } }));
@@ -1870,14 +1936,14 @@ export class Hub extends DurableObject {
         const id = `${ts.toString(36)}${b64url(randomBytes(6))}`;
         const replyTo = d.replyTo && this.one("SELECT id FROM messages WHERE id = ? AND channel = ?", String(d.replyTo), channel) ? String(d.replyTo) : null;
         this.sql.exec(
-          "INSERT INTO messages (id, channel, user_id, kind, text, ts, attachments, reply_to) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-          id, channel, u.id, kind, text, ts, attachments.length ? JSON.stringify(attachments) : null, replyTo,
+          "INSERT INTO messages (id, channel, user_id, kind, text, ts, attachments, reply_to, sticker) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          id, channel, u.id, kind, text, ts, attachments.length ? JSON.stringify(attachments) : null, replyTo, sticker ? JSON.stringify(sticker) : null,
         );
         for (const a of attachments) this.sql.exec("UPDATE media SET channel = ? WHERE id = ?", channel, a.id);
         this.markRead(u, channel, ts); // sending counts as reading
         if (kind === "text" && /https?:\/\//.test(text)) this.ctx.waitUntil(this.addPreview(id, channel, text));
-        this.pushForMessage(u, { channel, text, kind, attachments, replyTo: replyTo ? this.replyPreview(replyTo) : null });
-        this.sendTo(channel, { type: "message", message: { id, channel, userId: u.id, kind, text, ts, edited: null, reactions: {}, attachments, replyTo: replyTo ? this.replyPreview(replyTo) : null, pinned: false } });
+        this.pushForMessage(u, { channel, text: sticker ? `sent a sticker: ${sticker.name}` : text.replace(CUSTOM_EMOJI_RE, ":$1:"), kind, attachments, replyTo: replyTo ? this.replyPreview(replyTo) : null });
+        this.sendTo(channel, { type: "message", message: { id, channel, userId: u.id, kind, text, ts, edited: null, reactions: {}, attachments, replyTo: replyTo ? this.replyPreview(replyTo) : null, pinned: false, sticker } });
         if (++this.inserts % 200 === 0) this.prune(channel);
         return;
       }
@@ -1885,9 +1951,10 @@ export class Hub extends DurableObject {
       case "edit": {
         const row = this.one("SELECT * FROM messages WHERE id = ?", String(d.id ?? ""));
         if (!row || row.user_id !== u.id || row.kind !== "text" || !this.canRead(u, row.channel)) return;
-        const text = clean(d.text, u.turbo_since ? MAX_TEXT_TURBO : MAX_TEXT);
+        let text = clean(d.text, u.turbo_since ? MAX_TEXT_TURBO : MAX_TEXT);
         if (!text || text === row.text) return;
         if (!this.staffHere(u, row.channel) && findBlockedWord(text, this.wordFilterFor(row.channel))) return err("that edit has a word that's blocked here 🚫");
+        text = this.gateEmoji(u, text, row.channel);
         const edited = Date.now();
         this.sql.exec("UPDATE messages SET text = ?, edited = ? WHERE id = ?", text, edited, row.id);
         this.sendTo(row.channel, { type: "message_update", message: this.message({ ...row, text, edited }) });
@@ -1904,8 +1971,11 @@ export class Hub extends DurableObject {
       case "react": {
         const row = this.one("SELECT * FROM messages WHERE id = ?", String(d.id ?? ""));
         const emoji = String(d.emoji ?? "");
-        if (!row || !emoji || emoji.length > 16 || /[\s<>]/.test(emoji)) return;
+        const custom = emoji.match(/^<:([A-Za-z0-9_]{2,32}):([A-Za-z0-9_-]{8,40})>$/);
+        if (!row || !emoji || (!custom && (emoji.length > 16 || /[\s<>]/.test(emoji)))) return;
         if (!this.canSend(u, row.channel)) return;
+        const already = (JSON.parse(row.reactions)[emoji] || []).length > 0; // joining an existing reaction is always fine
+        if (custom && !already && !this.canUseEmoji(u, custom[2], row.channel)) return err("emoji from other servers need TMC Turbo ⚡");
         const reactions = JSON.parse(row.reactions);
         const who = reactions[emoji] || [];
         const i = who.indexOf(u.id);
@@ -2319,6 +2389,8 @@ export class Hub extends DurableObject {
         this.sql.exec("DELETE FROM server_members WHERE server_id = ?", s.id);
         this.sql.exec("DELETE FROM member_roles WHERE server_id = ?", s.id);
         this.sql.exec("DELETE FROM server_roles WHERE server_id = ?", s.id);
+        for (const e of this.all("SELECT id FROM server_emoji WHERE server_id = ?", s.id)) this.deleteMedia(e.id);
+        this.sql.exec("DELETE FROM server_emoji WHERE server_id = ?", s.id);
         if (s.icon) this.deleteMedia(s.icon);
         this.sql.exec("DELETE FROM servers WHERE id = ?", s.id);
         this.pushServer(s.id, members);

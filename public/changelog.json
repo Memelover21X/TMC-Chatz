@@ -1,6 +1,17 @@
 {
   "releases": [
     {
+      "version": "2.6.0",
+      "name": "Emote",
+      "date": "December 2026",
+      "items": [
+        "Custom server emoji: owners and mods add up to 50 per server, then anyone types :name: or picks them from the new Server tab",
+        "Stickers: up to 20 big pictures per server, sent from the Stickers tab",
+        "React with custom emoji, and messages that are just emoji show them big",
+        "TMC Turbo perk: use your servers' emoji and stickers everywhere, in other servers, DMs and #globals"
+      ]
+    },
+    {
       "version": "2.5.0",
       "name": "Megaphone",
       "date": "December 2026",
