@@ -1,6 +1,15 @@
 {
   "releases": [
     {
+      "id": "2026-12-09-new-you-tab",
+      "name": "New You Tab",
+      "date": "9 December 2026",
+      "items": [
+        "The You tab on phones is laid out like Discord's: your profile up top with your custom status as a thought bubble, Main and Activity tabs, and a floating bar for Turbo, Alerts, What's New and Settings",
+        "Tap your picture on the You tab to change your status"
+      ]
+    },
+    {
       "id": "2026-12-09-version-rules",
       "name": "Version Rules",
       "date": "9 December 2026",

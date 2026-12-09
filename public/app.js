@@ -4825,6 +4825,8 @@ def tmc():
       tab("you", "user", "You", 0, false));
   }
   /** the You tab: your profile, status and shortcuts into settings */
+  // the You tab, laid out like Discord's: profile up top, Main / Activity tabs, and a floating bar for Turbo & Settings
+  let youTab = "main";
   function renderYou() {
     const me = S.me;
     if (!me) return;
@@ -4834,28 +4836,46 @@ def tmc():
       h("span", { class: `status-dot ${st === "invisible" ? "offline" : st}` }),
       h("span", { class: "you-text" }, STATUS_INFO[st].label, STATUS_INFO[st].sub ? h("small", { text: STATUS_INFO[st].sub }) : null),
       me.status === st ? ic("check", "you-tick") : null);
+    const badges = badgesOf(me);
+    const tab = (id, label) => h("button", { class: "you-tab" + (youTab === id ? " active" : ""), role: "tab", "aria-selected": String(youTab === id),
+      onclick: () => { youTab = id; renderYou(); } }, label);
+    const main = [
+      h("div", { class: "you-card2" }, h("div", { class: "you-card-label", text: "Status" }),
+        h("div", { class: "you-group flat" }, ...["online", "idle", "dnd", "invisible"].map(status))),
+      h("div", { class: "you-card2" }, h("div", { class: "you-card-label", text: "About Me" }),
+        me.bio ? h("div", { class: "you-bio" }, ...formatText(me.bio)) : h("button", { class: "you-empty", onclick: () => openSettings("profile"), text: "Tell people about yourself: add a bio" })),
+      h("div", { class: "you-card2" }, h("div", { class: "you-card-label", text: "Member Since" }),
+        h("div", { class: "you-since" }, ic("calendar"), h("span", { text: dateFmt.format(new Date(me.createdAt)) }))),
+    ];
+    const activity = [
+      h("div", { class: "you-card2" }, h("div", { class: "you-card-label", text: "Right Now" }),
+        me.activity
+          ? h("div", { class: "you-activity" }, h("div", { class: "you-act-ic" }, ic(me.activity.type === "listening" ? "music" : me.activity.type === "watching" ? "tv" : "gamepad")),
+              h("div", { class: "you-act-text" }, h("b", { text: activityText(me.activity) }), me.activity.details ? h("span", { class: "hint", text: me.activity.details }) : null))
+          : h("p", { class: "hint", text: "Nothing right now. Share what you're playing, listening to or watching." }),
+        h("div", { class: "you-group flat" }, row("zap", me.activity ? "Change Activity" : "Set an Activity", activityDialog))),
+    ];
     fill($("#you-view"),
-      h("div", { class: "you-card" },
-        h("div", { class: "pc-banner", style: bannerStyle(me) }),
-        h("div", { class: "you-head" },
-          h("button", { class: "you-av", title: "View Profile", onclick: (e) => showProfile(me.id, e.currentTarget) }, avatarEl(me, 80, myStatus())),
-          h("button", { class: "btn brand", onclick: () => openSettings("profile") }, ic("pencil"), "Edit Profile")),
-        h("div", { class: "you-names" },
+      h("div", { class: "you-top" },
+        h("div", { class: "you-banner", style: bannerStyle(me) }),
+        h("div", { class: "you-head2" },
+          h("button", { class: "you-av", title: "Set your status", onclick: (e) => { e.stopPropagation(); openStatusMenu(e.currentTarget); } }, avatarEl(me, 84, myStatus())),
+          // the custom status, as a thought bubble next to your picture (like Discord)
+          h("button", { class: "you-bubble" + (me.customStatus ? "" : " empty"), title: "Set a custom status", onclick: customStatusDialog },
+            h("span", { class: "dot1" }), h("span", { class: "dot2" }), h("span", { class: "bubble-text", text: me.customStatus || "+ Add a status" }))),
+        h("div", { class: "you-names2" },
           h("div", { class: "you-name" }, styledName(me), me.turbo ? h("span", { class: "turbo-mini", title: "TMC Turbo", text: "⚡" }) : null),
-          h("div", { class: "you-user", text: me.username }))),
-      h("div", { class: "section-label you-label", text: "Status" }),
-      h("div", { class: "you-group" },
-        ...["online", "idle", "dnd", "invisible"].map(status),
-        row("message", me.customStatus ? `“${me.customStatus}”` : "Set a Custom Status", customStatusDialog),
-        row("zap", me.activity ? activityText(me.activity) : "Set an Activity", activityDialog)),
-      h("div", { class: "section-label you-label", text: "Settings" }),
-      h("div", { class: "you-group" },
-        row("user", "My Account", () => openSettings("account")),
-        row("shield", "Privacy & Safety", () => openSettings("privacy")),
-        row("palette", "Appearance", () => openSettings("appearance")),
-        row("bell", "Notifications", () => openSettings("notifications")),
-        row("zap", me.turbo ? "TMC Turbo" : "Get TMC Turbo", () => openSettings("turbo")),
-        row("settings", "All Settings", () => openSettings())));
+          h("div", { class: "you-sub" }, h("span", { text: me.username }), me.pronouns ? h("span", { text: ` • ${me.pronouns}` }) : null,
+            badges.length ? h("span", { class: "you-badges" }, ...badges.map(([e, t]) => h("span", { title: t, text: e }))) : null)),
+        h("button", { class: "btn brand you-edit", onclick: () => openSettings("profile") }, ic("pencil"), "Edit Profile")),
+      h("div", { class: "you-tabs", role: "tablist" }, tab("main", "Main"), tab("activity", "Activity")),
+      h("div", { class: "you-pane" }, ...(youTab === "main" ? main : activity)),
+      // the floating bar: like Discord's Quests / Shop / Nitro / Settings
+      h("nav", { class: "you-dock", "aria-label": "More" },
+        h("button", { class: "you-dock-btn turbo", onclick: () => openSettings("turbo") }, ic("zap"), h("span", { text: "Turbo" })),
+        h("button", { class: "you-dock-btn", onclick: () => openSettings("notifications") }, ic("bell"), h("span", { text: "Alerts" })),
+        h("button", { class: "you-dock-btn", onclick: () => openSettings("whatsnew") }, ic("sparkles"), h("span", { text: "What's New" })),
+        h("button", { class: "you-dock-btn", onclick: () => openSettings() }, ic("settings"), h("span", { text: "Settings" }))));
   }
   $("#bottom-tabs").addEventListener("contextmenu", (e) => e.preventDefault());
   // rotating or resizing between phone and desktop layouts
