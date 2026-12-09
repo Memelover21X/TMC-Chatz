@@ -308,6 +308,11 @@ const SCHEMA = [
      created_at INTEGER NOT NULL,
      last_error TEXT,
      last_error_at INTEGER)`,
+  `CREATE TABLE IF NOT EXISTS bot_timers (
+     bot_id TEXT NOT NULL,
+     idx INTEGER NOT NULL,
+     next_at INTEGER NOT NULL,
+     PRIMARY KEY (bot_id, idx))`,
   `CREATE TABLE IF NOT EXISTS bot_store (
      bot_id TEXT NOT NULL,
      key TEXT NOT NULL,
@@ -359,7 +364,10 @@ const ADDED_COLUMNS = [
   ["messages", "forwarded", "TEXT"],
   ["messages", "webhook", "TEXT"],
   ["media", "r2_key", "TEXT"],
-  ["servers", "automod", "TEXT"], // AutoMod rules (JSON), see cleanAutomod()
+  ["servers", "automod", "TEXT"],
+  ["bots", "avatar", "TEXT"], // media id
+  ["bots", "timezone", "TEXT"], // for "every day at 9:00"
+  ["messages", "buttons", "TEXT"], // a bot message's buttons (JSON list of labels) // AutoMod rules (JSON), see cleanAutomod()
   ["server_members", "invite_code", "TEXT"], // which invite they joined with // the file lives in R2 under this key (copies share it); null = still in the database // {id, name, avatar}: posted by a server webhook (user_id is "wh:<id>") // {userId, ts, from} for a forwarded message
   ["media", "name", "TEXT"], // the file's name, for files that aren't pictures or sounds
   ["users", "activity", "TEXT"], // {type: playing | listening | watching, name, details, since, auto}
@@ -427,6 +435,28 @@ on command "hello" {
   reply "Hi {user.name}! 👋"
 }
 `;
+/** a real IANA time zone, or UTC */
+function cleanTimeZone(tz) {
+  try { new Intl.DateTimeFormat("en-GB", { timeZone: String(tz) }); return String(tz).slice(0, 64); } catch { return "UTC"; }
+}
+function zoneParts(t, tz) {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: tz, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", weekday: "short" })
+    .formatToParts(new Date(t)).map((x) => [x.type, x.value]));
+  return { y: +parts.year, m: +parts.month, d: +parts.day, hh: +parts.hour % 24, mm: +parts.minute, wd: ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].indexOf(parts.weekday) };
+}
+const zoneOffset = (t, tz) => { const p = zoneParts(t, tz); return Date.UTC(p.y, p.m - 1, p.d, p.hh, p.mm) - Math.floor(t / 60_000) * 60_000; };
+/** the next time it's HH:MM (on that weekday, if given) in a time zone, after `from` */
+function nextZoned(at, weekday, tz, from) {
+  const [hh, mm] = at.split(":").map(Number);
+  for (let k = 0; k < 9; k++) {
+    const p = zoneParts(from + k * 86_400_000, tz);
+    const local = Date.UTC(p.y, p.m - 1, p.d, hh, mm);
+    let t = local - zoneOffset(local, tz);
+    t = local - zoneOffset(t, tz); // second pass: right across clock changes
+    if (t > from + 1000 && (weekday == null || zoneParts(t, tz).wd === weekday)) return t;
+  }
+  return from + 86_400_000;
+}
 /** an address bots can send events to: https, and a public host (not this machine or a home network) */
 function botEventsUrl(raw) {
   const v = String(raw ?? "").trim();
@@ -1012,7 +1042,8 @@ export class Hub extends DurableObject {
   async scheduleAlarm() {
     const next = this.one("SELECT MIN(starts_at) AS t FROM server_events WHERE reminded = 0")?.t;
     const more = this.nextScheduled ? this.nextScheduled() : null;
-    const when = [next, more].filter((t) => t != null).sort((a, b) => a - b)[0];
+    const timers = this.one("SELECT MIN(next_at) AS t FROM bot_timers")?.t ?? null;
+    const when = [next, more, timers].filter((t) => t != null).sort((a, b) => a - b)[0];
     if (when == null) return;
     const current = await this.ctx.storage.getAlarm();
     if (!current || current > when) await this.ctx.storage.setAlarm(Math.max(Date.now() + 1000, when));
@@ -1028,6 +1059,7 @@ export class Hub extends DurableObject {
       if (people.length) await this.pushTo(people, { kind: "event", title: `📅 ${e.title} is starting`, body: `in ${sv?.name || "your server"}${e.location ? ` · ${e.location}` : ""}`, tag: `event:${e.id}`, url: e.channel ? `/#${encodeURIComponent(e.channel)}` : "/" });
     }
     if (this.runScheduled) await this.runScheduled(now);
+    await this.runBotTimers(now).catch((e) => console.error("bot timers", e));
     await this.scheduleAlarm();
   }
   timedOutUntil(serverId, userId) {
@@ -1145,6 +1177,7 @@ export class Hub extends DurableObject {
       categories: this.all("SELECT id, name FROM server_categories WHERE server_id = ? ORDER BY position", s.id),
       welcome: this.welcomeOf(s.id),
       events: this.eventsOf(s.id),
+      botCommands: this.botCommandsOf(s.id),
       acceptedRules: forUser ? !this.mustAccept(s.id, forUser) : true,
       timeouts: Object.fromEntries(this.all("SELECT user_id, timeout_until FROM server_members WHERE server_id = ? AND timeout_until > ?", s.id, Date.now()).map((r) => [r.user_id, r.timeout_until])),
       roles,
@@ -1506,6 +1539,7 @@ export class Hub extends DurableObject {
       thread: this.threadOf(row.id),
       forwarded: row.forwarded ? JSON.parse(row.forwarded) : null,
       webhook: row.webhook ? JSON.parse(row.webhook) : null,
+      buttons: row.buttons ? JSON.parse(row.buttons) : null,
     };
   }
 
@@ -1878,6 +1912,8 @@ export class Hub extends DurableObject {
     if (em && method === "DELETE" && em[2]) return this.deleteEmoji(u, em[1], em[2]);
     const icon = path.match(/^\/api\/servers\/([A-Za-z0-9_-]{1,40})\/icon$/);
     if (icon && (method === "POST" || method === "DELETE")) return this.serverIcon(req, u, icon[1], method);
+    const botAv = path.match(/^\/api\/bots\/([A-Za-z0-9_-]{8,40})\/avatar$/);
+    if (botAv && (method === "POST" || method === "DELETE")) return this.botAvatar(req, u, botAv[1], method);
     const hookAv = path.match(/^\/api\/webhooks\/([A-Za-z0-9_-]{8,40})\/avatar$/);
     if (hookAv && (method === "POST" || method === "DELETE")) return this.webhookAvatar(req, u, hookAv[1], method);
     if (path === "/api/me" && method === "GET") return json(this.privateUser(u));
@@ -2606,6 +2642,7 @@ export class Hub extends DurableObject {
   // ---------- bots (TMC Script and the Bot API) ----------
   botView(b) {
     return { id: b.id, name: b.name, script: b.script, enabled: !!b.enabled, prefix: b.prefix, eventsUrl: b.events_url || "", hasToken: !!b.token_hash,
+      avatar: b.avatar ? `/api/media/${b.avatar}` : null, timezone: b.timezone || "UTC",
       createdBy: b.created_by, createdAt: b.created_at, lastError: b.last_error, lastErrorAt: b.last_error_at };
   }
   botsOf(serverId) {
@@ -2636,17 +2673,19 @@ export class Hub extends DurableObject {
     for (const [k, v] of Object.entries(store)) this.sql.exec("INSERT OR REPLACE INTO bot_store (bot_id, key, value) VALUES (?, ?, ?)", botId, k, JSON.stringify(v));
   }
   botAuthor(b) {
-    return JSON.stringify({ id: b.id, name: b.name, avatar: null, bot: true });
+    return JSON.stringify({ id: b.id, name: b.name, avatar: b.avatar ? `/api/media/${b.avatar}` : null, bot: true });
   }
   /** a bot posts a message (its posts never set off other bots) */
-  botPost(b, channel, text, replyTo = null) {
+  botPost(b, channel, text, replyTo = null, extra = {}) {
     text = clean(text, MAX_TEXT);
-    if (!text) return null;
-    if (findBlockedWord(text, this.wordFilterFor(channel))) return null;
+    const card = extra.card ? { site: b.name, title: oneLine(extra.card.title ?? "", 256), description: text, color: HEX.test(String(extra.card.color || "")) ? extra.card.color : "#6f7cff", card: true } : null;
+    const buttons = Array.isArray(extra.buttons) ? [...new Set(extra.buttons.map((x) => oneLine(x, 40)).filter(Boolean))].slice(0, 5) : [];
+    if (!text && !card?.title) return null;
+    if (findBlockedWord(`${card?.title || ""} ${text}`, this.wordFilterFor(channel))) return null;
     const ts = Date.now();
     const id = `${ts.toString(36)}${b64url(randomBytes(6))}`;
-    this.sql.exec("INSERT INTO messages (id, channel, user_id, kind, text, ts, reply_to, webhook) VALUES (?, ?, ?, 'text', ?, ?, ?, ?)",
-      id, channel, `bot:${b.id}`, text, ts, replyTo, this.botAuthor(b));
+    this.sql.exec("INSERT INTO messages (id, channel, user_id, kind, text, ts, reply_to, webhook, embed, buttons) VALUES (?, ?, ?, 'text', ?, ?, ?, ?, ?, ?)",
+      id, channel, `bot:${b.id}`, card ? "" : text, ts, replyTo, this.botAuthor(b), card ? JSON.stringify(card) : null, buttons.length ? JSON.stringify(buttons) : null);
     if (/https?:\/\//.test(text)) this.ctx.waitUntil(this.addPreview(id, channel, text));
     const msg = this.message(this.one("SELECT * FROM messages WHERE id = ?", id));
     this.sendTo(channel, { type: "message", message: msg });
@@ -2680,10 +2719,12 @@ export class Hub extends DurableObject {
     let changedServer = false;
     for (const a of actions.slice(0, BOT_LIMITS.actions + 20)) {
       if (!a || typeof a !== "object") continue;
-      if (a.type === "reply" && ev.channel) this.botPost(b, ev.channel, a.text, ev.messageId || null);
+      if (a.type === "reply" && ev.channel) this.botPost(b, ev.channel, a.text, ev.messageId || null, a);
       else if (a.type === "send") {
         const ch = this.botChannel(b.server_id, a.channel);
-        if (ch) this.botPost(b, ch, a.text);
+        if (ch) this.botPost(b, ch, a.text, null, a);
+      } else if (a.type === "tell" && ev.userId) {
+        this.notify(ev.userId, { type: "bot_tell", bot: b.name, avatar: b.avatar ? `/api/media/${b.avatar}` : null, text: clean(a.text, 500) });
       } else if (a.type === "react" && ev.messageId) this.botReact(b, ev.messageId, a.emoji);
       else if (a.type === "delete" && ev.messageId) {
         const row = this.one("SELECT * FROM messages WHERE id = ?", ev.messageId);
@@ -2713,6 +2754,7 @@ export class Hub extends DurableObject {
     const u = e.user;
     const ev = {
       type: e.type, channel: e.channel || null, messageId: e.messageId || null, userId: u?.id || null, text: e.text || "",
+      button: e.button || null, emoji: e.emoji || null, index: e.index ?? null,
       channelName: e.channel ? this.one("SELECT name FROM server_channels WHERE id = ?", (e.channel.startsWith("t:") ? this.baseOf(e.channel) : e.channel).slice(3))?.name || "" : "",
       user: u ? { id: u.id, username: u.username, name: u.display_name || u.username, staff: this.isServerStaff(serverId, u.id),
         roles: this.all("SELECT r.name FROM member_roles m JOIN server_roles r ON r.id = m.role_id WHERE m.server_id = ? AND m.user_id = ?", serverId, u.id).map((r) => r.name) } : null,
@@ -2730,9 +2772,14 @@ export class Hub extends DurableObject {
     if (!bots.length) return;
     this.botRuns ??= new Map();
     const now = Date.now();
-    for (const b of bots) {
+    for (const b of bots) await this.runOneBot(b, serverId, e);
+  }
+  async runOneBot(b, serverId, e) {
+    {
+      const now = Date.now();
+      this.botRuns ??= new Map();
       const runs = (this.botRuns.get(b.id) || []).filter((t) => t > now - 60_000);
-      if (runs.length >= BOT_RUNS_PER_MINUTE) continue; // busy: skip rather than pile up
+      if (runs.length >= BOT_RUNS_PER_MINUTE) return; // busy: skip rather than pile up
       runs.push(now);
       this.botRuns.set(b.id, runs);
       const ev = this.botEvent(b, serverId, e);
@@ -2750,8 +2797,44 @@ export class Hub extends DurableObject {
         this.applyBotActions(b, ev, all.filter((a) => a.type !== "save"));
         if (error) this.botError(b, error);
       }
-      if (b.events_url && b.signing_secret) await this.sendBotEvent(b, ev);
+      if (b.events_url && b.signing_secret && ev.type !== "every") await this.sendBotEvent(b, ev);
     }
+  }
+  // ---------- scheduled bot blocks ("on every day at 9:00") ----------
+  resetBotTimers(b) {
+    this.sql.exec("DELETE FROM bot_timers WHERE bot_id = ?", b.id);
+    if (!b.enabled) return;
+    const now = Date.now();
+    this.botHandlers(b).forEach((h, i) => {
+      if (h.event !== "every") return;
+      const next = h.every.daily ? nextZoned(h.every.at, h.every.weekday, cleanTimeZone(b.timezone || "UTC"), now) : now + h.every.ms;
+      this.sql.exec("INSERT INTO bot_timers (bot_id, idx, next_at) VALUES (?, ?, ?)", b.id, i, next);
+    });
+    this.ctx.waitUntil(this.scheduleAlarm());
+  }
+  async runBotTimers(now) {
+    for (const t of this.all("SELECT * FROM bot_timers WHERE next_at <= ? LIMIT 50", now + 5_000)) {
+      const b = this.one("SELECT * FROM bots WHERE id = ?", t.bot_id);
+      const h = b && b.enabled ? this.botHandlers(b)[t.idx] : null;
+      if (!h || h.event !== "every") { this.sql.exec("DELETE FROM bot_timers WHERE bot_id = ? AND idx = ?", t.bot_id, t.idx); continue; }
+      const next = h.every.daily ? nextZoned(h.every.at, h.every.weekday, cleanTimeZone(b.timezone || "UTC"), now) : Math.max(now, t.next_at) + h.every.ms;
+      this.sql.exec("UPDATE bot_timers SET next_at = ? WHERE bot_id = ? AND idx = ?", next, t.bot_id, t.idx);
+      await this.runOneBot(b, b.server_id, { type: "every", index: t.idx });
+    }
+  }
+  /** commands for the "!" suggestions in the message box (with the comment above each, if any) */
+  botCommandsOf(serverId) {
+    const out = [];
+    for (const b of this.all("SELECT id, name, prefix, script, avatar FROM bots WHERE server_id = ? AND enabled = 1", serverId)) {
+      const lines = b.script.split("\n");
+      lines.forEach((line, i) => {
+        const m = line.match(/^\s*on\s+command\s+["'“]([^"'”]{1,32})["'”]/i);
+        if (!m) return;
+        const prev = (lines[i - 1] || "").match(/^\s*\/\/\s*(.{1,80})/);
+        out.push({ bot: b.name, botId: b.id, prefix: b.prefix, name: m[1].replace(/^[!/]/, "").toLowerCase(), desc: prev ? prev[1].trim() : "", avatar: b.avatar ? `/api/media/${b.avatar}` : null });
+      });
+    }
+    return out.slice(0, 100);
   }
   /** POST the event to the bot's program; it can answer with {reply} or {actions: [...]} */
   async sendBotEvent(b, ev) {
@@ -2783,6 +2866,27 @@ export class Hub extends DurableObject {
     if (out && Array.isArray(out.actions)) actions.push(...out.actions.slice(0, BOT_LIMITS.actions));
     const fresh = this.one("SELECT * FROM bots WHERE id = ?", b.id);
     if (fresh && fresh.enabled) this.applyBotActions(fresh, ev, actions.slice(0, BOT_LIMITS.actions));
+  }
+
+  async botAvatar(req, u, id, method) {
+    const b = this.one("SELECT * FROM bots WHERE id = ?", id);
+    if (!b || !this.isServerStaff(b.server_id, u.id)) fail(403, "only the server owner and mods can change bots");
+    if (method === "DELETE") {
+      if (b.avatar) this.deleteMedia(b.avatar);
+      this.sql.exec("UPDATE bots SET avatar = NULL WHERE id = ?", b.id);
+    } else {
+      const buf = await req.arrayBuffer();
+      if (buf.byteLength > MAX_UPLOAD) fail(413, "that image is too big (max 1.5 MB)");
+      const mime = sniffImage(new Uint8Array(buf, 0, Math.min(16, buf.byteLength)));
+      if (!mime) fail(415, "that doesn't look like a JPG, PNG, WebP or GIF");
+      const mediaId = randomId();
+      this.sql.exec("INSERT INTO media (id, user_id, mime, data, created) VALUES (?, ?, ?, ?, ?)", mediaId, u.id, mime, buf, Date.now());
+      if (b.avatar) this.deleteMedia(b.avatar);
+      this.sql.exec("UPDATE bots SET avatar = ? WHERE id = ?", mediaId, b.id);
+    }
+    this.notifyBots(b.server_id);
+    this.pushServer(b.server_id);
+    return json({ ok: true });
   }
 
   /** the Bot API: for bots written in any language */
@@ -2822,7 +2926,8 @@ export class Hub extends DurableObject {
       const ch = this.botChannel(b.server_id, body.channel);
       if (!ch) fail(404, "no such text channel in this bot's server");
       const replyTo = body.replyTo && this.one("SELECT id FROM messages WHERE id = ? AND channel = ?", String(body.replyTo), ch) ? String(body.replyTo) : null;
-      const msg = this.botPost(b, ch, String(body.content ?? body.text ?? ""), replyTo);
+      const msg = this.botPost(b, ch, String(body.content ?? body.text ?? ""), replyTo,
+        { card: body.card && typeof body.card === "object" ? { title: body.card.title, color: body.card.color } : null, buttons: Array.isArray(body.buttons) ? body.buttons : null });
       if (!msg) fail(400, "the message is empty or has a blocked word");
       return json(msg);
     }
@@ -3366,6 +3471,11 @@ export class Hub extends DurableObject {
         if (Object.keys(reactions).length > 20) return err("that's enough reactions on one message 😅");
         this.sql.exec("UPDATE messages SET reactions = ? WHERE id = ?", JSON.stringify(reactions), row.id);
         this.sendTo(row.channel, { type: "reactions", id: row.id, channel: row.channel, reactions });
+        // reaction roles: reacting to a bot's message wakes that bot
+        if (row.user_id.startsWith("bot:") && row.user_id !== "bot:automod") {
+          const b = this.one("SELECT * FROM bots WHERE id = ? AND enabled = 1", row.user_id.slice(4));
+          if (b) this.ctx.waitUntil(this.runOneBot(b, b.server_id, { type: i >= 0 ? "unreaction" : "reaction", emoji, user: u, channel: row.channel, messageId: row.id }).catch((e) => console.error("bots", e)));
+        }
         return;
       }
 
@@ -3989,10 +4099,26 @@ export class Hub extends DurableObject {
         if (this.one("SELECT COUNT(*) AS n FROM bots WHERE server_id = ?", sid).n >= MAX_BOTS_PER_SERVER) return err(`servers can have up to ${MAX_BOTS_PER_SERVER} bots`);
         const id = randomId();
         const name = oneLine(d.name ?? "", 32) || "Helper Bot";
-        this.sql.exec("INSERT INTO bots (id, server_id, name, script, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?)", id, sid, name, STARTER_BOT, u.id, Date.now());
+        this.sql.exec("INSERT INTO bots (id, server_id, name, script, created_by, created_at, timezone) VALUES (?, ?, ?, ?, ?, ?, ?)", id, sid, name, STARTER_BOT, u.id, Date.now(), cleanTimeZone(d.timezone || "UTC"));
+        this.pushServer(sid);
         this.audit(sid, u.id, "bot_create", null, { name });
         this.notifyBots(sid);
         ws.send(JSON.stringify({ type: "bot_created", serverId: sid, id }));
+        return;
+      }
+      case "bot_button": {
+        const row = this.one("SELECT * FROM messages WHERE id = ?", String(d.id ?? ""));
+        const label = String(d.label ?? "");
+        if (!row || !row.user_id.startsWith("bot:") || !row.buttons || !JSON.parse(row.buttons).includes(label)) return;
+        if (!this.canSend(u, row.channel)) return err("you can't use that here");
+        this.buttonHits ??= new Map();
+        const last = this.buttonHits.get(u.id) || 0;
+        if (Date.now() - last < 800) return;
+        this.buttonHits.set(u.id, Date.now());
+        const b = this.one("SELECT * FROM bots WHERE id = ? AND enabled = 1", row.user_id.slice(4));
+        if (!b) return err("that bot is switched off");
+        await this.runOneBot(b, b.server_id, { type: "button", button: label, user: u, channel: row.channel, messageId: row.id });
+        ws.send(JSON.stringify({ type: "bot_button_done", id: row.id }));
         return;
       }
       case "bot_check": {
@@ -4029,6 +4155,9 @@ export class Hub extends DurableObject {
         if (!b || !this.isServerStaff(b.server_id, u.id)) return err("only the server owner and mods can change bots");
         if (d.type === "bot_delete") {
           this.sql.exec("DELETE FROM bots WHERE id = ?", b.id);
+          this.sql.exec("DELETE FROM bot_timers WHERE bot_id = ?", b.id);
+          if (b.avatar) this.deleteMedia(b.avatar);
+          this.ctx.waitUntil(Promise.resolve().then(() => this.pushServer(b.server_id)));
           this.sql.exec("DELETE FROM bot_store WHERE bot_id = ?", b.id);
           this.audit(b.server_id, u.id, "bot_delete", null, { name: b.name });
         } else if (d.type === "bot_token") {
@@ -4051,8 +4180,11 @@ export class Hub extends DurableObject {
             eventsUrl = botEventsUrl(d.eventsUrl);
             if (eventsUrl === undefined) return err("the events URL must be an https:// address on the public internet");
           }
-          this.sql.exec("UPDATE bots SET name = ?, prefix = ?, enabled = ?, script = ?, events_url = ?, last_error = CASE WHEN ? THEN NULL ELSE last_error END WHERE id = ?",
-            name, prefix, enabled, script, eventsUrl, "script" in d ? 1 : 0, b.id);
+          const timezone = "timezone" in d ? cleanTimeZone(d.timezone) : b.timezone;
+          this.sql.exec("UPDATE bots SET name = ?, prefix = ?, enabled = ?, script = ?, events_url = ?, timezone = ?, last_error = CASE WHEN ? THEN NULL ELSE last_error END WHERE id = ?",
+            name, prefix, enabled, script, eventsUrl, timezone, "script" in d ? 1 : 0, b.id);
+          this.resetBotTimers(this.one("SELECT * FROM bots WHERE id = ?", b.id));
+          this.pushServer(b.server_id); // the "!" command list
           if ("script" in d && script !== b.script) this.audit(b.server_id, u.id, "bot_update", null, { name });
           ws.send(JSON.stringify({ type: "bot_saved", id: b.id }));
         }

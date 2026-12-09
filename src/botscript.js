@@ -60,6 +60,8 @@ function tokenize(src) {
       push("str", s);
       continue;
     }
+    const time = src.slice(i).match(/^([01]?\d|2[0-3]):([0-5]\d)(?![0-9])/);
+    if (time) { push("time", `${time[1].padStart(2, "0")}:${time[2]}`); i += time[0].length; continue; }
     if (/[0-9]/.test(c)) {
       let n = "";
       while (i < src.length && /[0-9.]/.test(src[i])) n += src[i++];
@@ -101,6 +103,8 @@ export function parse(src) {
   const skipNl = () => { while (peek().type === "nl") p++; };
   const is = (type, value) => peek().type === type && (value === undefined || peek().value === value);
   const accept = (type, value) => (is(type, value) ? next() : null);
+  const word = (w) => (peek().type === "id" || peek().type === "kw") && String(peek().value).toLowerCase() === w;
+  const acceptWord = (...ws) => { for (const w of ws) if (word(w)) return next(); return null; };
   const expect = (type, value, what) => {
     if (is(type, value)) return next();
     const got = peek();
@@ -123,8 +127,32 @@ export function parse(src) {
       ev.command = name;
     } else if (accept("kw", "join")) {
       ev.event = "join";
+    } else if (acceptWord("button")) {
+      ev.event = "button";
+      ev.button = expect("str", undefined, 'the button\'s text in quotes, like on button "Get role"').value.trim().toLowerCase();
+    } else if (acceptWord("reaction", "unreaction")) {
+      ev.event = t[p - 1].value.toLowerCase();
+      ev.emoji = expect("str", undefined, 'an emoji in quotes, like on reaction "🎮"').value.trim();
+    } else if (acceptWord("every")) {
+      ev.event = "every";
+      const DAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
+      if (acceptWord("day")) ev.every = { daily: true, weekday: null };
+      else if (DAYS.some((d) => word(d))) ev.every = { daily: true, weekday: DAYS.indexOf(String(next().value).toLowerCase()) };
+      else {
+        const n = expect("num", undefined, 'how often, like "every 2 hours", "every day at 9:00" or "every monday at 18:00"').value;
+        const unit = acceptWord("minute", "minutes", "hour", "hours", "day", "days");
+        if (!unit) throw new ScriptError('write minutes, hours or days after the number', on.line);
+        const u = String(unit.value).toLowerCase();
+        const ms = n * (u.startsWith("minute") ? 60_000 : u.startsWith("hour") ? 3_600_000 : 86_400_000);
+        if (ms < 10 * 60_000) throw new ScriptError("scheduled blocks can run at most every 10 minutes", on.line);
+        ev.every = { ms };
+      }
+      if (ev.every.daily) {
+        if (!acceptWord("at")) throw new ScriptError('say when, like "every day at 9:00"', on.line);
+        ev.every.at = expect("time", undefined, "a time like 9:00 or 18:30").value;
+      }
     } else {
-      throw new ScriptError("after on, write message, command or join", peek().line);
+      throw new ScriptError("after on, write message, command, join, button, reaction or every", peek().line);
     }
     if (accept("kw", "in")) ev.channel = expect("chan", undefined, "a channel like #general").value;
     ev.body = block();
@@ -147,11 +175,12 @@ export function parse(src) {
     const tok = peek();
     const line = tok.line;
     const s = (o) => ({ ...o, line });
-    if (accept("kw", "reply")) return s({ k: "reply", value: expr() });
+    if (accept("kw", "reply")) return s({ k: "reply", ...postBody() });
     if (accept("kw", "send")) {
       const chan = expect("chan", undefined, "a channel like #general after send").value;
-      return s({ k: "send", channel: chan, value: expr() });
+      return s({ k: "send", channel: chan, ...postBody() });
     }
+    if (acceptWord("tell")) return s({ k: "tell", value: expr() });
     if (accept("kw", "react")) return s({ k: "react", value: expr() });
     if (accept("kw", "delete")) return s({ k: "delete" });
     if (accept("kw", "give") || accept("kw", "take")) {
@@ -179,6 +208,20 @@ export function parse(src) {
     }
     if (accept("kw", "stop")) return s({ k: "stop" });
     throw new ScriptError(`"${tok.value ?? tok.type}" isn't something a bot can do (try reply, send, react, delete, give role, set, save, if…)`, line);
+  }
+  /** reply "text"  |  reply card "Title" "Body" color "#hex"  …and optionally  buttons "A", "B" */
+  function postBody() {
+    const out = {};
+    if (acceptWord("card")) { out.card = true; out.title = expr(); out.value = expr(); }
+    else out.value = expr();
+    for (;;) {
+      if (acceptWord("color", "colour")) out.color = expr();
+      else if (acceptWord("buttons", "button")) {
+        out.buttons = [];
+        do out.buttons.push(expr()); while (accept("op", ","));
+        if (out.buttons.length > 5) throw new ScriptError("a message can have up to 5 buttons", peek().line);
+      } else return out;
+    }
   }
   function ifRest(line) {
     const cond = expr();
@@ -308,6 +351,9 @@ export function run(handlers, event, store) {
     if (h.event !== event.type) continue;
     if (h.channel && h.channel !== event.channelName) continue;
     if (h.event === "command" && h.command !== event.command) continue;
+    if (h.event === "button" && h.button !== String(event.button || "").trim().toLowerCase()) continue;
+    if ((h.event === "reaction" || h.event === "unreaction") && h.emoji !== event.emoji) continue;
+    if (h.event === "every" && handlers.indexOf(h) !== event.index) continue;
     const vars = new Map();
     const lookup = (name, line) => {
       tick(line);
@@ -348,12 +394,20 @@ export function run(handlers, event, store) {
       }
       return "";
     };
+    const post = (s) => {
+      const out = { text: str(evalE(s.value)).slice(0, LIMITS.text) };
+      if (s.card) out.card = { title: str(evalE(s.title)).slice(0, 256), color: s.color ? str(evalE(s.color)) : null };
+      else if (s.color) out.card = { title: "", color: str(evalE(s.color)) };
+      if (s.buttons) out.buttons = s.buttons.map((b) => str(evalE(b)).trim().slice(0, 40)).filter(Boolean);
+      return out;
+    };
     const exec = (list) => {
       for (const s of list) {
         tick(s.line);
         switch (s.k) {
-          case "reply": act({ type: "reply", text: str(evalE(s.value)).slice(0, LIMITS.text) }, s.line); break;
-          case "send": act({ type: "send", channel: s.channel, text: str(evalE(s.value)).slice(0, LIMITS.text) }, s.line); break;
+          case "reply": act({ type: "reply", ...post(s) }, s.line); break;
+          case "send": act({ type: "send", channel: s.channel, ...post(s) }, s.line); break;
+          case "tell": act({ type: "tell", text: str(evalE(s.value)).slice(0, 500) }, s.line); break;
           case "react": act({ type: "react", emoji: str(evalE(s.value)).trim() }, s.line); break;
           case "delete": act({ type: "delete" }, s.line); break;
           case "role": act({ type: s.give ? "give_role" : "take_role", role: str(evalE(s.value)) }, s.line); break;
@@ -410,6 +464,8 @@ function builtins(ev, name) {
     case "server": case "server.name": return ev.server?.name || "";
     case "server.members": return ev.server?.members || 0;
     case "command": return ev.command || "";
+    case "button": return ev.button || "";
+    case "emoji": return ev.emoji || "";
     case "args": return (ev.args || []).join(" ");
     case "args.count": return (ev.args || []).length;
   }

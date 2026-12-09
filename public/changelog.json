@@ -1,6 +1,19 @@
 {
   "releases": [
     {
+      "version": "4.4.0",
+      "name": "Bot Lab 2",
+      "date": "December 2026",
+      "items": [
+        "Bots can post cards and buttons: role buttons, polls, confirmations",
+        "Reaction roles: react to a bot's message to get a role, remove it to give it back",
+        "Scheduled bots: every day at 9:00, every Monday at 18:30, or every few hours, in your time zone",
+        "Command suggestions: type ! in a server and its bot commands pop up (Tab to fill in)",
+        "Bot profile pictures, and private notes from bots that only you can see",
+        "New Insert blocks: Role buttons, Reaction roles, Every day, Info card"
+      ]
+    },
+    {
       "version": "4.3.0",
       "name": "Shield",
       "date": "December 2026",

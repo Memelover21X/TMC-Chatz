@@ -258,6 +258,12 @@ Server owners and mods can add up to 5 bots per server in **Server Settings → 
   }
   ```
 
+  Bots can also post **cards** and **buttons** (`reply card "Title" "Text" buttons "Yes", "No"` with `on button "Yes"`),
+  send private notes (`tell "…"`), do **reaction roles** (`on reaction "🎮"` for reactions to the bot's messages), and
+  run on a **schedule** (`on every day at 9:00`, `on every monday at 18:30`, `on every 2 hours`) in the bot's time zone.
+  Commands show up as suggestions when people type `!` in the message box (a `// comment` above `on command` becomes
+  its description), and each bot can have its own picture.
+
 - **The Bot API**, for bots in any language: make a token in the bot's Developer section, then call
   `GET /api/bot/me`, `GET/POST /api/bot/messages` and `POST /api/bot/reactions` with `Authorization: Bot <token>`.
   Optionally set an **events URL**: every message and join in the server is POSTed there as JSON, signed with

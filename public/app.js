@@ -823,6 +823,18 @@
         renderInvites(m);
         if (m.created) { copyText(`${location.origin}/#invite/${m.created}`); toast("new invite link copied 🔗"); }
         break;
+      case "bot_tell": {
+        $("#bot-tell")?.remove();
+        const note = h("div", { id: "bot-tell", class: "bot-tell" },
+          avatarEl({ id: `bot:${m.bot}`, displayName: m.bot, avatar: m.avatar }, 32),
+          h("div", {}, h("div", { class: "bot-tell-head" }, h("b", { text: m.bot }), h("span", { class: "bot-tag", text: "BOT" }), h("span", { class: "hint", text: "only you can see this" })),
+            h("div", { class: "bot-tell-text" }, ...formatText(m.text))),
+          h("button", { class: "icon-btn", title: "Close", onclick: () => note.remove() }, ic("x")));
+        document.body.append(note);
+        setTimeout(() => note.isConnected && note.classList.add("leaving"), 7000);
+        setTimeout(() => note.remove(), 7600);
+        break;
+      }
       case "bots":
         S.bots.set(m.serverId, m.list);
         botsChanged(m.serverId);
@@ -2007,7 +2019,7 @@
         h("div", {}, h("b", { text: "Give your server a bot" }),
           h("p", { text: "Bots answer commands like !roll, welcome new members, hand out roles, keep chat tidy and count things. Write them in TMC Script (the Insert button writes the common parts for you), or connect a program in any language with the Bot API." }))),
       h("div", { class: "btn-row" },
-        h("button", { class: "btn brand", onclick: () => send({ type: "bot_create", serverId: sv.id, name: "Helper Bot" }) }, ic("plus"), "New Bot"),
+        h("button", { class: "btn brand", onclick: () => send({ type: "bot_create", serverId: sv.id, name: "Helper Bot", timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }) }, ic("plus"), "New Bot"),
         h("button", { class: "btn", onclick: () => botDocs() }, ic("book"), "Docs")),
       h("div", { id: "bot-list", class: "hook-list" }, h("p", { class: "hint", text: "loading…" })),
     ], [{ text: "Done", cls: "brand", run: () => { botsOpenFor = null; } }], { wide: true });
@@ -2024,6 +2036,8 @@
       const b = botOf(serverId, botEditing);
       if (!b) { botEditing = null; return botsDialog(sv); }
       $("#bot-error")?.replaceWith(botErrorEl(b));
+      const pic = $(".bot-pic");
+      if (pic && b.avatar && !pic.querySelector(`img[src="${b.avatar}"]`)) fill(pic, h("img", { src: b.avatar, alt: "" }), h("span", { class: "bot-pic-edit" }, ic("pencil")));
       renderBotDev();
       return;
     }
@@ -2031,7 +2045,7 @@
     if (!box || botsOpenFor !== serverId) return;
     const list = S.bots.get(serverId) || [];
     fill(box, ...list.map((b) => h("button", { class: "bot-row", onclick: () => botEditor(sv, b.id) },
-      h("div", { class: "bot-av" + (b.enabled ? "" : " off") }, ic("bot")),
+      b.avatar ? h("img", { class: "bot-av" + (b.enabled ? "" : " off"), src: b.avatar, alt: "" }) : h("div", { class: "bot-av" + (b.enabled ? "" : " off") }, ic("bot")),
       h("div", { class: "bot-row-text" },
         h("b", {}, b.name, " ", h("span", { class: "bot-tag", text: "BOT" })),
         h("span", { class: "hint", text: `${b.enabled ? "On" : "Off"} · commands start with ${b.prefix}${b.eventsUrl ? " · sends events to your program" : ""}` }),
@@ -2071,6 +2085,22 @@
     { id: "eightball", icon: "sparkles", label: "Magic 8-ball", desc: "A random answer from a list",
       fields: [["name", "Command", "8ball"], ["answers", "Answers (one per line)", "Yes!\nNo way\nMaybe 🤔\nAsk again later", "lines"]],
       code: (f) => `on command ${q(cmdName(f.name))} {\n  reply "🎱 " + pick(${String(f.answers || "Yes\nNo").split("\n").map((x) => x.trim()).filter(Boolean).slice(0, 20).map(q).join(", ")})\n}` },
+    { id: "rolebuttons", icon: "tag", label: "Role buttons", desc: "A card with buttons people press to get roles",
+      fields: [["name", "Command that posts it", "roles"], ["title", "Card title", "Pick your roles"], ["r1", "Button 1 gives role", "", "role"], ["r2", "Button 2 gives role (optional)", "", "role?"]],
+      code: (f) => {
+        const roles = [f.r1, f.r2].filter(Boolean);
+        return `// Posts a card with role buttons\non command ${q(cmdName(f.name))} {\n  reply card ${q(f.title)} "Press a button to get (or remove) a role." buttons ${roles.map(q).join(", ")}\n}\n` +
+          roles.map((r) => `on button ${q(r)} {\n  if user.has.${String(r).toLowerCase().replace(/[^a-z0-9_]/g, "_")} {\n    take role ${q(r)}\n    tell "Removed the ${String(r).replace(/"/g, "")} role"\n  } else {\n    give role ${q(r)}\n    tell "You've got the ${String(r).replace(/"/g, "")} role ✅"\n  }\n}`).join("\n");
+      } },
+    { id: "reactionroles", icon: "smile", label: "Reaction roles", desc: "React to the bot's message to get a role",
+      fields: [["name", "Command that posts it", "reactroles"], ["emoji", "Emoji", "🎮"], ["role", "Gives role", "", "role"]],
+      code: (f) => `// Posts the reaction-role message\non command ${q(cmdName(f.name))} {\n  reply card "Reaction roles" "React ${String(f.emoji).replace(/"/g, "")} to this message to get the ${String(f.role || "Member").replace(/"/g, "")} role. Remove your reaction to give it back."\n}\non reaction ${q(f.emoji)} {\n  give role ${q(f.role || "Member")}\n}\non unreaction ${q(f.emoji)} {\n  take role ${q(f.role || "Member")}\n}` },
+    { id: "daily", icon: "clock", label: "Every day", desc: "Post something at the same time every day",
+      fields: [["channel", "In channel", "#general", "channel"], ["time", "At (24-hour time)", "09:00"], ["text", "Message", "Good morning everyone ☀️"]],
+      code: (f) => `on every day at ${/^\d{1,2}:\d{2}$/.test(String(f.time).trim()) ? String(f.time).trim() : "9:00"} {\n  send #${String(f.channel || "general").replace(/^#/, "")} ${q(f.text)}\n}` },
+    { id: "card", icon: "book", label: "Info card", desc: "A command that shows a neat card (rules, links, FAQ)",
+      fields: [["name", "Command", "rules"], ["title", "Title", "Server rules"], ["body", "Text (one line each)", "1. Be kind\n2. No spam\n3. Have fun", "lines"], ["color", "Colour", "#6f7cff"]],
+      code: (f) => `// Shows the ${String(f.title || "info").replace(/"/g, "")} card\non command ${q(cmdName(f.name))} {\n  reply card ${q(f.title)} ${q(f.body)} color ${q(f.color || "#6f7cff")}\n}` },
     { id: "counter", icon: "plus", label: "Counter", desc: "Count something, remembered forever",
       fields: [["name", "Command", "cookie"], ["thing", "Thing being counted", "cookies"]],
       code: (f) => { const k = cmdName(f.name).replace(/-/g, "_"); return `on command ${q(cmdName(f.name))} {\n  save ${k}_count = saved.${k}_count + 1\n  reply "{user.name} added one! That's {saved.${k}_count} ${String(f.thing || "").replace(/"/g, "")} so far 🍪"\n}`; } },
@@ -2084,6 +2114,23 @@
     const name = h("input", { class: "input", maxlength: 32, value: b.name });
     const prefix = h("input", { class: "input bot-prefix", maxlength: 3, value: b.prefix, title: "What commands start with" });
     const on = h("input", { type: "checkbox", class: "switch", checked: b.enabled });
+    const zones = (() => { try { return Intl.supportedValuesOf("timeZone"); } catch { return ["UTC", "Europe/London", "America/New_York"]; } })();
+    const tz = h("select", { class: "input", title: "Used by \"every day at 9:00\"" }, ...[...new Set(["UTC", b.timezone, ...zones])].map((z) => h("option", { value: z, text: z.replace(/_/g, " "), selected: z === b.timezone })));
+    const pic = h("button", { class: "bot-pic", title: "Change the bot's picture", onclick: () => {
+      $("#file-pick")?.remove();
+      const inp = h("input", { type: "file", id: "file-pick", class: "hidden", accept: IMAGE_ACCEPT() });
+      document.body.append(inp);
+      inp.addEventListener("change", async () => {
+        const file = inp.files[0];
+        inp.remove();
+        if (!file) return;
+        try {
+          const blob = file.type === "image/gif" ? file : await cropImage(file, "icon");
+          if (blob) { await api(`/api/bots/${id}/avatar`, { method: "POST", raw: blob }); toast("bot picture updated 🖼️"); }
+        } catch (e) { toast(e.message); }
+      });
+      inp.click();
+    } }, b.avatar ? h("img", { src: b.avatar, alt: "" }) : ic("bot"), h("span", { class: "bot-pic-edit" }, ic("pencil")));
     const code = h("textarea", { class: "bot-code", spellcheck: false, autocapitalize: "off", autocomplete: "off", wrap: "off" });
     code.value = b.script;
     const gutter = h("div", { class: "bot-gutter" });
@@ -2106,7 +2153,9 @@
       const textChannels = (sv.channels || []).filter((c) => (c.type || "text") === "text");
       const inputs = blk.fields.map(([key, label, def, kind]) => {
         let el;
-        if (kind === "role") {
+        if (kind === "role?") {
+          el = h("select", { class: "input" }, h("option", { value: "", text: "(none)" }), ...roles.map((r) => h("option", { value: r.name, text: `@${r.name}` })));
+        } else if (kind === "role") {
           el = roles.length ? h("select", { class: "input" }, ...roles.map((r) => h("option", { value: r.name, text: `@${r.name}` }))) : h("input", { class: "input", placeholder: "Member (make roles in Server Settings)" });
         } else if (kind === "channel") {
           el = h("select", { class: "input" }, ...textChannels.map((c) => h("option", { value: c.name, text: `#${c.name}` })));
@@ -2135,10 +2184,11 @@
     const palette = h("div", { class: "bot-palette" }, ...BOT_BLOCKS.map((blk) => h("button", { class: "bot-chip", title: blk.desc, onclick: () => openBlock(blk) }, ic(blk.icon), blk.label)));
     const testText = h("input", { class: "input", placeholder: `try a message, like ${b.prefix}hello`, value: `${b.prefix}hello` });
     const testJoin = h("button", { class: "btn small-btn", onclick: () => send({ type: "bot_test", id, script: code.value, prefix: prefix.value, event: "join" }) }, "Pretend someone joined");
-    const save = () => send({ type: "bot_update", id, name: name.value, prefix: prefix.value, enabled: on.checked, script: code.value });
+    const save = () => send({ type: "bot_update", id, name: name.value, prefix: prefix.value, enabled: on.checked, script: code.value, timezone: tz.value });
     modal(`🤖 ${b.name}`, [
-      h("div", { class: "bot-top" }, field("Name", name), field("Commands start with", prefix),
+      h("div", { class: "bot-top" }, pic, field("Name", name), field("Commands start with", prefix),
         h("label", { class: "toggle-row bot-on" }, h("span", { class: "section-label", text: "On" }), on)),
+      h("div", { class: "bot-tz" }, field("Time zone (for \"every day at …\")", tz)),
       botErrorEl(b),
       h("div", { class: "bot-toolbar" }, h("span", { class: "field-label", text: "Insert" }), palette),
       insertPanel,
@@ -2184,7 +2234,9 @@
   function botTestResult(m) {
     const out = $("#bot-test-out");
     if (!out || m.id !== botEditing) return;
-    const say = { reply: (a) => ["message", `Replies: “${a.text}”`], send: (a) => ["send", `Posts in #${a.channel}: “${a.text}”`], react: (a) => ["smile", `Reacts ${a.emoji}`],
+    const extra = (a) => `${a.card ? ` [card: ${a.card.title || "untitled"}]` : ""}${a.buttons?.length ? ` [buttons: ${a.buttons.join(" · ")}]` : ""}`;
+    const say = { reply: (a) => ["message", `Replies: “${a.text}”${extra(a)}`], send: (a) => ["send", `Posts in #${a.channel}: “${a.text}”${extra(a)}`], react: (a) => ["smile", `Reacts ${a.emoji}`],
+      tell: (a) => ["lock", `Tells just them: “${a.text}”`],
       delete: () => ["trash", "Deletes the message"], give_role: (a) => ["shield", `Gives the role @${a.role}`], take_role: (a) => ["shield", `Takes the role @${a.role}`],
       timeout: (a) => ["clock", `Times them out for ${a.minutes} min`] };
     fill(out, ...m.actions.map((a) => { const [icon, text] = (say[a.type] || (() => ["bot", a.type]))(a); return h("div", { class: "bot-act" }, ic(icon), h("span", { text })); }),
@@ -2240,10 +2292,19 @@ on message contains "word"      …that has "word" in it
 on message starts with "hey"    …that starts with "hey"
 on message is "ping"            …that is exactly "ping"
 on join                         someone joins
+on button "Get role"            someone presses that button on the bot's message
+on reaction "🎮"                someone reacts 🎮 to one of the bot's messages
+on unreaction "🎮"              …and when they take the reaction off
+on every day at 9:00            every day (in the bot's time zone)
+on every monday at 18:30        once a week
+on every 2 hours                over and over (at least 10 minutes apart)
 add  in #channel  to only listen in one channel`),
       h("h4", { text: "What a bot can do" }),
       pre(`reply "text"            answer in the same channel
 send #channel "text"    post in another channel
+tell "text"             a note only that person sees
+reply card "Title" "Text" color "#ff5c6c"     a neat card
+reply "Pick one" buttons "Yes", "No"         add up to 5 buttons (use on button "Yes")
 react "😀"              react to the message
 delete                  delete the message (not staff's)
 give role "Name"        /  take role "Name"
@@ -2276,6 +2337,7 @@ time()  date()`),
 GET  ${origin}/api/bot/messages?channel=general&limit=50
      → recent messages (add &after=<message id> to get only newer ones)
 POST ${origin}/api/bot/messages   {"channel": "general", "content": "hi!", "replyTo": "<message id>"}
+     add "card": {"title": "…", "color": "#hex"} and/or "buttons": ["A", "B"]
 POST ${origin}/api/bot/reactions  {"message": "<message id>", "emoji": "👍"}`),
       h("h4", { text: "Python" }),
       pre(`import requests
@@ -3043,6 +3105,7 @@ def tmc():
       content.append(st);
     }
     if (m.embed) content.append(embedEl(m.embed));
+    if (m.buttons?.length) content.append(botButtonsEl(m));
 
     const reactions = h("div", { class: "reactions" });
     for (const [emoji, who] of Object.entries(m.reactions || {})) {
@@ -3521,7 +3584,23 @@ def tmc():
   }
 
   /** link preview card */
+  /** a bot's card: a title, text with formatting, and a coloured edge */
+  function cardEl(e) {
+    return h("div", { class: "embed-card bot-card", style: { borderLeftColor: e.color || "var(--brand)" } },
+      h("div", { class: "embed-text" },
+        e.title ? h("div", { class: "card-title", text: e.title }) : null,
+        e.description ? h("div", { class: "card-body" }, ...formatText(e.description)) : null));
+  }
+  function botButtonsEl(m) {
+    return h("div", { class: "bot-buttons" }, ...m.buttons.map((label) => h("button", { class: "bot-btn", onclick: (e) => {
+      const btn = e.currentTarget;
+      btn.classList.add("busy");
+      setTimeout(() => btn.classList.remove("busy"), 1200);
+      send({ type: "bot_button", id: m.id, label });
+    } }, label)));
+  }
   function embedEl(e) {
+    if (e.card) return cardEl(e);
     const ytId = e.video && /(^|\.)(youtube\.com|youtu\.be)$/i.test(safe(() => new URL(e.url).hostname, "")) ? youtubeId(e.url) : null;
     const open = { href: e.url, target: "_blank", rel: "noopener noreferrer nofollow" };
     const big = e.image && (e.large || e.video);
@@ -4091,7 +4170,53 @@ def tmc():
       if (mine) { e.preventDefault(); startEdit(mine.id); }
     }
   });
+  // ----- bot command suggestions: type ! (or the bot's prefix) in a server channel -----
+  const cmdPop = h("div", { id: "cmd-pop", class: "cmd-pop hidden", role: "listbox" });
+  $("#composer").before(cmdPop);
+  let cmdItems = [], cmdSel = 0;
+  function updateCmdPop() {
+    const sv = isServerChannel(S.channel) ? serverOfChannel(S.channel) : null;
+    const v = input.value;
+    const list = sv?.botCommands || [];
+    const m = list.length && !v.includes("\n") && !v.includes(" ") ? list.find((c) => v.startsWith(c.prefix)) : null;
+    if (!m) { cmdPop.classList.add("hidden"); cmdItems = []; return; }
+    const typed = v.slice(m.prefix.length).toLowerCase();
+    cmdItems = list.filter((c) => v.startsWith(c.prefix) && c.name.startsWith(typed)).slice(0, 8);
+    if (!cmdItems.length) { cmdPop.classList.add("hidden"); return; }
+    cmdSel = Math.min(cmdSel, cmdItems.length - 1);
+    fill(cmdPop, h("div", { class: "cmd-head", text: "Bot commands" }), ...cmdItems.map((c, i) => h("button", {
+      type: "button", class: "cmd-item" + (i === cmdSel ? " sel" : ""), onmousedown: (e) => { e.preventDefault(); pickCmd(i); },
+    }, c.avatar ? h("img", { class: "cmd-av", src: c.avatar, alt: "" }) : h("span", { class: "cmd-av" }, ic("bot")),
+      h("b", { text: `${c.prefix}${c.name}` }), h("span", { class: "cmd-desc", text: c.desc || "" }), h("span", { class: "cmd-bot", text: c.bot }))));
+    cmdPop.classList.remove("hidden");
+  }
+  function pickCmd(i) {
+    const c = cmdItems[i];
+    if (!c) return;
+    input.value = `${c.prefix}${c.name} `;
+    cmdPop.classList.add("hidden");
+    cmdItems = [];
+    input.focus();
+    autosize();
+  }
+  input.addEventListener("keydown", (e) => {
+    if (cmdPop.classList.contains("hidden") || !cmdItems.length) return;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault(); e.stopImmediatePropagation();
+      cmdSel = (cmdSel + (e.key === "ArrowDown" ? 1 : cmdItems.length - 1)) % cmdItems.length;
+      updateCmdPop();
+    } else if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey && cmdItems.length && input.value.slice(cmdItems[0].prefix.length).toLowerCase() !== cmdItems[cmdSel].name)) {
+      e.preventDefault(); e.stopImmediatePropagation();
+      pickCmd(cmdSel);
+    } else if (e.key === "Escape") {
+      e.stopImmediatePropagation();
+      cmdPop.classList.add("hidden");
+    }
+  }, true);
+  input.addEventListener("blur", () => setTimeout(() => cmdPop.classList.add("hidden"), 150));
   input.addEventListener("input", () => {
+    cmdSel = 0;
+    updateCmdPop();
     autosize();
     if (input.value.trim() && Date.now() - S.lastTypingSent > 4000) {
       S.lastTypingSent = Date.now();
