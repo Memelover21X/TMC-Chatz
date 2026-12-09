@@ -1,6 +1,19 @@
 {
   "releases": [
     {
+      "version": "2.3.0",
+      "name": "Glow Up",
+      "date": "December 2026",
+      "items": [
+        "New TMC Turbo extras: display name styles (fonts, colours and gradients), avatar decorations, profile effects and nameplates",
+        "Per-server profiles with TMC Turbo: a different nickname, pronouns and bio in each server",
+        "Try the extras on in the profile preview before getting Turbo",
+        "A brand new TMC Turbo page with live previews of every perk and a Free vs Turbo comparison",
+        "On phones the profile editor now looks like Discord's app: big preview on top, tidy fields below, and Save in the top bar",
+        "TMC Chatz for Windows: download it from the Get the Apps page"
+      ]
+    },
+    {
       "version": "2.2.0",
       "name": "Fresh Coat",
       "date": "December 2026",

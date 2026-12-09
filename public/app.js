@@ -175,8 +175,51 @@
   // =====================================================================
   // Avatars & profile cards (shared by everything)
   // =====================================================================
+  // ---------- TMC Turbo profile extras (the server only keeps which ones you picked) ----------
+  const NAME_FONTS = [["default", "Default"], ["serif", "Serif"], ["mono", "Mono"], ["rounded", "Rounded"], ["bold", "Bold"], ["script", "Script"], ["pixel", "Pixel"]];
+  const AVATAR_DECOS = [["neon", "Neon"], ["rainbow", "Rainbow"], ["sparkles", "Sparkles"], ["flames", "Flames"], ["crown", "Crown"], ["cat", "Paws"], ["halo", "Halo"], ["hearts", "Hearts"]];
+  const PROFILE_EFFECTS = [["confetti", "Confetti", "🎊"], ["snow", "Snowfall", "❄️"], ["hearts", "Love", "💖"], ["stars", "Starry", "⭐"], ["bubbles", "Bubbles", "🫧"], ["sakura", "Sakura", "🌸"]];
+  const NAMEPLATES = [["sunset", "Sunset"], ["ocean", "Ocean"], ["forest", "Forest"], ["galaxy", "Galaxy"], ["candy", "Candy"], ["gold", "Gold"], ["midnight", "Midnight"]];
+  const FX_BITS = { confetti: ["🎊", "🎉", "✨"], snow: ["❄️", "❅", "❆"], hearts: ["💖", "💕", "💗"], stars: ["⭐", "✨", "🌟"], bubbles: ["🫧", "○"], sakura: ["🌸", "💮"] };
+  const extrasOf = (u) => u?.extras || {};
+  /** the same extras in a fixed order (so "changed?" checks are reliable) */
+  function normExtras(x = {}) {
+    const out = {};
+    if (x.nameFont && x.nameFont !== "default") out.nameFont = x.nameFont;
+    if (x.nameColors?.length) out.nameColors = x.nameColors.slice(0, 2);
+    for (const k of ["deco", "effect", "plate"]) if (x[k]) out[k] = x[k];
+    return out;
+  }
+  /** a name in your chosen font and colour(s) */
+  function styledName(u, text = nameOf(u), cls = "") {
+    const x = extrasOf(u);
+    const el = h("span", { class: `${cls} styled-name${x.nameFont ? " nf-" + x.nameFont : ""}`.trim(), text });
+    const c = x.nameColors || [];
+    if (c.length === 2) { el.classList.add("nc-grad"); el.style.backgroundImage = `linear-gradient(90deg, ${c[0]}, ${c[1]})`; }
+    else if (c.length === 1) el.style.color = c[0];
+    return el;
+  }
+  /** falling / floating bits over a profile card */
+  function effectLayer(effect) {
+    const bits = FX_BITS[effect];
+    if (!bits) return null;
+    const layer = h("div", { class: `fx fx-${effect}`, "aria-hidden": "true" });
+    for (let i = 0; i < 14; i++) {
+      layer.append(h("span", { text: bits[i % bits.length], style: {
+        left: `${(i * 37) % 100}%`, animationDelay: `${-((i * 0.73) % 6).toFixed(2)}s`,
+        animationDuration: `${5 + (i % 5)}s`, fontSize: `${12 + ((i * 7) % 10)}px`,
+      } }));
+    }
+    return layer;
+  }
+  /** someone's profile in one server (TMC Turbo) */
+  const serverProfile = (u, key = S.channel) => (u && isServerChannel(key) ? serverOfChannel(key)?.profiles?.[u.id] : null) || null;
+  const nameIn = (u, key = S.channel) => serverProfile(u, key)?.nick || nameOf(u);
+
   function avatarEl(u, size, presence) {
     const wrap = h("div", { class: "av", style: { width: size + "px", height: size + "px" } });
+    const deco = extrasOf(u).deco;
+    if (deco) { wrap.dataset.deco = deco; wrap.style.setProperty("--av", size + "px"); }
     if (u.avatar) wrap.append(h("img", { src: u.avatar, alt: "", loading: "lazy", draggable: false }));
     else {
       wrap.append(
@@ -211,13 +254,15 @@
     if (role === "owner") badges.append(h("span", { class: "pc-badge", title: "Server owner", text: "👑" }));
     if (role === "mod") badges.append(h("span", { class: "pc-badge", title: "Server moderator", text: "🔨" }));
     card.append(h("div", { class: "pc-top" }, avatarEl(u, 88, presence), badges));
+    const sp = sv ? sv.profiles?.[u.id] : null; // their profile in this server
+    const pronouns = sp?.pronouns || u.pronouns, bio = sp?.bio || u.bio;
 
     const body = h("div", { class: "pc-body" },
-      h("div", { class: "pc-name", text: nameOf(u) }),
-      h("div", { class: "pc-user" }, u.username, u.pronouns ? ` • ${u.pronouns}` : ""),
+      h("div", { class: "pc-name" }, styledName(u, sp?.nick || nameOf(u))),
+      h("div", { class: "pc-user" }, sp?.nick ? `${nameOf(u)} • ` : "", u.username, pronouns ? ` • ${pronouns}` : ""),
       u.customStatus ? h("div", { class: "pc-custom", text: u.customStatus }) : null,
       h("div", { class: "pc-sep" }),
-      u.bio ? h("div", { class: "pc-section" }, h("h4", { text: "About Me" }), h("p", {}, ...formatText(u.bio, { noEmbeds: true }))) : null,
+      bio ? h("div", { class: "pc-section" }, h("h4", { text: sp?.bio ? `About Me in ${sv.name}` : "About Me" }), h("p", {}, ...formatText(bio, { noEmbeds: true }))) : null,
       h("div", { class: "pc-section" }, h("h4", { text: "Member Since" }), h("p", { text: dateFmt.format(new Date(u.createdAt || Date.now())) })),
     );
     if (isMe && !preview) {
@@ -229,6 +274,8 @@
         h("button", { class: "btn more-btn", title: "More", text: "⋯", onclick: (e) => { e.stopPropagation(); userMenu(u, e.currentTarget); } })));
     }
     card.append(body);
+    const fx = effectLayer(extrasOf(u).effect);
+    if (fx) card.append(fx);
     return card;
   }
 
@@ -858,7 +905,8 @@
             const cls = "dm" + (key === S.channel ? " active" : "") + (isUnread(key) ? " unread" : "") + (isMuted(key) ? " muted-ch" : "");
             if (v.type === "dm") {
               const u = userOf(v.id);
-              return h("li", { class: cls, onclick: () => openChannel(key), title: nameOf(u) },
+              const plate = extrasOf(u).plate;
+              return h("li", { class: cls + (plate ? ` plate plate-${plate}` : ""), onclick: () => openChannel(key), title: nameOf(u) },
                 avatarEl(u, 32, u.presence), h("span", { class: "dm-name", text: nameOf(u) }),
                 participantsOf(key).length ? h("span", { class: "in-call", title: "Call in progress" }, ic("phone")) : null,
                 count ? h("span", { class: "badge", text: count }) : null);
@@ -1486,7 +1534,7 @@
     if (m.pinned) row.classList.add("is-pinned");
     if (!grouped) {
       content.append(h("div", { class: "msg-head" },
-        h("span", { class: "msg-author", text: nameOf(u), onclick: (e) => showProfile(u.id, e.target) }),
+        Object.assign(styledName(u, nameIn(u, m.channel), "msg-author"), { onclick: (e) => showProfile(u.id, e.currentTarget) }),
         u.turbo ? h("span", { class: "turbo-mini", title: "TMC Turbo", text: "⚡" }) : null,
         h("span", { class: "msg-time", text: stamp(m.ts) }),
         m.pinned ? h("span", { class: "pin-mark", title: "Pinned", text: "📌" }) : null));
@@ -2238,10 +2286,11 @@
     const online = all.filter((u) => u.presence !== "offline");
     const offline = all.filter((u) => u.presence === "offline");
     const row = (u) => {
-      const el = h("div", { class: "member" + (u.presence === "offline" ? " offline" : "") },
+      const plate = extrasOf(u).plate;
+      const el = h("div", { class: "member" + (u.presence === "offline" ? " offline" : "") + (plate ? ` plate plate-${plate}` : "") },
         avatarEl(u, 32, u.presence),
         h("div", { class: "member-names" },
-          h("div", { class: "member-name" }, h("span", { text: nameOf(u) }),
+          h("div", { class: "member-name" }, styledName(u, nameIn(u)),
             roleBadge(u.id),
             u.turbo ? h("span", { class: "turbo-mini", title: "TMC Turbo", text: "⚡" }) : null),
           u.customStatus ? h("div", { class: "member-status", text: u.customStatus }) : null));
@@ -2431,7 +2480,7 @@
           h("button", { class: "you-av", title: "View Profile", onclick: (e) => showProfile(me.id, e.currentTarget) }, avatarEl(me, 80, myStatus())),
           h("button", { class: "btn brand", onclick: () => openSettings("profile") }, ic("pencil"), "Edit Profile")),
         h("div", { class: "you-names" },
-          h("div", { class: "you-name" }, nameOf(me), me.turbo ? h("span", { class: "turbo-mini", title: "TMC Turbo", text: "⚡" }) : null),
+          h("div", { class: "you-name" }, styledName(me), me.turbo ? h("span", { class: "turbo-mini", title: "TMC Turbo", text: "⚡" }) : null),
           h("div", { class: "you-user", text: me.username }))),
       h("div", { class: "section-label you-label", text: "Status" }),
       h("div", { class: "you-group" },
@@ -2505,7 +2554,7 @@
       account: accountTab, profile: profileTab, privacy: privacyTab, appearance: appearanceTab, notifications: notificationsTab,
       turbo: turboTab, admin: adminTab, whatsnew: whatsNewTab, about: aboutTab,
     }[tab]());
-    if (tab === "profile") updatePreview();
+    if (tab === "profile") { updatePreview(); renderExtrasEditor(); }
     $(".settings-content").scrollTop = 0;
   }
   $$(".settings-nav button[data-tab]").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
@@ -2972,17 +3021,29 @@
   }
 
   // ----- Profiles -----
-  const PROFILE_FIELDS = ["displayName", "pronouns", "bio", "customStatus", "bannerColor"];
+  const PROFILE_FIELDS = ["displayName", "pronouns", "bio", "customStatus", "bannerColor", "extras"];
+  const sameVal = (a, b) => JSON.stringify(a ?? "") === JSON.stringify(b ?? "");
+  let profileSub = "main"; // Profiles page: "main" | "server"
   const currentProfile = () => ({
     displayName: S.me.displayName || "",
     pronouns: S.me.pronouns || "",
     bio: S.me.bio || "",
     customStatus: S.me.customStatus || "",
     bannerColor: S.me.turbo ? S.me.savedBannerColor || null : null,
+    extras: normExtras(S.me.turbo ? S.me.savedExtras || {} : {}),
   });
-  const isDirty = () => draft && PROFILE_FIELDS.some((k) => (draft[k] ?? "") !== (currentProfile()[k] ?? ""));
+  const isDirty = () => draft && PROFILE_FIELDS.some((k) => !sameVal(draft[k], currentProfile()[k]));
 
+  function profileTabs(mainLabel) {
+    const tab = (id, label) => h("button", { class: profileSub === id ? "active" : "", onclick: () => {
+      if (profileSub === id) return;
+      const go = () => { profileSub = id; draft = null; $(".save-bar")?.remove(); showTab("profile"); };
+      draft && isDirty() ? flashSaveBar(go) : go();
+    } }, label);
+    return h("div", { class: "pe-tabs" + (isMobile() ? " mp-tabs" : "") }, tab("main", mainLabel), tab("server", "Per-server Profiles"));
+  }
   function profileTab() {
+    if (profileSub === "server") { draft = null; return serverProfilesTab(); }
     if (isMobile()) return mobileProfileTab();
     draft = currentProfile();
     const text = (key, label, max, opts = {}) => {
@@ -3002,7 +3063,7 @@
     const sep = () => h("div", { class: "pe-sep" });
     return [
       h("h2", { text: "Profiles" }),
-      h("div", { class: "pe-tabs" }, h("span", { class: "active", text: "User Profile" })),
+      profileTabs("User Profile"),
       h("div", { class: "profile-editor" },
         h("div", { class: "pe-form" },
           text("displayName", "Display Name", 32, { placeholder: S.me.username }),
@@ -3018,7 +3079,9 @@
           sep(),
           text("bio", "About Me", 190, { area: true, placeholder: "tell everyone how cool you are", hint: "You can use **bold**, _italics_ and links." }),
           sep(),
-          text("customStatus", "Custom Status", 128, { placeholder: "what's happening? 🍕" })),
+          text("customStatus", "Custom Status", 128, { placeholder: "what's happening? 🍕" }),
+          sep(),
+          h("div", { id: "extras-editor", class: "extras-editor" })),
         h("div", { class: "preview" },
           h("div", { class: "field-label pe-preview-label", text: "Preview" }),
           h("div", { id: "profile-preview" }),
@@ -3061,7 +3124,14 @@
   async function saveProfile() {
     const changes = {};
     const cur = currentProfile();
-    for (const k of PROFILE_FIELDS) if ((draft[k] ?? "") !== (cur[k] ?? "")) changes[k] = draft[k];
+    for (const k of PROFILE_FIELDS) if (!sameVal(draft[k], cur[k])) changes[k] = draft[k];
+    if (changes.extras && !S.me.turbo && Object.keys(changes.extras).length) {
+      // trying them out is free; keeping them needs Turbo
+      delete changes.extras;
+      draft.extras = cur.extras;
+      turboUpsell("Those profile extras are part of TMC Turbo");
+      if (!Object.keys(changes).length) { onDraftChange(); updatePreview(); renderExtrasEditor(); return; }
+    }
     if (await patchMe(changes)) {
       $(".save-bar")?.remove();
       $("#settings-msave").classList.add("hidden");
@@ -3082,6 +3152,7 @@
       bio: draft.bio.trim(),
       customStatus: draft.customStatus.trim(),
       bannerColor: S.me.turbo ? draft.bannerColor : null,
+      extras: draft.extras,
     };
     box.replaceChildren(profileCard(u, { preview: true }));
     // tap the avatar or banner in the preview to change it
@@ -3118,6 +3189,7 @@
     pronouns: draft.pronouns.trim(),
     customStatus: draft.customStatus.trim(),
     bannerColor: S.me.turbo ? draft.bannerColor : null,
+    extras: draft.extras,
   });
   function imageMenu(kind, anchor) {
     const has = kind === "avatar" ? S.me.avatar : S.me.banner;
@@ -3152,10 +3224,12 @@
           avatarEl(u, 96, myStatus()), h("span", { class: "mp-av-pencil" }, ic("pencil"))),
         h("button", { class: "mp-bubble" + (u.customStatus ? "" : " empty"), onclick: () => { const i = $('[data-key="customStatus"]'); i?.focus(); i?.scrollIntoView({ block: "center" }); } },
           u.customStatus || "+ Add Status")),
-      h("div", { class: "mp-name", text: u.displayName }),
+      h("div", { class: "mp-name" }, styledName(u, u.displayName)),
       h("div", { class: "mp-sub" },
         h("span", { text: u.username + (u.pronouns ? ` • ${u.pronouns}` : "") }),
         badges.length ? h("span", { class: "mp-badges" }, ...badges.map(([e, t]) => h("span", { title: t, text: e }))) : null));
+    const fx = effectLayer(extrasOf(u).effect);
+    if (fx) hero.append(fx);
   }
   function mobileProfileTab() {
     draft = currentProfile();
@@ -3183,7 +3257,7 @@
     const badges = badgesOf(S.me);
     const thumb = (kind) => h("span", { class: "mp-thumb" + (kind === "avatar" ? " round" : ""), id: `mp-thumb-${kind}` });
     return [
-      h("div", { class: "pe-tabs mp-tabs" }, h("span", { class: "active", text: "Main Profile" })),
+      profileTabs("Main Profile"),
       h("div", { id: "mp-hero", class: "mp-hero" }),
       h("div", { class: "mp-card" },
         field("displayName", "Display Name", 32, { placeholder: S.me.username }),
@@ -3199,10 +3273,108 @@
           row(thumb("avatar"), "Avatar", S.me.avatar ? "Change or remove" : "Upload an avatar", (e) => imageMenu("avatar", e.currentTarget))),
         h("div", { class: "mp-field" }, h("label", { class: "mp-label", text: "Profile Banner" }),
           row(thumb("banner"), "Banner", S.me.banner ? "Change or remove" : "Upload a banner image", (e) => imageMenu("banner", e.currentTarget))),
-        h("div", { class: "mp-field", id: "banner-color-field" })),
+        h("div", { class: "mp-field", id: "banner-color-field" }),
+        h("div", { id: "extras-editor", class: "extras-editor" })),
       S.me.turbo ? null : h("div", { class: "mp-promo" },
         h("p", { text: "See what your profile could look like with TMC Turbo! Custom banner colours, animated avatars and a ⚡ badge." }),
         h("button", { class: "btn turbo big", onclick: () => showTab("turbo") }, ic("zap"), "Get TMC Turbo")),
+    ];
+  }
+
+  // ----- TMC Turbo extras in the profile editor (anyone can try them in the preview; saving needs Turbo) -----
+  const NAME_COLORS = ["#ff7a59", "#ff3d9a", "#c46bff", "#5865f2", "#00a8fc", "#1abc9c", "#23a55a", "#f0b232", "#ffffff"];
+  function renderExtrasEditor() {
+    const box = $("#extras-editor");
+    if (!box || !draft) return;
+    const x = draft.extras || {};
+    const setX = (patch, live) => {
+      draft.extras = normExtras({ ...draft.extras, ...patch });
+      onDraftChange();
+      updatePreview();
+      if (!live) renderExtrasEditor(); // (not while a colour picker is being dragged)
+    };
+    const me = { ...S.me, displayName: draft.displayName?.trim() || S.me.username };
+    const tile = (selected, onclick, ...kids) => h("button", { type: "button", class: "xt-tile" + (selected ? " selected" : ""), "aria-pressed": String(selected), onclick }, ...kids);
+    const none = (selected, onclick) => tile(selected, onclick, h("span", { class: "xt-none" }, ic("ban")), h("small", { text: "None" }));
+    const colors = x.nameColors || [];
+    const swatch = (c, selected, onclick, title) => h("button", { type: "button", class: "xt-swatch" + (selected ? " selected" : ""), title, style: c ? { background: c } : {}, onclick },
+      c ? null : ic("ban"));
+    const custom = (idx) => {
+      const inp = h("input", { type: "color", class: "xt-color-input", value: colors[idx] || "#ff3d9a", "aria-label": idx ? "Gradient colour" : "Name colour" });
+      const apply = (live) => { const c = [...(draft.extras.nameColors || [])]; c[idx] = inp.value; if (!c[0]) c[0] = inp.value; setX({ nameColors: c.filter(Boolean) }, live); };
+      inp.addEventListener("input", () => apply(true));
+      inp.addEventListener("change", () => apply(false));
+      return h("label", { class: "xt-swatch custom", title: "Pick any colour" }, ic("palette"), inp);
+    };
+    const section = (title, ...kids) => h("div", { class: "xt-section" }, h("div", { class: "field-label xt-title", text: title }), ...kids);
+    fill(box,
+      h("div", { class: "xt-head" },
+        h("span", { class: "xt-badge" }, ic("zap"), "TURBO EXTRAS"),
+        S.me.turbo ? null : h("span", { class: "hint", text: "Try them on in the preview. Saving them needs TMC Turbo." })),
+      section("Display Name Style",
+        h("div", { class: "xt-fonts" }, ...NAME_FONTS.map(([id, label]) => {
+          const sel = (x.nameFont || "default") === id;
+          return tile(sel, () => setX({ nameFont: id }), h("span", { class: `xt-font-sample${id === "default" ? "" : " nf-" + id}`, text: me.displayName.slice(0, 14) }), h("small", { text: label }));
+        })),
+        h("div", { class: "xt-colors" },
+          h("span", { class: "xt-sub", text: "Colour" }),
+          swatch(null, !colors.length, () => setX({ nameColors: [] }), "Default colour"),
+          ...NAME_COLORS.map((c) => swatch(c, colors[0] === c, () => setX({ nameColors: [c, ...colors.slice(1)] }), c)), custom(0)),
+        h("div", { class: "xt-colors" },
+          h("span", { class: "xt-sub", text: "Gradient" }),
+          swatch(null, colors.length < 2, () => setX({ nameColors: colors.slice(0, 1) }), "No gradient"),
+          ...NAME_COLORS.map((c) => swatch(c, colors[1] === c, () => setX({ nameColors: [colors[0] || "#ffffff", c] }), c)), custom(1))),
+      section("Avatar Decoration",
+        h("div", { class: "xt-grid" }, none(!x.deco, () => setX({ deco: null })),
+          ...AVATAR_DECOS.map(([id, label]) => tile(x.deco === id, () => setX({ deco: id }), avatarEl({ ...me, extras: { deco: id } }, 44, null), h("small", { text: label }))))),
+      section("Profile Effect",
+        h("div", { class: "xt-grid" }, none(!x.effect, () => setX({ effect: null })),
+          ...PROFILE_EFFECTS.map(([id, label, emoji]) => tile(x.effect === id, () => setX({ effect: id }), h("span", { class: "xt-emoji", text: emoji }), h("small", { text: label }))))),
+      section("Nameplate",
+        h("p", { class: "hint", text: "A background behind your name in member lists and DMs." }),
+        h("div", { class: "xt-plates" }, none(!x.plate, () => setX({ plate: null })),
+          ...NAMEPLATES.map(([id, label]) => tile(x.plate === id, () => setX({ plate: id }),
+            h("span", { class: `xt-plate plate plate-${id}` }, avatarEl(me, 20, null), h("b", { text: me.displayName.slice(0, 12) })), h("small", { text: label }))))));
+  }
+
+  function turboUpsell(title) {
+    modal(title, [
+      h("p", { text: "Get TMC Turbo to keep name styles, avatar decorations, profile effects, nameplates, per-server profiles and more." }),
+    ], [{ text: "Not now" }, { text: "See TMC Turbo", cls: "turbo", run: () => setTimeout(() => showTab("turbo"), 0) }]);
+  }
+
+  // ----- Per-server Profiles (TMC Turbo): a different nickname, pronouns and bio in each server -----
+  let serverProfileId = null;
+  function serverProfilesTab() {
+    const servers = [...S.servers.values()];
+    const head = [isMobile() ? null : h("h2", { text: "Profiles" }), profileTabs(isMobile() ? "Main Profile" : "User Profile")];
+    if (!servers.length) return [...head, h("p", { class: "hint", text: "Join or create a server to give yourself a different name, pronouns and bio there." })];
+    if (!S.servers.has(serverProfileId)) serverProfileId = servers[0].id;
+    const sv = S.servers.get(serverProfileId);
+    const mine = sv.profiles?.[S.me.id] || {};
+    const locked = !S.me.turbo;
+    const pick = h("select", { class: "input", "aria-label": "Server" }, ...servers.map((x) => h("option", { value: x.id, text: x.name, selected: x.id === sv.id })));
+    pick.addEventListener("change", () => { serverProfileId = pick.value; showTab("profile"); });
+    const nick = h("input", { class: "input", maxlength: 32, placeholder: nameOf(S.me), value: mine.nick || "", disabled: locked });
+    const pronouns = h("input", { class: "input", maxlength: 40, placeholder: S.me.pronouns || "Add your pronouns", value: mine.pronouns || "", disabled: locked });
+    const bio = h("textarea", { class: "input", maxlength: 190, rows: 4, placeholder: S.me.bio || "Your bio in this server", disabled: locked });
+    bio.value = mine.bio || "";
+    const save = (clear) => {
+      if (clear) { nick.value = pronouns.value = bio.value = ""; }
+      send({ type: "server_profile", id: sv.id, nick: nick.value, pronouns: pronouns.value, bio: bio.value });
+      toast(clear ? "server profile reset" : `saved your profile in ${sv.name} ✨`);
+    };
+    return [...head,
+      h("p", { class: "hint xt-intro", text: "Show up differently in each server. Leave a box empty to use your main profile." }),
+      locked ? h("div", { class: "locked-box" }, h("p", {}, "Per-server profiles are part of ", h("b", { text: "TMC Turbo" }), "."),
+        h("button", { class: "btn turbo", onclick: () => showTab("turbo") }, ic("zap"), "Get Turbo")) : null,
+      h("div", { class: "field" }, h("span", { class: "field-label", text: "Server" }), pick),
+      h("div", { class: "field" }, h("span", { class: "field-label", text: "Server Nickname" }), nick),
+      h("div", { class: "field" }, h("span", { class: "field-label", text: "Pronouns" }), pronouns),
+      h("div", { class: "field" }, h("span", { class: "field-label", text: "Bio" }), bio),
+      h("div", { class: "btn-row" },
+        h("button", { class: "btn brand", disabled: locked, onclick: () => save(false) }, "Save"),
+        mine.nick || mine.pronouns || mine.bio ? h("button", { class: "btn link", onclick: () => save(true) }, "Reset to main profile") : null),
     ];
   }
 
@@ -3427,34 +3599,77 @@
   // ----- Turbo -----
   function turboTab() {
     const me = S.me;
-    const perks = [
-      ["🎨", "Custom banner colour", "Pick any colour for your profile banner instead of the default."],
-      ["🎞️", "Animated avatar & banner", "Upload GIFs for your profile picture and banner."],
-      ["⚡", "Turbo badge", "A shiny ⚡ next to your name and a glowing profile card."],
-      ["📝", "Longer messages", "Send up to 4,000 characters per message (instead of 2,000)."],
-      ["🖼️", "Bigger uploads", "Send images and GIFs up to 25 MB (instead of 8 MB)."],
+    const demoMe = (extras) => ({ ...me, extras });
+    const cta = (big) => me.turbo
+      ? h("button", { class: "btn tb-cta" + (big ? " tb-big" : ""), onclick: () => showTab("profile") }, ic("pencil"), "Customise Your Profile")
+      : S.turboPaid
+        ? h("button", { class: "btn tb-cta" + (big ? " tb-big" : ""), onclick: subscribeTurbo }, ic("zap"), `Subscribe${S.turboPrice ? ` · ${S.turboPrice}` : ""}`)
+        : h("button", { class: "btn tb-cta" + (big ? " tb-big" : ""), onclick: activateTurbo }, ic("zap"), "Get Turbo, free for now");
+    // live demos for the perk cards
+    const nameDemo = () => {
+      const el = h("div", { class: "tb-demo-name" });
+      const styles = [{ nameFont: "script", nameColors: ["#ff7a59", "#ff3d9a"] }, { nameFont: "bold", nameColors: ["#00a8fc", "#c46bff"] },
+        { nameFont: "pixel", nameColors: ["#23a55a", "#f0b232"] }, { nameFont: "serif", nameColors: ["#ffffff", "#ff3d9a"] }];
+      let i = 0;
+      const show = () => { if (!el.isConnected && i) return; fill(el, styledName(demoMe(styles[i % styles.length]))); i++; setTimeout(show, 1600); };
+      show();
+      return el;
+    };
+    const decoDemo = () => h("div", { class: "tb-demo-avs" },
+      avatarEl(demoMe({ deco: "rainbow" }), 56, null), avatarEl(demoMe({ deco: "crown" }), 56, null), avatarEl(demoMe({ deco: "sparkles" }), 56, null));
+    const fxDemo = () => {
+      const card = h("div", { class: "tb-demo-fx" }, avatarEl(me, 40, null), styledName(me));
+      card.append(effectLayer("confetti"));
+      return card;
+    };
+    const plateDemo = () => h("div", { class: "tb-demo-plates" },
+      ...["galaxy", "sunset", "ocean"].map((p) => h("div", { class: `member plate plate-${p}` }, avatarEl(me, 28, null), h("span", { class: "member-name", text: nameOf(me) }))));
+    const serverDemo = () => h("div", { class: "tb-demo-servers" },
+      ...[["🎮", "Gamers", "xX_" + nameOf(me).slice(0, 8) + "_Xx"], ["📚", "Study Group", nameOf(me).slice(0, 10) + " (they/them)"]].map(([e, sv, n]) =>
+        h("div", { class: "tb-demo-sv" }, h("span", { class: "tb-sv-ic", text: e }), h("div", {}, h("small", { text: sv }), h("b", { text: n })))));
+    const big = [
+      ["Display name styles", "Pick a font and colours (even a gradient) for your name in chats, member lists and your profile.", nameDemo],
+      ["Avatar decorations", "Neon, rainbow, crowns, halos, sparkles and more around your profile picture, everywhere it shows.", decoDemo],
+      ["Profile effects", "Confetti, snow, hearts, stars, bubbles or sakura petals floating across your profile card.", fxDemo],
+      ["Nameplates", "A colourful background behind your name in member lists and DMs.", plateDemo],
+      ["Per-server profiles", "A different nickname, pronouns and bio in every server you're in.", serverDemo],
     ];
+    const small = [
+      ["🎨", "Custom banner colour", "Any colour for your profile banner."],
+      ["🎞️", "Animated avatar & banner", "Upload GIFs that actually move."],
+      ["⚡", "Turbo badge", "A shiny ⚡ by your name and a glowing profile card."],
+      ["📝", "Longer messages", "Up to 4,000 characters instead of 2,000."],
+      ["🖼️", "Bigger uploads", "Images and GIFs up to 25 MB instead of 8 MB."],
+    ];
+    const rows = [
+      ["Display name styles", false, true], ["Avatar decorations", false, true], ["Profile effects", false, true], ["Nameplates", false, true],
+      ["Per-server profiles", false, true], ["Custom banner colour", false, true], ["Animated avatar & banner", false, true],
+      ["Message length", "2,000", "4,000"], ["Upload size", "8 MB", "25 MB"], ["Turbo badge", false, true],
+      ["Chats, servers, calls & screen share", true, true],
+    ];
+    const cell = (v) => h("td", {}, v === true ? h("span", { class: "tb-yes" }, ic("check")) : v === false ? h("span", { class: "tb-no" }, ic("x")) : h("b", { text: v }));
     return [
-      h("div", { class: "turbo-hero" },
-        h("h1", { text: "⚡ TMC Turbo" }),
-        h("p", { text: me.turbo ? "You're running on Turbo. Thanks for supporting the chat! 💖" : "Turbocharge your profile with custom colours, animated pics and more." }),
-        me.turbo
-          ? h("div", { class: "turbo-active" },
-              h("b", { text: `Active since ${dateFmt.format(new Date(me.turboSince))}` }),
-              h("button", { class: "btn", text: "Customise Profile", onclick: () => showTab("profile") }))
-          : S.turboPaid
-            ? h("div", {},
-                h("button", { class: "btn", text: `Subscribe${S.turboPrice ? ` · ${S.turboPrice}` : ""}`, onclick: subscribeTurbo }),
-                h("div", { class: "turbo-price", text: "Secure checkout by Stripe. Cancel any time." }))
-            : h("div", {},
-                h("button", { class: "btn", text: "Activate Turbo", onclick: activateTurbo }),
-                h("div", { class: "turbo-price" }, "Monthly subscription — ", h("b", { text: "FREE for now" }), ". One click, no card needed."))),
-      h("div", { class: "perks" }, ...perks.map(([ico, title, desc]) => h("div", { class: "perk" }, h("div", { class: "ico", text: ico }), h("h4", { text: title }), h("p", { text: desc })))),
-      me.turbo
-        ? h("div", { style: { marginTop: "32px" } }, me.turboBilling
-            ? h("button", { class: "btn", text: "💳 Manage Billing", onclick: manageBilling })
-            : h("button", { class: "btn outline-danger", text: "Cancel Turbo", onclick: cancelTurboDialog }))
-        : null,
+      h("div", { class: "tb-hero" + (me.turbo ? " active" : "") },
+        h("div", { class: "tb-stars", "aria-hidden": "true" }, ...["⚡", "✨", "⭐", "💫", "⚡", "✨"].map((e, i) => h("span", { text: e, style: { "--i": i } }))),
+        h("div", { class: "tb-wordmark" }, ic("zap"), "TMC TURBO"),
+        h("h1", { text: me.turbo ? "You've got Turbo!" : "Unleash more fun with Turbo" }),
+        h("p", { text: me.turbo
+          ? `Active since ${dateFmt.format(new Date(me.turboSince))}. Thanks for supporting the chat 💖`
+          : "Show off with name styles, avatar decorations, profile effects and more. Plus longer messages and bigger uploads." }),
+        h("div", { class: "tb-hero-btns" }, cta(true),
+          me.turbo && me.turboBilling ? h("button", { class: "btn tb-ghost", onclick: manageBilling }, ic("credit-card"), "Manage Billing") : null),
+        !me.turbo ? h("div", { class: "tb-fine", text: S.turboPaid ? "Secure checkout by Stripe. Cancel any time." : "Monthly subscription, FREE for now. One click, no card needed." }) : null),
+      h("h2", { class: "tb-h2", text: "Popular Turbo perks" }),
+      h("div", { class: "tb-perks" }, ...big.map(([title, desc, demo]) =>
+        h("div", { class: "tb-perk" }, h("div", { class: "tb-perk-art" }, demo()), h("h3", { text: title }), h("p", { text: desc })))),
+      h("div", { class: "tb-small" }, ...small.map(([e, t, d]) => h("div", { class: "tb-small-perk" }, h("span", { class: "tb-small-ic", text: e }), h("div", {}, h("b", { text: t }), h("p", { text: d }))))),
+      h("h2", { class: "tb-h2", text: "Free vs Turbo" }),
+      h("table", { class: "tb-table" },
+        h("thead", {}, h("tr", {}, h("th", { text: "" }), h("th", { text: "Free" }), h("th", { class: "tb-col" }, ic("zap"), "Turbo"))),
+        h("tbody", {}, ...rows.map(([label, free, turbo]) => h("tr", {}, h("th", { text: label }), cell(free), cell(turbo))))),
+      h("div", { class: "tb-bottom" },
+        h("h2", { text: me.turbo ? "Make your profile pop" : "Ready to go Turbo?" }), cta(false),
+        me.turbo && !me.turboBilling ? h("button", { class: "btn link tb-cancel", text: "Cancel Turbo", onclick: cancelTurboDialog }) : null),
     ];
   }
 
@@ -3490,7 +3705,7 @@
 
   function cancelTurboDialog() {
     modal("Cancel TMC Turbo?", [
-      h("p", { text: "You'll lose your custom banner colour, the ⚡ badge and longer messages. Your saved colour is remembered if you come back." }),
+      h("p", { text: "You'll lose your name style, avatar decoration, profile effect, nameplate, per-server profiles, custom banner colour, the ⚡ badge and longer messages. Your choices are remembered if you come back." }),
     ], [
       { text: "Keep Turbo", cls: "brand" },
       {

@@ -189,7 +189,32 @@ const ADDED_COLUMNS = [
   ["users", "stripe_customer", "TEXT"],
   ["users", "stripe_subscription", "TEXT"],
   ["server_members", "role", "TEXT NOT NULL DEFAULT 'member'"], // member | mod (the owner is servers.owner_id)
+  ["users", "extras", "TEXT"], // TMC Turbo profile extras (JSON), see cleanExtras()
+  ["server_members", "nick", "TEXT"], // per-server profile (TMC Turbo)
+  ["server_members", "s_pronouns", "TEXT"],
+  ["server_members", "s_bio", "TEXT"],
 ];
+
+// TMC Turbo profile extras. The site draws them; this is just which ones exist.
+const NAME_FONTS = ["default", "serif", "mono", "rounded", "bold", "script", "pixel"];
+const AVATAR_DECOS = ["neon", "rainbow", "sparkles", "flames", "crown", "cat", "halo", "hearts"];
+const PROFILE_EFFECTS = ["confetti", "snow", "hearts", "stars", "bubbles", "sakura"];
+const NAMEPLATES = ["sunset", "ocean", "forest", "galaxy", "candy", "gold", "midnight"];
+const HEX = /^#[0-9a-f]{6}$/i;
+function cleanExtras(x) {
+  if (!x || typeof x !== "object") return {};
+  const out = {};
+  if (NAME_FONTS.includes(x.nameFont) && x.nameFont !== "default") out.nameFont = x.nameFont;
+  if (Array.isArray(x.nameColors)) {
+    const c = x.nameColors.filter((v) => typeof v === "string" && HEX.test(v)).slice(0, 2);
+    if (c.length) out.nameColors = c;
+  }
+  if (AVATAR_DECOS.includes(x.deco)) out.deco = x.deco;
+  if (PROFILE_EFFECTS.includes(x.effect)) out.effect = x.effect;
+  if (NAMEPLATES.includes(x.plate)) out.plate = x.plate;
+  return out;
+}
+const parseExtras = (raw) => { try { return cleanExtras(JSON.parse(raw || "{}")); } catch { return {}; } };
 
 // ---------------------------------------------------------------------------
 // Worker entry: /api/* goes to the Hub, everything else is static files
@@ -671,6 +696,11 @@ export class Hub extends DurableObject {
         .map((c) => ({ key: `ch:${c.id}`, name: c.name, topic: c.topic, type: c.type || "text" })),
       members: this.all("SELECT user_id FROM server_members WHERE server_id = ? ORDER BY joined", s.id).map((r) => r.user_id),
       mods: this.all("SELECT user_id FROM server_members WHERE server_id = ? AND role = 'mod'", s.id).map((r) => r.user_id),
+      // per-server profiles (TMC Turbo): only shown while that person has Turbo
+      profiles: Object.fromEntries(this.all(
+        `SELECT m.user_id, m.nick, m.s_pronouns, m.s_bio FROM server_members m JOIN users u ON u.id = m.user_id
+         WHERE m.server_id = ? AND u.turbo_since IS NOT NULL AND (m.nick IS NOT NULL OR m.s_pronouns IS NOT NULL OR m.s_bio IS NOT NULL)`, s.id,
+      ).map((r) => [r.user_id, { nick: r.nick || null, pronouns: r.s_pronouns || null, bio: r.s_bio || null }])),
     };
   }
   serversOf(userId) {
@@ -812,6 +842,7 @@ export class Hub extends DurableObject {
       avatar: u.avatar ? `/api/media/${u.avatar}` : null,
       banner: u.banner ? `/api/media/${u.banner}` : null,
       bannerColor: u.turbo_since ? u.banner_color : null,
+      extras: u.turbo_since ? parseExtras(u.extras) : {},
       turbo: !!u.turbo_since,
       admin: this.isAdmin(u),
       banned: !!u.banned_at,
@@ -825,6 +856,7 @@ export class Hub extends DurableObject {
       ...this.publicUser(u),
       status: u.status,
       savedBannerColor: u.banner_color,
+      savedExtras: parseExtras(u.extras), // kept if Turbo lapses, shown again if it comes back
       twoFactor: !!u.totp_secret,
       turboSince: u.turbo_since,
       recoveryCodesLeft: u.recovery ? JSON.parse(u.recovery).length : 0,
@@ -1374,6 +1406,11 @@ export class Hub extends DurableObject {
       if (b.bannerColor !== null && !/^#[0-9a-f]{6}$/i.test(b.bannerColor)) fail(400, "bad colour");
       if (b.bannerColor !== null && !u.turbo_since) fail(403, "custom banner colours need TMC Turbo ⚡");
       set("banner_color", b.bannerColor);
+    }
+    if ("extras" in b) {
+      const x = cleanExtras(b.extras);
+      if (Object.keys(x).length && !u.turbo_since) fail(403, "profile extras need TMC Turbo ⚡");
+      set("extras", JSON.stringify(x));
     }
     if (sets.length) this.sql.exec(`UPDATE users SET ${sets.join(", ")} WHERE id = ?`, ...vals, u.id);
     this.pushUser(u.id);
@@ -1976,6 +2013,17 @@ export class Hub extends DurableObject {
         const sid = String(d.id ?? "");
         if (!this.isServerStaff(sid, u.id)) return;
         ws.send(JSON.stringify({ type: "server_bans", id: sid, bans: this.serverBans(sid) }));
+        return;
+      }
+
+      case "server_profile": {
+        // your nickname / pronouns / bio in one server (TMC Turbo)
+        const s = this.one("SELECT * FROM servers WHERE id = ?", String(d.id ?? ""));
+        if (!s || !this.one("SELECT 1 AS x FROM server_members WHERE server_id = ? AND user_id = ?", s.id, u.id)) return;
+        const nick = oneLine(d.nick ?? "", 32) || null, pronouns = oneLine(d.pronouns ?? "", 40) || null, bio = clean(d.bio ?? "", 190) || null;
+        if ((nick || pronouns || bio) && !u.turbo_since) return err("per-server profiles need TMC Turbo ⚡");
+        this.sql.exec("UPDATE server_members SET nick = ?, s_pronouns = ?, s_bio = ? WHERE server_id = ? AND user_id = ?", nick, pronouns, bio, s.id, u.id);
+        this.pushServer(s.id);
         return;
       }
 
