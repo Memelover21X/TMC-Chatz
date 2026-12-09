@@ -238,6 +238,8 @@ const CUSTOM_EMOJI_RE = /<:([A-Za-z0-9_]{2,32}):([A-Za-z0-9_-]{8,40})>/g;
 const EMOJI_NAME_RE = /^[A-Za-z0-9_]{2,32}$/;
 const MAX_EMOJI_PER_SERVER = 50;
 const MAX_STICKERS_PER_SERVER = 20;
+const MAX_SOUNDS_PER_SERVER = 24;
+const BUILTIN_SOUNDS = ["airhorn", "boing", "ding", "drumroll", "sad", "applause"];
 const SLOWMODES = [0, 5, 10, 30, 60, 300, 900, 3600];
 const MAX_FILTER_WORDS = 100;
 /** blocked words, matched as whole words (or phrases), ignoring case */
@@ -858,6 +860,7 @@ export class Hub extends DurableObject {
       ).map((t) => this.threadView(t)).filter((t) => !forUser || this.canRead({ id: forUser }, t.channel)),
       emoji: this.all("SELECT id, name FROM server_emoji WHERE server_id = ? AND kind = 'emoji' ORDER BY created", s.id),
       stickers: this.all("SELECT id, name FROM server_emoji WHERE server_id = ? AND kind = 'sticker' ORDER BY created", s.id),
+      sounds: this.all("SELECT id, name FROM server_emoji WHERE server_id = ? AND kind = 'sound' ORDER BY created", s.id),
       members: this.all("SELECT user_id FROM server_members WHERE server_id = ? ORDER BY joined", s.id).map((r) => r.user_id),
       mods: this.all("SELECT user_id FROM server_members WHERE server_id = ? AND role = 'mod'", s.id).map((r) => r.user_id),
       // per-server profiles (TMC Turbo): only shown while that person has Turbo
@@ -1763,17 +1766,18 @@ export class Hub extends DurableObject {
   /** server owner & mods add custom emoji (small images) and stickers */
   async uploadEmoji(req, u, serverId, url) {
     if (!this.isServerStaff(serverId, u.id)) fail(403, "only the server owner and mods can add emoji");
-    const kind = url.searchParams.get("kind") === "sticker" ? "sticker" : "emoji";
+    const kind = ["sticker", "sound"].includes(url.searchParams.get("kind")) ? url.searchParams.get("kind") : "emoji";
     const name = String(url.searchParams.get("name") || "").trim();
     if (!EMOJI_NAME_RE.test(name)) fail(400, "names: 2–32 letters, numbers or _");
-    const max = kind === "sticker" ? MAX_STICKERS_PER_SERVER : MAX_EMOJI_PER_SERVER;
-    if (this.one("SELECT COUNT(*) AS n FROM server_emoji WHERE server_id = ? AND kind = ?", serverId, kind).n >= max) fail(400, `servers can have up to ${max} ${kind === "sticker" ? "stickers" : "emoji"}`);
+    const max = kind === "sticker" ? MAX_STICKERS_PER_SERVER : kind === "sound" ? MAX_SOUNDS_PER_SERVER : MAX_EMOJI_PER_SERVER;
+    if (this.one("SELECT COUNT(*) AS n FROM server_emoji WHERE server_id = ? AND kind = ?", serverId, kind).n >= max) fail(400, `servers can have up to ${max} ${kind === "emoji" ? "emoji" : kind + "s"}`);
     if (this.one("SELECT 1 AS x FROM server_emoji WHERE server_id = ? AND kind = ? AND lower(name) = ?", serverId, kind, name.toLowerCase())) fail(400, "there's already one with that name");
     const buf = await req.arrayBuffer();
-    const limit = kind === "sticker" ? 512 * 1024 : 256 * 1024;
-    if (buf.byteLength > limit) fail(413, `that image is too big (max ${limit / 1024} KB)`);
-    const mime = sniffImage(new Uint8Array(buf, 0, Math.min(16, buf.byteLength)));
-    if (!mime) fail(415, "that doesn't look like a JPG, PNG, WebP or GIF");
+    const limit = kind === "emoji" ? 256 * 1024 : 512 * 1024;
+    if (buf.byteLength > limit) fail(413, `that file is too big (max ${limit / 1024} KB)`);
+    const head = new Uint8Array(buf, 0, Math.min(16, buf.byteLength));
+    const mime = kind === "sound" ? sniffAudio(head) : sniffImage(head);
+    if (!mime) fail(415, kind === "sound" ? "that doesn't look like an MP3, OGG, WAV, M4A or WebM sound" : "that doesn't look like a JPG, PNG, WebP or GIF");
     const id = randomId();
     this.sql.exec("INSERT INTO media (id, user_id, mime, data, created, kind) VALUES (?, ?, ?, ?, ?, 'emoji')", id, u.id, mime, buf, Date.now());
     this.sql.exec("INSERT INTO server_emoji (id, server_id, name, kind, created_by, created) VALUES (?, ?, ?, ?, ?, ?)", id, serverId, name, kind, u.id, Date.now());
@@ -2244,6 +2248,27 @@ export class Hub extends DurableObject {
       }
 
       // WebRTC connection messages (offers, answers, network candidates) between two people in the same call
+      // soundboard: play a sound for everyone in your call
+      case "sound": {
+        if (!a.voice) return;
+        const now = Date.now();
+        this.lastSound ||= new Map();
+        if (now - (this.lastSound.get(u.id) || 0) < 1500) return;
+        let sound;
+        const key = String(d.sound ?? "");
+        if (key.startsWith("builtin:") && BUILTIN_SOUNDS.includes(key.slice(8))) sound = { builtin: key.slice(8) };
+        else {
+          const e = this.one("SELECT * FROM server_emoji WHERE id = ? AND kind = 'sound'", key);
+          if (!e || !this.one("SELECT 1 AS x FROM server_members WHERE server_id = ? AND user_id = ?", e.server_id, u.id)) return;
+          if (this.channelServer(a.voice.room) !== e.server_id && !u.turbo_since) return err("sounds from other servers need TMC Turbo ⚡");
+          sound = { id: e.id, name: e.name };
+        }
+        this.lastSound.set(u.id, now);
+        const out = JSON.stringify({ type: "sound", from: u.id, sound });
+        for (const x of this.voiceSockets(a.voice.room)) x.send(out);
+        return;
+      }
+
       case "rtc": {
         if (!a.voice) return;
         const data = JSON.stringify(d.data ?? null);

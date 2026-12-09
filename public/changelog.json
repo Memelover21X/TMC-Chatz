@@ -1,6 +1,17 @@
 {
   "releases": [
     {
+      "version": "2.9.0",
+      "name": "Soundboard",
+      "date": "December 2026",
+      "items": [
+        "Soundboard in voice and video calls: tap the ♪ button to play a sound for everyone in the call",
+        "Six built-in sounds: Airhorn, Boing, Ding, Ba dum tss, Sad trombone and Applause",
+        "Server owners and mods can add up to 24 custom sounds (5 seconds max) in Server Settings",
+        "TMC Turbo perk: play your servers' custom sounds in any call. Deafened people don't hear sounds"
+      ]
+    },
+    {
       "version": "2.8.0",
       "name": "Threads",
       "date": "December 2026",

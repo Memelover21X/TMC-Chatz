@@ -618,6 +618,9 @@
         openChannel(m.channel);
         break;
       }
+      case "sound":
+        playSound(m.sound, m.from);
+        break;
       case "thread": {
         // a thread was started or got a new message: update the message it hangs off
         const list = S.msgs.get(m.thread.channel);
@@ -1328,6 +1331,7 @@
         h("p", { class: "hint", text: "Messages with these words or phrases are blocked (one per line). The owner and mods aren't filtered." })) : null,
       isStaff(sv) ? emojiManager(sv, "emoji") : null,
       isStaff(sv) ? emojiManager(sv, "stickers") : null,
+      isStaff(sv) ? emojiManager(sv, "sounds") : null,
       h("div", { class: "field-label", text: `Members — ${sv.members.length}` }), members,
       h("div", { class: "field-label", style: { marginTop: "14px" }, text: "Bans" }), bans,
     ].filter(Boolean), owner
@@ -1337,6 +1341,7 @@
 
   /** Server Settings: add and remove custom emoji or stickers (owner & mods) */
   function emojiManager(sv, kind) {
+    if (kind === "sounds") return soundManager(sv);
     const sticker = kind === "stickers";
     const items = sv[kind] || [];
     const max = sticker ? 20 : 50;
@@ -1377,6 +1382,55 @@
       items.length ? grid : h("p", { class: "hint", text: sticker
         ? "Stickers are big pictures people send on their own, from the Stickers tab in the picker."
         : "Custom emoji for this server. Members use them here for free; using them in other servers and DMs needs TMC Turbo." }));
+  }
+  /** how long a sound file is, in seconds (NaN if it isn't one) */
+  async function soundLength(file, url) {
+    try {
+      const Ctx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+      const decoded = await new Ctx(1, 1, 44100).decodeAudioData(await file.arrayBuffer());
+      return decoded.duration;
+    } catch {
+      return await new Promise((res) => { const a = new Audio(); a.onloadedmetadata = () => res(a.duration); a.onerror = () => res(NaN); a.src = url; setTimeout(() => res(NaN), 4000); });
+    }
+  }
+  /** Server Settings: soundboard sounds (owner & mods), up to 5 seconds each */
+  function soundManager(sv) {
+    const items = sv.sounds || [];
+    const add = () => {
+      $("#file-pick")?.remove();
+      const inp = h("input", { type: "file", id: "file-pick", class: "hidden", accept: "audio/mpeg,audio/ogg,audio/wav,audio/webm,audio/mp4,audio/x-m4a,.mp3,.ogg,.wav,.m4a,.webm" });
+      document.body.append(inp);
+      inp.addEventListener("change", async () => {
+        const file = inp.files[0];
+        inp.remove();
+        if (!file) return;
+        if (file.size > 512 * 1024) return toast("sounds can be up to 512 KB");
+        const url = URL.createObjectURL(file);
+        const dur = await soundLength(file, url);
+        if (!(dur > 0)) return toast("that doesn't look like a sound file");
+        if (dur > 5.5) return toast("sounds can be up to 5 seconds long");
+        const guess = file.name.replace(/\.[^.]+$/, "").replace(/[^A-Za-z0-9_]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 32) || "sound";
+        const name = h("input", { class: "input", maxlength: 32, value: guess.length >= 2 ? guess : `${guess}_1` });
+        modal("Add Sound", [h("audio", { controls: true, src: url, class: "sb-preview" }), field("Name", name)], [{ text: "Cancel" }, { text: "Upload", cls: "brand", run: async () => {
+          if (!/^[A-Za-z0-9_]{2,32}$/.test(name.value)) { toast("names: 2–32 letters, numbers or _"); return false; }
+          try {
+            await api(`/api/servers/${sv.id}/emoji?kind=sound&name=${encodeURIComponent(name.value)}`, { method: "POST", raw: file });
+            toast("sound added 🔊");
+            setTimeout(() => serverSettingsDialog(S.servers.get(sv.id)), 400);
+          } catch (e) { toast(e.message); }
+        } }]);
+      });
+      inp.click();
+    };
+    return h("div", { class: "field" },
+      h("div", { class: "roles-head" }, h("span", { class: "field-label", text: `Soundboard — ${items.length}/24` }),
+        items.length < 24 ? h("button", { class: "btn small-btn brand", onclick: add }, ic("plus"), "Add Sound") : null),
+      items.length ? h("div", { class: "role-list" }, ...items.map((x) => h("div", { class: "role-row" },
+        h("button", { class: "icon-btn small", title: "Preview", onclick: () => { const a = new Audio(`/api/media/${x.id}`); a.volume = 0.6; a.play().catch(() => {}); } }, ic("volume")),
+        h("span", { class: "role-name", text: x.name }),
+        h("button", { class: "icon-btn small", title: "Remove", onclick: () => confirmAction(`Remove ${x.name}?`, "It'll disappear from the soundboard.", "Remove",
+          async () => { try { await api(`/api/servers/${sv.id}/emoji/${x.id}`, { method: "DELETE" }); setTimeout(() => serverSettingsDialog(S.servers.get(sv.id)), 400); } catch (e) { toast(e.message); } }) }, ic("trash")))))
+        : h("p", { class: "hint", text: "Short sounds (up to 5 seconds) anyone can play in this server's voice calls from the soundboard. Using them in other calls needs TMC Turbo." }));
   }
   /** shrink a picture to fit in max×max (keeps transparency) */
   async function shrinkImage(file, max) {
@@ -2442,6 +2496,90 @@
     });
   }
 
+  // ---------- soundboard ----------
+  const BUILTIN_SOUNDS = [["airhorn", "Airhorn", "📯"], ["boing", "Boing", "🦘"], ["ding", "Ding", "🔔"], ["drumroll", "Ba dum tss", "🥁"], ["sad", "Sad trombone", "🎺"], ["applause", "Applause", "👏"]];
+  /** the built-in sounds are made on the spot (no files needed) */
+  function synth(name) {
+    audioCtx ||= new (window.AudioContext || window.webkitAudioContext)();
+    const ctx = audioCtx, now = ctx.currentTime, out = ctx.createGain();
+    out.gain.value = 0.35;
+    out.connect(ctx.destination);
+    const tone = (type, freq, start, dur, glideTo, vol = 1) => {
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.type = type;
+      o.frequency.setValueAtTime(freq, now + start);
+      if (glideTo) o.frequency.exponentialRampToValueAtTime(glideTo, now + start + dur);
+      g.gain.setValueAtTime(0.0001, now + start);
+      g.gain.exponentialRampToValueAtTime(vol, now + start + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + start + dur);
+      o.connect(g).connect(out);
+      o.start(now + start);
+      o.stop(now + start + dur + 0.05);
+    };
+    const noise = (start, dur, vol = 0.6, filterFreq = 0) => {
+      const buf = ctx.createBuffer(1, Math.ceil(ctx.sampleRate * dur), ctx.sampleRate);
+      const data = buf.getChannelData(0);
+      for (let i = 0; i < data.length; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / data.length);
+      const src = ctx.createBufferSource(), g = ctx.createGain();
+      src.buffer = buf;
+      g.gain.value = vol;
+      let node = src;
+      if (filterFreq) { const f = ctx.createBiquadFilter(); f.type = "bandpass"; f.frequency.value = filterFreq; node = src.connect(f); }
+      node.connect(g).connect(out);
+      src.start(now + start);
+    };
+    if (name === "airhorn") for (const [i, t] of [0, 0.32, 0.64].entries()) { tone("sawtooth", 466, t, i === 2 ? 0.7 : 0.25); tone("sawtooth", 587, t, i === 2 ? 0.7 : 0.25, null, 0.6); }
+    if (name === "boing") tone("sine", 180, 0, 0.5, 720);
+    if (name === "ding") { tone("sine", 1318, 0, 1.2); tone("sine", 2637, 0, 0.6, null, 0.3); }
+    if (name === "drumroll") { noise(0, 0.1, 0.8, 200); noise(0.18, 0.1, 0.8, 300); tone("triangle", 120, 0, 0.15); tone("triangle", 140, 0.18, 0.15); noise(0.4, 0.6, 0.5, 6000); }
+    if (name === "sad") [392, 370, 349, 330].forEach((f, i) => tone("sawtooth", f, i * 0.4, i === 3 ? 1 : 0.38, i === 3 ? 300 : null, 0.6));
+    if (name === "applause") for (let i = 0; i < 24; i++) noise(i * 0.06 + Math.random() * 0.04, 0.08, 0.5, 1500 + Math.random() * 2500);
+  }
+  let soundNoteTimer;
+  function playSound(sound, from) {
+    if (!S.call || S.selfDeaf) return;
+    const label = sound.builtin ? BUILTIN_SOUNDS.find(([id]) => id === sound.builtin)?.[1] : sound.name;
+    try {
+      if (sound.builtin) synth(sound.builtin);
+      else { const a = new Audio(`/api/media/${sound.id}`); a.volume = 0.6; a.play().catch(() => {}); }
+    } catch {}
+    const stage = $("#call-stage");
+    $(".sb-note", stage)?.remove();
+    stage.append(h("div", { class: "sb-note" }, ic("music"), `${nameOf(userOf(from))} played ${label}`));
+    clearTimeout(soundNoteTimer);
+    soundNoteTimer = setTimeout(() => $(".sb-note")?.remove(), 2500);
+  }
+  function openSoundboard(anchor) {
+    if (!S.call) return;
+    const p = $("#emoji-picker");
+    if (!p.classList.contains("hidden") && p.dataset.mode === "sounds") return closeEmojiPicker();
+    pickerDone?.();
+    pickerDone = null;
+    p.dataset.mode = "sounds";
+    const btn = (label, emoji, key, locked) => h("button", { type: "button", class: "sb-sound" + (locked ? " locked" : ""), onclick: () => {
+      if (locked) { closeEmojiPicker(); return turboUpsell("Sounds from other servers need TMC Turbo"); }
+      send({ type: "sound", sound: key });
+    } }, h("span", { class: "sb-emoji", text: emoji }), h("span", { text: label }));
+    const here = isServerChannel(S.call.room) ? serverOfChannel(S.call.room) : null;
+    const servers = [...S.servers.values()].filter((sv) => sv.sounds?.length).sort((a, b) => (a === here ? -1 : b === here ? 1 : 0));
+    fill(p, h("div", { class: "sb-panel" },
+      h("div", { class: "custom-set-title", text: "Soundboard" }),
+      h("div", { class: "sb-grid" }, ...BUILTIN_SOUNDS.map(([id, label, em]) => btn(label, em, `builtin:${id}`, false))),
+      ...servers.map((sv) => {
+        const locked = sv !== here && !S.me.turbo;
+        return h("div", {}, h("div", { class: "custom-set-title" }, sv.name, locked ? h("span", { class: "xt-badge" }, ic("zap"), "TURBO") : null),
+          h("div", { class: "sb-grid" }, ...sv.sounds.map((x) => btn(x.name, "🔊", x.id, locked))));
+      }),
+      h("p", { class: "hint sb-hint", text: "Everyone in the call hears it (unless they're deafened)." })));
+    p.classList.remove("hidden");
+    place(p, () => {
+      const r = anchor.getBoundingClientRect();
+      const left = Math.min(Math.max(10, r.left + r.width / 2 - p.offsetWidth / 2), innerWidth - p.offsetWidth - 10);
+      const top = r.top - p.offsetHeight - 8 > 10 ? r.top - p.offsetHeight - 8 : r.bottom + 8;
+      Object.assign(p.style, { left: left + "px", top: top + "px" });
+    });
+  }
+
   // ---------- polls ----------
   const POLL_LENGTHS = [[3600e3, "1 hour"], [4 * 3600e3, "4 hours"], [8 * 3600e3, "8 hours"], [86400e3, "24 hours"], [3 * 86400e3, "3 days"], [7 * 86400e3, "1 week"], [0, "Until I end it"]];
   function pollDialog() {
@@ -2605,6 +2743,7 @@
   }
   function openEmojiPicker(anchor, onPick, onClose, onGif, onSticker) {
     const p = $("#emoji-picker");
+    p.dataset.mode = "emoji";
     pickerDone?.();
     pickerDone = onClose || null;
     const emojiGrid = () => h("div", { class: "emoji-grid" }, ...EMOJIS.map((em) => h("button", { type: "button", text: em, onclick: () => { onPick(em); closeEmojiPicker(); } })));
@@ -4662,6 +4801,7 @@
       h("div", { class: "vp-btns" },
         h("button", { class: "icon-btn" + (S.call.camTrack ? " on" : ""), title: S.call.camTrack ? "Turn off camera" : "Turn on camera", onclick: toggleCamera }, ic("video")),
         canShareScreen ? h("button", { class: "icon-btn" + (S.call.screenTrack ? " on" : ""), title: S.call.screenTrack ? "Stop sharing" : "Share your screen", onclick: toggleScreen }, ic("screen")) : null,
+        h("button", { class: "icon-btn sb-btn", title: "Soundboard", onclick: (e) => openSoundboard(e.currentTarget) }, ic("music")),
         h("button", { class: "icon-btn hangup", title: "Disconnect", onclick: () => leaveCall() }, ic("phone-off"))));
   }
 
@@ -4711,6 +4851,7 @@
       canShareScreen ? ctrl("screen", S.call.screenTrack ? "Stop sharing" : "Share your screen", !!S.call.screenTrack, toggleScreen) : null,
       ctrl(S.selfMute || S.selfDeaf ? "mic-off" : "mic", S.selfMute || S.selfDeaf ? "Unmute" : "Mute", false, toggleMute, S.selfMute || S.selfDeaf ? "muted" : ""),
       ctrl(S.selfDeaf ? "headphones-off" : "headphones", S.selfDeaf ? "Undeafen" : "Deafen", false, toggleDeafen, S.selfDeaf ? "muted" : ""),
+      ctrl("music", "Soundboard", false, (e) => openSoundboard(e.currentTarget), "sb-btn"),
       ctrl("phone-off", "Disconnect", false, () => leaveCall(), "hangup"));
     if (!stage.contains(grid)) fill(stage, grid, controls);
     else stage.replaceChild(controls, $(".stage-controls", stage));
@@ -4869,7 +5010,7 @@
     if (!e.target.closest("#popout, .av, .msg-author, .member, .mention-chip, #status-menu, .modal-backdrop")) closePopout();
     if (!e.target.closest("#status-menu, #me-button, #header-me, #server-header, #chan-menu-btn, #mute-chat-btn, #attach-btn")) $("#status-menu").classList.add("hidden");
     updateScrim();
-    if (!e.target.closest("#emoji-picker, #emoji-btn, .msg-actions")) closeEmojiPicker();
+    if (!e.target.closest("#emoji-picker, #emoji-btn, .msg-actions, .sb-btn")) closeEmojiPicker();
   });
   document.addEventListener("keydown", (e) => {
     if (lightbox && (e.key === "ArrowRight" || e.key === "ArrowLeft")) {

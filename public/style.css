@@ -1583,3 +1583,17 @@ img.sticker { display: block; width: 160px; height: 160px; object-fit: contain; 
 .channel-list li.thread-row { padding: 4px 8px 4px 30px; font-size: 14px; }
 .thread-elbow { position: absolute; left: 16px; top: -2px; width: 10px; height: 16px; border: solid var(--faint); border-width: 0 0 2px 2px; border-radius: 0 0 0 6px; }
 .topic.link-topic { cursor: pointer; } .topic.link-topic:hover { color: var(--text); text-decoration: underline; }
+
+/* ---------- soundboard ---------- */
+.sb-panel { padding: 4px; }
+.sb-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 6px; margin-bottom: 10px; }
+.sb-sound { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 10px 6px; border-radius: 10px; border: none; background: var(--bg-2); color: var(--text); font-size: 13px; font-weight: 600; text-align: center; }
+.sb-sound:hover { background: var(--hover-2); }
+.sb-sound:active { transform: scale(.96); }
+.sb-sound.locked { opacity: .5; }
+.sb-emoji { font-size: 24px; line-height: 1; }
+.sb-hint { margin: 0 4px 4px; font-size: 12px; }
+.call-stage { position: relative; }
+.sb-note { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); z-index: 3; display: flex; align-items: center; gap: 6px; background: rgba(0, 0, 0, .7); color: #fff; font-size: 13px; font-weight: 600; padding: 6px 12px; border-radius: 999px; animation: tipin .15s ease-out; white-space: nowrap; }
+.sb-note .ic { width: 14px; height: 14px; }
+.sb-preview { width: 100%; margin-bottom: 12px; }
