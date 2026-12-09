@@ -206,7 +206,24 @@ const ADDED_COLUMNS = [
   ["server_members", "s_pronouns", "TEXT"],
   ["server_members", "s_bio", "TEXT"],
   ["server_channels", "perms", "TEXT"], // {view: [roleIds] | null, send: [roleIds] | null}
+  ["server_channels", "slowmode", "INTEGER NOT NULL DEFAULT 0"], // seconds between messages (staff are exempt)
+  ["servers", "word_filter", "TEXT"], // JSON list of blocked words
 ];
+const SLOWMODES = [0, 5, 10, 30, 60, 300, 900, 3600];
+const MAX_FILTER_WORDS = 100;
+/** blocked words, matched as whole words (or phrases), ignoring case */
+function cleanWordList(list) {
+  if (!Array.isArray(list)) return [];
+  return [...new Set(list.map((w) => String(w ?? "").toLowerCase().trim().replace(/\s+/g, " ")).filter((w) => w.length >= 2 && w.length <= 32))].slice(0, MAX_FILTER_WORDS);
+}
+function findBlockedWord(text, words) {
+  const t = String(text || "").toLowerCase().replace(/\s+/g, " ");
+  for (const w of words) {
+    const esc = w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    if (new RegExp(`(^|[^\\p{L}\\p{N}])${esc}($|[^\\p{L}\\p{N}])`, "u").test(t)) return w;
+  }
+  return null;
+}
 const MAX_ROLES_PER_SERVER = 25;
 const ROLE_NAME_RE = /^[A-Za-z0-9_.]{2,24}$/;
 const RESERVED_ROLE_NAMES = ["everyone", "here"];
@@ -699,6 +716,31 @@ export class Hub extends DurableObject {
     return this.all("SELECT id, name FROM server_roles WHERE server_id = ? AND mentionable = 1", serverId)
       .filter((r) => new RegExp(`(^|[^\\w])@${r.name.toLowerCase().replace(/\./g, "\\.")}(?![\\w.])`).test(lowered)).map((r) => r.id);
   }
+  /** owner/mods of the server, or site admins in #globals */
+  staffHere(u, channel) {
+    if (channel === GLOBAL_CHANNEL) return this.isAdmin(u);
+    const sid = this.channelServer(channel);
+    return !!sid && this.isServerStaff(sid, u.id);
+  }
+  /** who may @everyone / @here: server owner & mods, site admins in #globals, anyone in a group chat */
+  canPingAll(userId, channel) {
+    if (channel.startsWith("g:")) return true;
+    if (channel === GLOBAL_CHANNEL) return this.isAdmin(this.user(userId));
+    const sid = this.channelServer(channel);
+    return !!sid && this.isServerStaff(sid, userId);
+  }
+  wordFilterFor(channel) {
+    try {
+      if (channel === GLOBAL_CHANNEL) return JSON.parse(this.setting("globals_filter") || "[]");
+      const sid = this.channelServer(channel);
+      return sid ? JSON.parse(this.one("SELECT word_filter FROM servers WHERE id = ?", sid)?.word_filter || "[]") : [];
+    } catch {
+      return [];
+    }
+  }
+  slowmodeOf(channel) {
+    return channel.startsWith("ch:") ? this.one("SELECT slowmode FROM server_channels WHERE id = ?", channel.slice(3))?.slowmode || 0 : 0;
+  }
   canRead(u, channel) {
     const members = this.membersOf(channel);
     return members === null || members.includes(u.id);
@@ -751,10 +793,11 @@ export class Hub extends DurableObject {
         .filter((c) => !forUser || allowed(Hub.perms(c).view))
         .map((c) => {
           const p = Hub.perms(c);
-          return { key: `ch:${c.id}`, name: c.name, topic: c.topic, type: c.type || "text", perms: p, canSend: !forUser || allowed(p.send) };
+          return { key: `ch:${c.id}`, name: c.name, topic: c.topic, type: c.type || "text", perms: p, canSend: !forUser || allowed(p.send), slowmode: c.slowmode || 0 };
         }),
       roles,
       memberRoles,
+      wordFilter: forUser === s.owner_id ? JSON.parse(s.word_filter || "[]") : undefined,
       members: this.all("SELECT user_id FROM server_members WHERE server_id = ? ORDER BY joined", s.id).map((r) => r.user_id),
       mods: this.all("SELECT user_id FROM server_members WHERE server_id = ? AND role = 'mod'", s.id).map((r) => r.user_id),
       // per-server profiles (TMC Turbo): only shown while that person has Turbo
@@ -1184,6 +1227,12 @@ export class Hub extends DurableObject {
         return json({ enabled: true, backups: list.objects.map((o) => ({ key: o.key, size: o.size, at: o.uploaded })).sort((a, b) => (a.key < b.key ? 1 : -1)) });
       }
       if (path === "/api/admin/backups/run" && method === "POST") return json(await this.backupToR2());
+      if (path === "/api/admin/filter" && method === "GET") return json({ words: this.wordFilterFor(GLOBAL_CHANNEL) });
+      if (path === "/api/admin/filter" && method === "POST") {
+        const words = cleanWordList((await req.json().catch(() => ({}))).words);
+        this.sql.exec("INSERT OR REPLACE INTO settings (key, value) VALUES ('globals_filter', ?)", JSON.stringify(words));
+        return json({ words });
+      }
       const dl = path.match(/^\/api\/admin\/backups\/(tmc-chatz-[\w.-]+\.ndjson)$/);
       if (dl && method === "GET" && this.env.BACKUPS) {
         const obj = await this.env.BACKUPS.get(dl[1]);
@@ -1794,6 +1843,16 @@ export class Hub extends DurableObject {
           if (m) attachments.push({ id: m.id, url: `/api/media/${m.id}`, mime: m.mime, w: m.w, h: m.h, size: m.size, duration: m.duration });
         }
         if (!text && !attachments.length) return;
+        if (!this.staffHere(u, channel)) {
+          const bad = findBlockedWord(text, this.wordFilterFor(channel));
+          if (bad) return ws.send(JSON.stringify({ type: "error", text: "that message has a word that's blocked here 🚫", restore: { channel, text } }));
+          const slow = this.slowmodeOf(channel);
+          const last = slow ? this.one("SELECT MAX(ts) AS t FROM messages WHERE channel = ? AND user_id = ?", channel, u.id)?.t : null;
+          if (last && Date.now() - last < slow * 1000) {
+            const wait = Math.ceil((slow * 1000 - (Date.now() - last)) / 1000);
+            return ws.send(JSON.stringify({ type: "error", text: `slowmode is on: you can send again in ${wait}s 🐢`, restore: { channel, text }, slowUntil: last + slow * 1000 }));
+          }
+        }
         if (this.tooFast(u.id)) return err("whoa, slow down there speedy 🐢");
         let kind = "text";
         if (/^\/roll\b/i.test(text)) {
@@ -1828,6 +1887,7 @@ export class Hub extends DurableObject {
         if (!row || row.user_id !== u.id || row.kind !== "text" || !this.canRead(u, row.channel)) return;
         const text = clean(d.text, u.turbo_since ? MAX_TEXT_TURBO : MAX_TEXT);
         if (!text || text === row.text) return;
+        if (!this.staffHere(u, row.channel) && findBlockedWord(text, this.wordFilterFor(row.channel))) return err("that edit has a word that's blocked here 🚫");
         const edited = Date.now();
         this.sql.exec("UPDATE messages SET text = ?, edited = ? WHERE id = ?", text, edited, row.id);
         this.sendTo(row.channel, { type: "message_update", message: this.message({ ...row, text, edited }) });
@@ -2243,6 +2303,7 @@ export class Hub extends DurableObject {
           this.sql.exec("UPDATE servers SET name = ? WHERE id = ?", name, s.id);
         }
         if (d.resetInvite) this.sql.exec("UPDATE servers SET invite = ? WHERE id = ?", this.newInvite(), s.id);
+        if (Array.isArray(d.wordFilter)) this.sql.exec("UPDATE servers SET word_filter = ? WHERE id = ?", JSON.stringify(cleanWordList(d.wordFilter)), s.id);
         this.pushServer(s.id);
         return;
       }
@@ -2299,6 +2360,7 @@ export class Hub extends DurableObject {
           if (!name) return err("channel names: a–z, 0–9 and dashes, max 24 characters");
           if (this.one("SELECT id FROM server_channels WHERE server_id = ? AND name = ? AND id != ?", s.id, name, c.id)) return err("that channel already exists");
           this.sql.exec("UPDATE server_channels SET name = ?, topic = ? WHERE id = ?", name, oneLine(d.topic, 120), c.id);
+          if (SLOWMODES.includes(d.slowmode)) this.sql.exec("UPDATE server_channels SET slowmode = ? WHERE id = ?", d.slowmode, c.id);
           if (d.perms && typeof d.perms === "object") {
             const valid = new Set(this.all("SELECT id FROM server_roles WHERE server_id = ?", s.id).map((r) => r.id));
             const list = (v) => (Array.isArray(v) ? [...new Set(v.map(String))].filter((id) => valid.has(id)) : null);
@@ -2536,6 +2598,11 @@ export class Hub extends DurableObject {
       let mentions = personal ? row.n
         : this.one("SELECT COUNT(*) AS n FROM (SELECT 1 FROM messages WHERE channel = ? AND ts > ? AND user_id != ? AND instr(lower(text), ?) > 0 LIMIT 100)",
             key, since, u.id, `@${u.username}`).n;
+      if (!personal && !mentions) {
+        for (const m of this.all("SELECT user_id FROM messages WHERE channel = ? AND ts > ? AND user_id != ? AND instr(lower(text), '@everyone') > 0 LIMIT 50", key, since, u.id)) {
+          if (this.canPingAll(m.user_id, key)) mentions++;
+        }
+      }
       if (!personal && !mentions && key.startsWith("ch:")) {
         // @a role you have
         const sid = this.channelServer(key);
@@ -2748,10 +2815,12 @@ export class Hub extends DurableObject {
     const lowered = msg.text.toLowerCase();
     const sid = this.channelServer(msg.channel);
     const roles = sid ? this.mentionedRoles(sid, msg.text) : [];
+    const everyone = /(^|[^\w])@everyone(?![\w.])/i.test(msg.text) && this.canPingAll(u.id, msg.channel);
     const roleHolders = new Set(roles.length ? this.all(`SELECT user_id FROM member_roles WHERE server_id = ? AND role_id IN (${roles.map(() => "?").join(",")})`, sid, ...roles).map((r) => r.user_id) : []);
     const targets = candidates.filter((id) => {
       if (id === u.id || this.blockedEitherWay(id, u.id)) return false;
       const pinged = id === replyAuthor || lowered.includes(`@${this.user(id)?.username}`) || roleHolders.has(id);
+      if (everyone && !this.isMutedFor(id, msg.channel)) return true;
       if (pinged) return true; // @mentions and replies get through mutes
       return personal && !this.isMutedFor(id, msg.channel);
     });

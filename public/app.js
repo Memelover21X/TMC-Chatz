@@ -158,6 +158,9 @@
     const ids = sv.memberRoles?.[userId] || [];
     return (sv.roles || []).filter((r) => ids.includes(r.id)).sort((a, b) => a.position - b.position);
   }
+  /** server owner & mods, site admins in #globals, anyone in a group chat */
+  const canPingAll = (userId, key) => key?.startsWith("g:") || (key === GLOBAL ? !!userOf(userId)?.admin
+    : isServerChannel(key) ? ["owner", "mod"].includes(roleIn(serverOfChannel(key), userId)) : false);
   const myRolesIn = (key) => (isServerChannel(key) && S.me ? rolesOfUser(serverOfChannel(key), S.me.id) : []);
   /** the colour of someone's highest coloured role in that chat's server */
   const roleColor = (u, key = S.channel) => (isServerChannel(key) ? rolesOfUser(serverOfChannel(key), u.id).find((r) => r.color)?.color : null) || null;
@@ -383,6 +386,7 @@
       if (/^\*\*.+\*\*$/.test(part)) return h("b", { text: part.slice(2, -2) });
       if (/^_.+_$/.test(part) && part.length > 2) return h("i", { text: part.slice(1, -1) });
       if (/^`.+`$/.test(part)) return h("code", { text: part.slice(1, -1) });
+      if (/^@(everyone|here)$/i.test(part)) return h("span", { class: "mention-chip everyone-chip", text: part.toLowerCase() });
       if (part.startsWith("@")) {
         const u = [...S.users.values()].find((x) => x.username === part.slice(1).toLowerCase());
         if (u) return h("span", { class: "mention-chip", text: "@" + nameOf(u), onclick: (e) => showProfile(u.id, e.target) });
@@ -396,8 +400,9 @@
   const isJumbo = (t) => t.length <= 24 && /^(\p{Extended_Pictographic}|\p{Emoji_Modifier}|‍|️|\s)+$/u.test(t);
   const mentionRe = (name) => new RegExp(`(^|[^\\w])@${name.replace(/\./g, "\\.")}(?![\\w.])`, "i");
   /** you're @mentioned by name, or by a role you have (in a server) */
-  const mentionsMe = (t, key = S.channel) => !!S.me && (mentionRe(S.me.username).test(t) ||
-    myRolesIn(key).some((r) => r.mentionable && mentionRe(r.name).test(t)));
+  const mentionsMe = (t, key = S.channel, authorId = null) => !!S.me && (mentionRe(S.me.username).test(t) ||
+    myRolesIn(key).some((r) => r.mentionable && mentionRe(r.name).test(t)) ||
+    (!!authorId && (mentionRe("everyone").test(t) || mentionRe("here").test(t)) && canPingAll(authorId, key)));
 
   // =====================================================================
   // Auth screens
@@ -696,6 +701,7 @@
         if (S.detached.has(msg.channel) && msg.channel === S.channel) { S.unread.add(msg.channel); renderJumpBar(); }
         const personal = isDm(msg.channel) || isGroup(msg.channel);
         if (personal) S.dms.set(msg.channel, msg.ts);
+        if (msg.userId === S.me.id && msg.channel === S.channel && slowmodeHere()) { S.slowUntil.set(msg.channel, msg.ts + slowmodeHere() * 1000); renderSlowmode(); }
         if (msg.channel === S.channel && S.detached.has(msg.channel) && msg.userId === S.me.id) {
           jumpToPresent();
         } else if (msg.channel === S.channel && !S.detached.has(msg.channel)) {
@@ -707,7 +713,7 @@
         } else {
           S.unread.add(msg.channel);
           // DMs and group chats always count; channels only for @mentions
-          const pingsMe = mentionsMe(msg.text, msg.channel) || msg.replyTo?.userId === S.me.id;
+          const pingsMe = mentionsMe(msg.text, msg.channel, msg.userId) || msg.replyTo?.userId === S.me.id;
           if (msg.userId !== S.me.id && ((personal && !isMuted(msg.channel)) || pingsMe)) {
             S.mentions.set(msg.channel, (S.mentions.get(msg.channel) || 0) + 1);
             if (personal && msg.kind !== "action") toast(`💬 ${nameOf(userOf(msg.userId))}${isGroup(msg.channel) ? ` in ${channelTitle(msg.channel)}` : ""}: ${msg.text ? msg.text.slice(0, 60) : msg.attachments?.some((x) => x.mime?.startsWith("audio/")) ? "sent a voice message 🎙️" : "sent an image 🖼️"}`);
@@ -771,6 +777,9 @@
       }
       case "error":
         toast(m.text);
+        // blocked word / slowmode: put the message back so it isn't lost
+        if (m.restore && m.restore.channel === S.channel && !$("#input").value) { $("#input").value = m.restore.text; $("#input").dispatchEvent(new Event("input")); }
+        if (m.slowUntil && m.restore) { S.slowUntil.set(m.restore.channel, m.slowUntil); renderSlowmode(); }
         break;
     }
   }
@@ -997,6 +1006,7 @@
       : locked ? `you're not friends with ${channelTitle()} right now`
       : isDm(c) ? `Message @${channelTitle()}` : isGroup(c) ? `Message ${channelTitle()}` : `Message #${channelTitle()}`;
     renderVoiceButtons();
+    renderSlowmode();
     const textChat = c !== "friends" && !isVoiceChannel(c) && validChannel(c);
     for (const id of ["#search-btn", "#pins-btn", "#mute-chat-btn"]) $(id).classList.toggle("hidden", !textChat);
     fill($("#mute-chat-btn"), ic(isMuted(c) ? "bell-off" : "bell"));
@@ -1192,14 +1202,18 @@
     const name = h("input", { class: "input", maxlength: 24, value: c.name });
     const topic = h("input", { class: "input", maxlength: 120, value: c.topic || "", placeholder: "what's it about?" });
     const view = rolePicker(sv, "Private channel", "Only these roles (plus the owner and mods) can see it.", c.perms?.view);
+    const slow = c.type === "voice" ? null : h("select", { class: "input" }, ...[[0, "Off"], [5, "5 seconds"], [10, "10 seconds"], [30, "30 seconds"], [60, "1 minute"], [300, "5 minutes"], [900, "15 minutes"], [3600, "1 hour"]]
+      .map(([v, t]) => h("option", { value: v, text: t, selected: (c.slowmode || 0) === v })));
     const post = c.type === "voice" ? null : rolePicker(sv, "Read-only", "Only these roles (plus the owner and mods) can send messages. Great for #announcements.", c.perms?.send);
     modal(`Edit #${c.name}`, [field("Channel Name", name), field("Topic", topic),
+      slow ? h("div", { class: "field" }, h("span", { class: "field-label", text: "Slowmode" }), slow,
+        h("p", { class: "hint", text: "How long people wait between messages. The owner and mods aren't slowed down." })) : null,
       h("div", { class: "field-label", style: { marginTop: "6px" }, text: "Permissions" }), view.el, post?.el,
       h("button", { class: "btn outline-danger", text: "Delete Channel", onclick: () => modal(`Delete #${c.name}?`,
         [h("p", { text: "All messages in this channel will be deleted for everyone." })],
         [{ text: "Cancel" }, { text: "Delete Channel", cls: "danger", run: () => send({ type: "channel_delete", key: c.key }) }]) })],
       [{ text: "Cancel" }, { text: "Save", cls: "brand", run: () => send({ type: "channel_update", key: c.key, name: name.value, topic: topic.value,
-        perms: { view: view.value(), send: post ? post.value() : c.perms?.send || null } }) }]);
+        perms: { view: view.value(), send: post ? post.value() : c.perms?.send || null }, slowmode: slow ? Number(slow.value) : undefined }) }]);
   }
 
   function serverSettingsDialog(sv) {
@@ -1220,6 +1234,8 @@
         canAct ? h("button", { class: "btn outline-danger small-btn", text: "Ban", onclick: () => banDialog(u, (reason, purge) => send({ type: "server_ban", id: sv.id, userId: id, reason, purge }), `They won't be able to rejoin ${sv.name}.`) }) : null);
     }));
     const bans = h("div", { class: "pick-list", id: "server-bans" }, h("p", { class: "hint", text: "loading…" }));
+    const filterBox = h("textarea", { class: "input", rows: 3, placeholder: "one word or phrase per line" });
+    filterBox.value = (sv.wordFilter || []).join("\n");
     send({ type: "server_bans", id: sv.id });
     modal(owner ? "Server Settings" : `${sv.name}: Moderation`, [
       owner ? field("Server Name", name) : null,
@@ -1240,10 +1256,12 @@
           h("span", { class: "hint", text: `${Object.values(sv.memberRoles || {}).filter((ids) => ids.includes(r.id)).length} members` }),
           ic("chevron-right", "mp-chev"))),
           sv.roles?.length ? null : h("p", { class: "hint", text: "Roles give people a colour, a group in the member list, an @mention, and access to private or read-only channels." }))) : null,
+      owner ? h("div", { class: "field" }, h("span", { class: "field-label", text: "Word Filter" }), filterBox,
+        h("p", { class: "hint", text: "Messages with these words or phrases are blocked (one per line). The owner and mods aren't filtered." })) : null,
       h("div", { class: "field-label", text: `Members — ${sv.members.length}` }), members,
       h("div", { class: "field-label", style: { marginTop: "14px" }, text: "Bans" }), bans,
     ].filter(Boolean), owner
-      ? [{ text: "Cancel" }, { text: "Save", cls: "brand", run: () => send({ type: "server_update", id: sv.id, name: name.value }) }]
+      ? [{ text: "Cancel" }, { text: "Save", cls: "brand", run: () => send({ type: "server_update", id: sv.id, name: name.value, wordFilter: filterBox.value.split(/[\n,]/) }) }]
       : [{ text: "Done", cls: "brand" }], { wide: true });
   }
 
@@ -1620,7 +1638,7 @@
         h("div", { class: "msg-content" }, "Blocked message · ", h("a", { text: "show", onclick: () => { revealed.add(m.id); rerenderMessage(m.id); } })));
     }
     const row = h("div", {
-      class: ["msg", grouped && "grouped", m.kind === "action" && "action", !mine && mentionsMe(m.text, m.channel) && "mentioned"].filter(Boolean).join(" "),
+      class: ["msg", grouped && "grouped", m.kind === "action" && "action", !mine && mentionsMe(m.text, m.channel, m.userId) && "mentioned"].filter(Boolean).join(" "),
       dataset: { id: m.id, user: m.userId },
     });
 
@@ -2252,8 +2270,31 @@
   }
   $("#voice-btn").addEventListener("click", startRecording);
 
+  // ---------- slowmode ----------
+  S.slowUntil = new Map(); // channel -> when you can send again
+  const slowmodeHere = () => {
+    const ch = isServerChannel(S.channel) ? serverOfChannel(S.channel)?.channels.find((x) => x.key === S.channel) : null;
+    return ch?.slowmode && !isStaff(serverOfChannel(S.channel)) ? ch.slowmode : 0;
+  };
+  const fmtWait = (sec) => (sec >= 60 ? `${Math.floor(sec / 60)}m${sec % 60 ? ` ${sec % 60}s` : ""}` : `${sec}s`);
+  let slowTimer = 0;
+  function renderSlowmode() {
+    clearTimeout(slowTimer);
+    const badge = $("#slow-badge");
+    const slow = slowmodeHere();
+    badge.classList.toggle("hidden", !slow);
+    if (!slow) return;
+    const left = Math.ceil(((S.slowUntil.get(S.channel) || 0) - Date.now()) / 1000);
+    badge.textContent = left > 0 ? `🐢 ${fmtWait(left)}` : `🐢 ${fmtWait(slow)}`;
+    badge.title = left > 0 ? `Slowmode: you can send again in ${fmtWait(left)}` : `Slowmode is on: one message every ${fmtWait(slow)}`;
+    badge.classList.toggle("waiting", left > 0);
+    if (left > 0) slowTimer = setTimeout(renderSlowmode, 1000);
+  }
+
   function submit() {
     if (uploading) return;
+    const waitLeft = Math.ceil(((S.slowUntil.get(S.channel) || 0) - Date.now()) / 1000);
+    if (slowmodeHere() && waitLeft > 0) return toast(`slowmode is on: you can send again in ${fmtWait(waitLeft)} 🐢`);
     let text = input.value.trim();
     if (S.pending.length) {
       const cmd0 = text.split(/\s/)[0].toLowerCase();
@@ -2826,6 +2867,14 @@
       h("p", { class: "hint about-foot", text: "TMC Chatz: a chat place for friends. Icons adapted from Lucide (ISC License)." })];
   }
 
+  function globalsFilterBox() {
+    const box = h("textarea", { class: "input", rows: 3, placeholder: "loading…", disabled: true });
+    api("/api/admin/filter").then((r) => { box.value = r.words.join("\n"); box.disabled = false; box.placeholder = "one word or phrase per line"; }).catch(() => {});
+    return h("div", { class: "field" }, box, h("div", { class: "btn-row" }, h("button", { class: "btn brand", text: "Save Filter", onclick: async () => {
+      try { const r = await api("/api/admin/filter", { method: "POST", body: { words: box.value.split(/[\n,]/) } }); box.value = r.words.join("\n"); toast(`word filter saved (${r.words.length} words)`); } catch (e) { toast(e.message); }
+    } })));
+  }
+
   // ----- Admin (site admins only) -----
   function adminTab() {
     const search = h("input", { class: "input", id: "admin-search", placeholder: "search by username or name", autocomplete: "off" });
@@ -2837,6 +2886,9 @@
       h("p", { class: "hint", text: "Site admins can ban accounts, delete any message they can see (including in #globals), and make other admins." }),
       h("div", { class: "field" }, search),
       h("div", { id: "admin-users", class: "admin-users" }, h("p", { class: "hint", text: "loading…" })),
+      h("h3", { text: "#globals word filter" }),
+      h("p", { class: "hint", text: "Messages in #globals with these words or phrases are blocked (one per line). Admins aren't filtered." }),
+      globalsFilterBox(),
       h("h3", { text: "💾 Backups" }),
       h("div", { class: "section-box" },
         h("div", {}, h("div", { class: "section-label", text: "Download a backup" }),
@@ -3855,7 +3907,7 @@
     if (!inDesktopApp || msg.userId === S.me.id || appLooking() || msg.kind === "action") return;
     if (S.me.blocked?.includes(msg.userId)) return;
     const personal = isDm(msg.channel) || isGroup(msg.channel);
-    const pingsMe = mentionsMe(msg.text, msg.channel) || msg.replyTo?.userId === S.me.id;
+    const pingsMe = mentionsMe(msg.text, msg.channel, msg.userId) || msg.replyTo?.userId === S.me.id;
     if (!((personal && !isMuted(msg.channel)) || pingsMe)) return;
     const who = nameOf(userOf(msg.userId));
     const where = isDm(msg.channel) ? "" : isGroup(msg.channel) ? ` in ${channelTitle(msg.channel)}` : ` in #${channelTitle(msg.channel)}`;

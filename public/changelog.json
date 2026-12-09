@@ -1,6 +1,17 @@
 {
   "releases": [
     {
+      "version": "2.5.0",
+      "name": "Megaphone",
+      "date": "December 2026",
+      "items": [
+        "@everyone and @here: server owners and mods can ping the whole server (or just who's online). Anyone can in a group chat",
+        "Slowmode for server channels: from 5 seconds to an hour between messages, with a countdown by the message box",
+        "Word filter: server owners block words or phrases (Server Settings), and admins can filter #globals",
+        "If a message gets blocked, it goes back in the box so you don't lose it"
+      ]
+    },
+    {
       "version": "2.4.0",
       "name": "Ranks",
       "date": "December 2026",
