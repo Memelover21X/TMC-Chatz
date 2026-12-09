@@ -1603,3 +1603,23 @@ img.sticker { display: block; width: 160px; height: 160px; object-fit: contain; 
 .search-chip { border: 1px solid var(--line); background: var(--bg-2); color: var(--text); border-radius: 999px; padding: 4px 10px; font-size: 13px; }
 .search-chip:hover { border-color: var(--brand); color: var(--text-strong); }
 .search-help { margin: 4px 0 10px; font-size: 12px; }
+
+/* ---------- reports ---------- */
+.msg-actions .report-btn:hover { color: var(--dnd); }
+.report-reasons { display: flex; flex-direction: column; gap: 4px; margin: 8px 0 12px; }
+.report-reason { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 8px; background: var(--bg-2); cursor: pointer; text-transform: none; letter-spacing: 0; font-weight: 500; font-size: 15px; color: var(--text); }
+.report-reason:has(input:checked) { outline: 2px solid var(--brand); }
+.report-reason input { accent-color: var(--brand); width: 18px; height: 18px; }
+.report-quote { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; border-left: 3px solid var(--dnd); background: var(--bg-2); border-radius: 4px; margin-bottom: 8px; }
+.report-quote b { color: var(--text-strong); font-size: 14px; }
+.report-card { background: var(--bg-2); border-radius: 10px; padding: 14px; margin-bottom: 12px; border-left: 3px solid var(--dnd); }
+.report-card.handled { border-left-color: var(--faint); opacity: .75; }
+.report-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.report-tag { background: color-mix(in srgb, var(--dnd) 20%, transparent); color: var(--text-strong); font-size: 12px; font-weight: 700; padding: 2px 8px; border-radius: 999px; }
+.report-snap { background: var(--bg-3); border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 4px; font-size: 14px; }
+.report-line { display: flex; gap: 8px; color: var(--muted); overflow-wrap: anywhere; }
+.report-line b { color: var(--text); flex-shrink: 0; }
+.report-line.reported { color: var(--text-strong); background: color-mix(in srgb, var(--dnd) 12%, transparent); border-radius: 4px; padding: 2px 4px; margin: 0 -4px; }
+.report-note { margin: 8px 0 0; font-style: italic; color: var(--text); }
+.report-card .btn-row { margin-top: 10px; }
+.settings-nav .badge { margin-left: auto; }

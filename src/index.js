@@ -138,6 +138,21 @@ const SCHEMA = [
      created INTEGER NOT NULL,
      last_ts INTEGER NOT NULL,
      count INTEGER NOT NULL DEFAULT 0)`,
+  `CREATE TABLE IF NOT EXISTS reports (
+     id TEXT PRIMARY KEY,
+     message_id TEXT NOT NULL,
+     channel TEXT NOT NULL,
+     server_id TEXT,
+     reporter_id TEXT NOT NULL,
+     author_id TEXT NOT NULL,
+     reason TEXT NOT NULL,
+     note TEXT NOT NULL DEFAULT '',
+     snapshot TEXT NOT NULL,
+     created INTEGER NOT NULL,
+     status TEXT NOT NULL DEFAULT 'open',
+     handled_by TEXT,
+     handled_at INTEGER,
+     outcome TEXT)`,
   `CREATE TABLE IF NOT EXISTS group_chats (
      id TEXT PRIMARY KEY,
      name TEXT NOT NULL DEFAULT '',
@@ -239,6 +254,7 @@ const EMOJI_NAME_RE = /^[A-Za-z0-9_]{2,32}$/;
 const MAX_EMOJI_PER_SERVER = 50;
 const MAX_STICKERS_PER_SERVER = 20;
 const MAX_SOUNDS_PER_SERVER = 24;
+const REPORT_REASONS = ["spam", "harassment", "hate", "sexual", "violence", "self-harm", "other"];
 const BUILTIN_SOUNDS = ["airhorn", "boing", "ding", "drumroll", "sad", "applause"];
 const SLOWMODES = [0, 5, 10, 30, 60, 300, 900, 3600];
 const MAX_FILTER_WORDS = 100;
@@ -1112,6 +1128,29 @@ export class Hub extends DurableObject {
     const t = this.one("SELECT * FROM threads WHERE parent_id = ?", messageId);
     return t ? this.threadView(t) : null;
   }
+  // ----- reports -----
+  adminIds() {
+    const names = this.adminNames();
+    return this.all("SELECT id, username, admin FROM users WHERE banned_at IS NULL").filter((r) => r.admin === 1 || names.includes(r.username)).map((r) => r.id);
+  }
+  /** who handles a report: site admins always, plus the owner & mods of the server it's in */
+  canHandleReport(u, r) {
+    return this.isAdmin(u) || (!!r.server_id && this.isServerStaff(r.server_id, u.id));
+  }
+  reportView(r) {
+    return {
+      id: r.id, messageId: r.message_id, channel: r.channel, serverId: r.server_id, reporterId: r.reporter_id, authorId: r.author_id,
+      reason: r.reason, note: r.note, snapshot: JSON.parse(r.snapshot), created: r.created, status: r.status,
+      handledBy: r.handled_by, handledAt: r.handled_at, outcome: r.outcome,
+      stillThere: !!this.one("SELECT 1 AS x FROM messages WHERE id = ?", r.message_id),
+    };
+  }
+  reportsFor(u) {
+    const admin = this.isAdmin(u);
+    const servers = this.all("SELECT server_id FROM server_members WHERE user_id = ? AND role = 'mod' UNION SELECT id FROM servers WHERE owner_id = ?", u.id, u.id).map((r) => r.server_id ?? r.id);
+    return this.all("SELECT * FROM reports ORDER BY (status = 'open') DESC, created DESC LIMIT 200")
+      .filter((r) => admin || (r.server_id && servers.includes(r.server_id))).slice(0, 100).map((r) => this.reportView(r));
+  }
   /** "pizza from:bean in:#general has:image before:2026-12-01" -> filters + the words left over */
   parseSearch(u, raw) {
     const f = { text: "", from: null, in: null, mentions: null, has: [], before: null, after: null, pinned: false, filters: false };
@@ -1957,6 +1996,7 @@ export class Hub extends DurableObject {
             unread: this.unreadFor(u),
             mutes: this.mutesOf(u.id),
             quickReactions: QUICK_REACTIONS,
+            openReports: this.reportsFor(u).filter((r) => r.status === "open").length,
           }),
         );
         if (!wasOnline) this.pushUser(u.id);
@@ -2137,6 +2177,49 @@ export class Hub extends DurableObject {
         if (!name) return;
         this.sql.exec("UPDATE threads SET name = ? WHERE id = ?", name, t.id);
         this.sendTo(t.channel, { type: "thread", thread: this.threadView({ ...t, name }) });
+        return;
+      }
+
+      // ----- reports -----
+      case "report": {
+        const row = this.one("SELECT * FROM messages WHERE id = ?", String(d.id ?? ""));
+        if (!row || !this.canRead(u, row.channel) || row.user_id === u.id) return;
+        const reason = REPORT_REASONS.includes(d.reason) ? d.reason : "other";
+        if (this.one("SELECT 1 AS x FROM reports WHERE message_id = ? AND reporter_id = ? AND status = 'open'", row.id, u.id)) {
+          return ws.send(JSON.stringify({ type: "report_done", already: true }));
+        }
+        if (this.one("SELECT COUNT(*) AS n FROM reports WHERE reporter_id = ? AND created > ?", u.id, Date.now() - 3600e3).n >= 10) return err("that's a lot of reports, try again in a bit");
+        // keep a copy of the message and the few before it, in case it's deleted
+        const context = this.all("SELECT * FROM messages WHERE channel = ? AND ts <= ? ORDER BY ts DESC LIMIT 4", row.channel, row.ts).reverse()
+          .map((m) => ({ id: m.id, userId: m.user_id, text: m.text.slice(0, 500), ts: m.ts, attachments: m.attachments ? JSON.parse(m.attachments).map((a) => a.url) : [] }));
+        const id = randomId();
+        const sid = this.channelServer(row.channel);
+        this.sql.exec("INSERT INTO reports (id, message_id, channel, server_id, reporter_id, author_id, reason, note, snapshot, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          id, row.id, row.channel, sid, u.id, row.user_id, reason, clean(d.note, 500), JSON.stringify(context), Date.now());
+        const handlers = new Set(this.adminIds());
+        if (sid) for (const r of this.all("SELECT user_id FROM server_members WHERE server_id = ? AND role = 'mod' UNION SELECT owner_id FROM servers WHERE id = ?", sid, sid)) handlers.add(r.user_id ?? r.owner_id);
+        handlers.delete(row.user_id); // never tell the person being reported
+        for (const hid of handlers) this.notify(hid, { type: "report_new", count: 1 });
+        this.ctx.waitUntil(this.pushTo([...handlers], { kind: "report", title: "New report 🚩", body: `A message was reported for ${reason}`, tag: "report", url: "/#reports" }));
+        ws.send(JSON.stringify({ type: "report_done" }));
+        return;
+      }
+      case "reports": {
+        ws.send(JSON.stringify({ type: "reports", reports: this.reportsFor(u) }));
+        return;
+      }
+      case "report_handle": {
+        const r = this.one("SELECT * FROM reports WHERE id = ?", String(d.id ?? ""));
+        if (!r || !this.canHandleReport(u, r)) return;
+        let outcome = ["dismissed", "resolved"].includes(d.status) ? d.status : "resolved";
+        if (d.deleteMessage) {
+          const row = this.one("SELECT * FROM messages WHERE id = ?", r.message_id);
+          if (row && this.canRemoveMessage(u, row)) { this.removeMessage(row); outcome = "message deleted"; }
+        }
+        // every open report about this message is handled at once
+        this.sql.exec("UPDATE reports SET status = ?, handled_by = ?, handled_at = ?, outcome = ? WHERE message_id = ? AND status = 'open'",
+          d.status === "dismissed" ? "dismissed" : "resolved", u.id, Date.now(), outcome, r.message_id);
+        ws.send(JSON.stringify({ type: "reports", reports: this.reportsFor(u) }));
         return;
       }
 

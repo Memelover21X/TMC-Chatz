@@ -1,6 +1,17 @@
 {
   "releases": [
     {
+      "version": "2.11.0",
+      "name": "Watchtower",
+      "date": "December 2026",
+      "items": [
+        "Report a message: hover it and tap the 🚩 (or long-press on a phone), pick a reason and add a note if you like",
+        "Reports go to TMC Chatz admins, and to the server's owner and mods for messages in their server. The reporter stays anonymous",
+        "A new Reports page in Settings (for admins and server staff) shows the message with what was said just before it, even if it's since been deleted",
+        "Handle a report by deleting the message, banning the person, marking it handled or dismissing it"
+      ]
+    },
+    {
       "version": "2.10.0",
       "name": "Spotlight",
       "date": "December 2026",

@@ -539,6 +539,8 @@
     for (const sv of m.servers || []) (sv.threads || []).forEach(noteThread);
     switch (m.type) {
       case "ready": {
+        S.openReports = m.openReports || 0;
+        setTimeout(renderReportsTab, 0);
         S.retry = 0;
         setConn("");
         S.me = m.me;
@@ -578,6 +580,7 @@
       }
       case "server": {
         S.servers.set(m.server.id, m.server);
+        setTimeout(renderReportsTab, 0);
         // the channel you're in was deleted: go to the server's first channel
         if (isServerChannel(S.channel) && !validChannel(S.channel) && m.server.channels[0]) openChannel(m.server.channels[0].key);
         else {
@@ -618,6 +621,18 @@
         openChannel(m.channel);
         break;
       }
+      case "report_done":
+        toast(m.already ? "you already reported that, thanks" : "thanks, it's been reported 🚩");
+        break;
+      case "report_new":
+        S.openReports += m.count || 1;
+        renderReportsTab();
+        toast("🚩 a message was reported: see Settings → Reports");
+        if (settingsTab === "reports" && shown("#settings")) send({ type: "reports" });
+        break;
+      case "reports":
+        renderReports(m.reports);
+        break;
       case "mentions":
         renderInbox(m);
         break;
@@ -1714,6 +1729,74 @@
     modal(title, [h("p", { text })], [{ text: "Cancel" }, { text: button, cls: "danger", run }]);
   }
 
+  // ---------- reports ----------
+  const REPORT_REASONS = [["spam", "Spam or scams"], ["harassment", "Harassment or bullying"], ["hate", "Hate speech"], ["sexual", "Nudity or sexual content"],
+    ["violence", "Violence or threats"], ["self-harm", "Self-harm or suicide"], ["other", "Something else"]];
+  const reasonLabel = (r) => REPORT_REASONS.find(([id]) => id === r)?.[1] || r;
+  function reportDialog(m) {
+    let reason = null;
+    const list = h("div", { class: "report-reasons" }, ...REPORT_REASONS.map(([id, label]) => {
+      const radio = h("input", { type: "radio", name: "report-reason", value: id });
+      radio.addEventListener("change", () => (reason = id));
+      return h("label", { class: "report-reason" }, radio, h("span", { text: label }));
+    }));
+    const note = h("textarea", { class: "input", rows: 2, maxlength: 500, placeholder: "anything else we should know? (optional)" });
+    modal("Report Message", [
+      h("div", { class: "report-quote" }, h("b", { text: nameOf(userOf(m.userId)) }), h("span", { text: plainEmoji(m.text).slice(0, 200) || (m.attachments?.length ? "🖼️ image" : m.sticker ? "sticker" : "") })),
+      h("p", { class: "hint", text: isServerChannel(m.channel) ? "This goes to the server's owner and mods, and TMC Chatz admins. They won't be told who reported it." : "This goes to the TMC Chatz admins. They won't tell anyone who reported it." }),
+      h("div", { class: "field-label", text: "What's wrong with it?" }), list, note,
+    ], [{ text: "Cancel" }, { text: "Report", cls: "danger", run: () => {
+      if (!reason) { toast("pick a reason"); return false; }
+      send({ type: "report", id: m.id, reason, note: note.value });
+    } }]);
+  }
+  S.openReports = 0;
+  const canSeeReports = () => !!S.me && (S.me.admin || [...S.servers.values()].some((sv) => isStaff(sv)));
+  function renderReportsTab() {
+    $("#reports-tab").classList.toggle("hidden", !canSeeReports());
+    const badge = $("#reports-badge");
+    badge.textContent = S.openReports > 99 ? "99+" : S.openReports;
+    badge.classList.toggle("hidden", !S.openReports);
+  }
+  function reportsTab() {
+    send({ type: "reports" });
+    return [h("h2", { text: "Reports" }),
+      h("p", { class: "hint", text: "Messages people reported in chats you look after. Handle them to clear the list; the reporter stays anonymous." }),
+      h("div", { id: "reports-list" }, h("p", { class: "hint", text: "loading…" }))];
+  }
+  function renderReports(list) {
+    S.openReports = list.filter((r) => r.status === "open").length;
+    renderReportsTab();
+    const box = $("#reports-list");
+    if (!box) return;
+    const where = (r) => (r.channel === GLOBAL ? "#globals" : isServerChannel(r.channel) ? `#${channelTitle(r.channel)} in ${serverOfChannel(r.channel)?.name || "a server"}`
+      : isGroup(r.channel) ? channelTitle(r.channel) : isThread(r.channel) ? `a thread` : "a chat");
+    const card = (r) => {
+      const author = userOf(r.authorId);
+      const sv = r.serverId ? S.servers.get(r.serverId) : null;
+      const handle = (extra) => send({ type: "report_handle", id: r.id, ...extra });
+      return h("div", { class: "report-card" + (r.status === "open" ? "" : " handled") },
+        h("div", { class: "report-head" },
+          h("span", { class: "report-tag", text: reasonLabel(r.reason) }),
+          h("span", { class: "hint", text: `${where(r)} · ${stamp(r.created)}` })),
+        h("div", { class: "report-snap" }, ...r.snapshot.map((m) => h("div", { class: "report-line" + (m.id === r.messageId ? " reported" : "") },
+          h("b", { text: nameOf(userOf(m.userId)) }), h("span", { text: plainEmoji(m.text) || (m.attachments.length ? "🖼️ image" : "") })))),
+        r.note ? h("p", { class: "report-note", text: `“${r.note}”` }) : null,
+        r.status === "open"
+          ? h("div", { class: "btn-row" },
+              r.stillThere ? h("button", { class: "btn small-btn", onclick: () => { closeSettings(); jumpTo(r.channel, r.messageId); } }, "Jump to Message") : h("span", { class: "hint", text: "Message already deleted" }),
+              r.stillThere ? h("button", { class: "btn small-btn danger", onclick: () => handle({ deleteMessage: true, status: "resolved" }) }, "Delete Message") : null,
+              S.me.admin ? h("button", { class: "btn small-btn outline-danger", onclick: () => banDialog(author, (reason, purge) => { send({ type: "admin_ban", userId: author.id, reason, purge }); handle({ status: "resolved" }); }, "They'll be logged out everywhere and can't log back in.", "Also delete all their messages") }, "Ban from TMC Chatz")
+                : sv && isStaff(sv) ? h("button", { class: "btn small-btn outline-danger", onclick: () => banDialog(author, (reason, purge) => { send({ type: "server_ban", id: sv.id, userId: author.id, reason, purge }); handle({ status: "resolved" }); }, `They won't be able to rejoin ${sv.name}.`) }, `Ban from ${sv.name}`) : null,
+              h("button", { class: "btn small-btn", onclick: () => handle({ status: "resolved" }) }, "Mark Handled"),
+              h("button", { class: "btn small-btn link", onclick: () => handle({ status: "dismissed" }) }, "Dismiss"))
+          : h("p", { class: "hint", text: `${r.status === "dismissed" ? "Dismissed" : "Handled"}${r.outcome && r.outcome !== r.status ? ` (${r.outcome})` : ""} by ${nameOf(userOf(r.handledBy))} · ${stamp(r.handledAt)}` }));
+    };
+    const open = list.filter((r) => r.status === "open"), done = list.filter((r) => r.status !== "open");
+    fill(box, ...open.map(card), open.length ? null : h("div", { class: "friends-empty" }, h("div", { class: "big", text: "✨" }), h("p", { text: "no open reports" })),
+      done.length ? h("h3", { text: "Handled" }) : null, ...done.slice(0, 30).map(card));
+  }
+
   function banDialog(u, run, text, purgeLabel = "Also delete their messages in this server") {
     const reason = h("input", { class: "input", maxlength: 200, placeholder: "reason (optional)" });
     const purge = h("input", { type: "checkbox" });
@@ -1895,6 +1978,7 @@
     if (canPinHere(m.channel)) actions.append(h("button", { title: m.pinned ? "Unpin" : "Pin", onclick: () => send({ type: m.pinned ? "unpin" : "pin", id: m.id }) }, ic("pin")));
     if (mine && m.kind === "text" && !m.poll) actions.append(h("button", { title: "Edit", onclick: () => startEdit(m.id) }, ic("pencil")));
     if (canRemove(m)) actions.append(h("button", { title: mine ? "Delete" : "Delete (moderator)", onclick: (e) => confirmDelete(m, e.shiftKey) }, ic("trash")));
+    if (!mine && m.kind !== "action") actions.append(h("button", { title: "Report", class: "report-btn", onclick: () => reportDialog(m) }, ic("flag")));
     row.append(actions);
     // phones: long-press (Android fires "contextmenu" for it) opens the message sheet
     row.addEventListener("contextmenu", (e) => {
@@ -1949,7 +2033,8 @@
         canThread(m) ? item("message", m.thread ? "Open Thread" : "Create Thread", () => threadFrom(m)) : null,
         canPinHere(m.channel) ? item("pin", m.pinned ? "Unpin Message" : "Pin Message", () => send({ type: m.pinned ? "unpin" : "pin", id: m.id })) : null,
         mine && m.kind === "text" ? item("pencil", "Edit Message", () => startEdit(m.id)) : null,
-        canRemove(m) ? item("trash", mine ? "Delete Message" : "Delete Message (moderator)", () => confirmDelete(m, false), true) : null)));
+        canRemove(m) ? item("trash", mine ? "Delete Message" : "Delete Message (moderator)", () => confirmDelete(m, false), true) : null,
+        !mine && m.kind !== "action" ? item("flag", "Report Message", () => reportDialog(m), true) : null)));
     pop.classList.remove("hidden");
     place(pop, () => {});
   }
@@ -3107,7 +3192,7 @@
 
   const TAB_TITLES = {
     account: "My Account", profile: "Profiles", privacy: "Privacy & Safety", appearance: "Appearance",
-    notifications: "Notifications", turbo: "TMC Turbo", admin: "Admin", whatsnew: "What's New", about: "About",
+    notifications: "Notifications", turbo: "TMC Turbo", admin: "Admin", reports: "Reports", whatsnew: "What's New", about: "About",
   };
   /** no tab on a phone: show the list of settings pages first */
   function openSettings(tab) {
@@ -3147,7 +3232,7 @@
     body.dataset.tab = tab;
     fill(body, ...{
       account: accountTab, profile: profileTab, privacy: privacyTab, appearance: appearanceTab, notifications: notificationsTab,
-      turbo: turboTab, admin: adminTab, whatsnew: whatsNewTab, about: aboutTab,
+      turbo: turboTab, admin: adminTab, whatsnew: whatsNewTab, about: aboutTab, reports: reportsTab,
     }[tab]());
     if (tab === "profile") { updatePreview(); renderExtrasEditor(); }
     $(".settings-content").scrollTop = 0;
@@ -5078,6 +5163,7 @@
 
   window.addEventListener("hashchange", () => {
     const c = decodeURIComponent(location.hash.slice(1));
+    if (c === "reports") { history.replaceState(null, "", "#" + encodeURIComponent(S.channel)); return openSettings("reports"); }
     const invite = c.match(/^invite\/([a-z0-9]{6,16})$/i);
     if (invite) return send({ type: "invite_info", code: invite[1] });
     if (c && c !== S.channel && validChannel(c)) openChannel(c);
