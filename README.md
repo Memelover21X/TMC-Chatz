@@ -121,10 +121,28 @@ calls, a red dot on the taskbar for unread messages, "Start with Windows", scree
 - People download it from `/app` (the button uses `/download/windows`, which always points at the newest installer).
 - The chat address comes from `desktop/config.json`, or the `CHAT_URL` repository variable if you set one (same as
   the Android app).
-- The installer isn't code-signed, so Windows SmartScreen says "Windows protected your PC" the first time:
-  **More info → Run anyway**. (Signing needs a paid certificate; electron-builder supports it if you get one.)
+- Until it's code-signed, Windows SmartScreen says "Windows protected your PC" the first time:
+  **More info → Run anyway**. See "Code signing" below to get rid of that.
 - Try it locally: `cd desktop && npm install && npm start` (set `TMC_CHAT_URL=http://localhost:8787/` to use
   `wrangler dev`).
+
+### Code signing (optional, costs money)
+
+Signing tells Windows who made the app. The build signs automatically once **one** of these is set up in GitHub
+(**Settings → Secrets and variables → Actions**); otherwise it builds unsigned, as before.
+
+- **Azure Trusted Signing** (Microsoft's signing service, about $10/month; it checks your identity first, so see
+  whether you're eligible in your country). Create a Trusted Signing account and a certificate profile in Azure, and an
+  app registration with the "Trusted Signing Certificate Profile Signer" role. Then add:
+  - variables `AZURE_SIGNING_ENDPOINT` (e.g. `https://weu.codesigning.azure.net`), `AZURE_SIGNING_ACCOUNT`,
+    `AZURE_SIGNING_PROFILE` and `AZURE_SIGNING_PUBLISHER` (the name on the certificate)
+  - secrets `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` and `AZURE_CLIENT_SECRET`
+- **A .pfx certificate file** (only certificates whose key you can export; since 2023 new certificates from
+  certificate authorities usually live on a hardware key or in the CA's cloud signing service instead):
+  secrets `WINDOWS_CERT_PFX_BASE64` (the file, base64-encoded) and `WINDOWS_CERT_PASSWORD`.
+
+The workflow checks the installer's signature before publishing. A brand-new certificate can still get a SmartScreen
+warning until enough people have installed the app; Azure Trusted Signing builds that trust fastest.
 
 ## Site admins
 

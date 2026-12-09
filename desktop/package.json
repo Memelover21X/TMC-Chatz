@@ -1,8 +1,8 @@
 {
   "name": "tmc-chatz-desktop",
   "productName": "TMC Chatz",
-  "version": "1.0.0",
-  "codename": "Window Seat",
+  "version": "1.1.0",
+  "codename": "Signed",
   "description": "TMC Chatz for Windows",
   "main": "main.js",
   "private": true,
@@ -20,8 +20,17 @@
     "appId": "uk.co.tmclauncher.chatz",
     "productName": "TMC Chatz",
     "copyright": "TMC Chatz",
-    "files": ["main.js", "preload.js", "config.json", "offline.html", "assets/**"],
-    "directories": { "output": "dist", "buildResources": "build" },
+    "files": [
+      "main.js",
+      "preload.js",
+      "config.json",
+      "offline.html",
+      "assets/**"
+    ],
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
     "win": {
       "target": "nsis",
       "icon": "build/icon.ico",

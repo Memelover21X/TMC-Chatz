@@ -55,10 +55,48 @@ jobs:
           CHAT_URL: ${{ vars.CHAT_URL }}
         run: node -e "const f='config.json',c=require('./'+f);c.chatUrl=process.env.CHAT_URL;require('fs').writeFileSync(f,JSON.stringify(c,null,2))"
 
+      # Optional code signing (removes the "Windows protected your PC" warning once Windows trusts the
+      # certificate). Set up ONE of these, see the README:
+      #   Azure Trusted Signing: variables AZURE_SIGNING_ENDPOINT, AZURE_SIGNING_ACCOUNT, AZURE_SIGNING_PROFILE,
+      #     AZURE_SIGNING_PUBLISHER and secrets AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET
+      #   A .pfx certificate file: secrets WINDOWS_CERT_PFX_BASE64 and WINDOWS_CERT_PASSWORD
+      - name: Set up code signing
+        id: sign
+        env:
+          AZ_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          AZ_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          AZ_PROFILE: ${{ vars.AZURE_SIGNING_PROFILE }}
+          AZ_PUBLISHER: ${{ vars.AZURE_SIGNING_PUBLISHER }}
+          AZ_TENANT: ${{ secrets.AZURE_TENANT_ID }}
+          PFX: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+        run: |
+          if [ -n "$AZ_ENDPOINT" ] && [ -n "$AZ_ACCOUNT" ] && [ -n "$AZ_PROFILE" ] && [ -n "$AZ_PUBLISHER" ] && [ -n "$AZ_TENANT" ]; then
+            node -e "const f='package.json',p=require('./'+f);p.build.win.azureSignOptions={endpoint:process.env.AZ_ENDPOINT,codeSigningAccountName:process.env.AZ_ACCOUNT,certificateProfileName:process.env.AZ_PROFILE,publisherName:process.env.AZ_PUBLISHER};require('fs').writeFileSync(f,JSON.stringify(p,null,2))"
+            echo "mode=azure" >> "$GITHUB_OUTPUT"
+            echo "Signing with Azure Trusted Signing"
+          elif [ -n "$PFX" ]; then
+            echo "$PFX" | base64 -d > "$RUNNER_TEMP/cert.pfx"
+            echo "mode=pfx" >> "$GITHUB_OUTPUT"
+            echo "Signing with a .pfx certificate"
+          else
+            echo "mode=none" >> "$GITHUB_OUTPUT"
+            echo "::notice::Building without code signing (Windows shows a SmartScreen warning the first time). See the README to set it up."
+          fi
+
       - name: Build installer
+        env:
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          CSC_LINK: ${{ steps.sign.outputs.mode == 'pfx' && format('{0}/cert.pfx', runner.temp) || '' }}
+          CSC_KEY_PASSWORD: ${{ steps.sign.outputs.mode == 'pfx' && secrets.WINDOWS_CERT_PASSWORD || '' }}
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
         run: |
           npm ci
           npm run dist
+          if [ "${{ steps.sign.outputs.mode }}" != "none" ]; then
+            powershell -Command "(Get-AuthenticodeSignature 'dist/TMC-Chatz-Setup.exe').Status" | tee /dev/stderr | grep -q Valid || { echo "::error::the installer isn't signed properly"; exit 1; }
+          fi
 
       - name: Publish release
         if: steps.v.outputs.exists != 'true'
@@ -69,6 +107,9 @@ jobs:
         run: |
           NOTES=$(git log -1 --pretty=%s)
           # --latest=false: the repo's "latest" release stays the Android one (its updater uses it)
+          if [ "${{ steps.sign.outputs.mode }}" = "none" ]; then
+            NOTES=$(printf '%s\n\n%s' "$NOTES" "Not code-signed yet: Windows may say “Windows protected your PC” the first time. Click More info → Run anyway.")
+          fi
           gh release create "windows-v$VERSION" "dist/TMC-Chatz-Setup.exe" \
             --title "TMC Chatz for Windows $VERSION${CODENAME:+ “$CODENAME”}" \
             --notes "$NOTES" \
