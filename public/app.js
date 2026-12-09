@@ -3043,6 +3043,7 @@
 
   /** link preview card */
   function embedEl(e) {
+    const ytId = e.video && /(^|\.)(youtube\.com|youtu\.be)$/i.test(safe(() => new URL(e.url).hostname, "")) ? youtubeId(e.url) : null;
     const open = { href: e.url, target: "_blank", rel: "noopener noreferrer nofollow" };
     const big = e.image && (e.large || e.video);
     const img = e.image ? h("img", { src: e.image, alt: "", loading: "lazy", referrerpolicy: "no-referrer", onload: () => stickToBottom(), onerror: (ev) => ev.target.closest(".embed-media, .embed-thumb")?.remove() }) : null;
@@ -3051,8 +3052,42 @@
         h("div", { class: "embed-site", text: e.site || "" }),
         e.title ? h("a", { class: "embed-title", ...open, text: e.title }) : null,
         e.description ? h("div", { class: "embed-desc", text: e.description }) : null,
-        big ? h("a", { class: "embed-media", ...open }, img, e.video ? h("span", { class: "embed-play", text: "▶" }) : null) : null),
+        big ? (ytId ? ytMedia(e, ytId, img) : h("a", { class: "embed-media", ...open }, img, e.video ? h("span", { class: "embed-play", text: "▶" }) : null)) : null),
       !big && img ? h("a", { class: "embed-thumb", ...open }, img) : null);
+  }
+  const ytStart = (url) => {
+    const t = String(url).match(/[?&#](?:t|start)=(?:(\d+)h)?(?:(\d+)m)?(\d+)s?/);
+    return t ? Number(t[1] || 0) * 3600 + Number(t[2] || 0) * 60 + Number(t[3] || 0) : 0;
+  };
+  /** a YouTube video in a chat: tap to play it right here (YouTube's own player, privacy-enhanced mode) */
+  function ytMedia(e, id, img) {
+    const box = h("div", { class: "embed-media yt" + (/\/shorts\//.test(e.url) ? " yt-short" : "") });
+    const play = () => {
+      // only one video plays at a time
+      document.querySelectorAll(".embed-media.yt.playing").forEach((other) => other !== box && other.stopVideo?.());
+      const start = ytStart(e.url);
+      const frame = h("iframe", {
+        src: `${YT}/embed/${id}?autoplay=1&playsinline=1&rel=0&modestbranding=1${start ? `&start=${start}` : ""}`,
+        title: e.title || "YouTube video", allow: "autoplay; encrypted-media; picture-in-picture; fullscreen", allowfullscreen: true,
+        referrerpolicy: "strict-origin-when-cross-origin",
+      });
+      box.classList.add("playing");
+      fill(box, frame, h("div", { class: "yt-bar" },
+        h("button", { class: "btn small-btn", title: "Close the player", onclick: () => box.stopVideo() }, ic("x"), "Close"),
+        S.call ? h("button", { class: "btn small-btn brand", title: "Everyone in your call watches it in sync", onclick: () => {
+          box.stopVideo();
+          send({ type: "watch", action: "load", videoId: id, position: start });
+          toast("watching together in your call 📺");
+        } }, ic("tv"), "Watch Together") : null,
+        h("a", { class: "btn small-btn", href: e.url, target: "_blank", rel: "noopener noreferrer nofollow" }, "Open in YouTube")));
+      stickToBottom();
+    };
+    const playBtn = h("button", { type: "button", class: "embed-play", title: "Play here", text: "▶", onclick: play });
+    const still = img || h("div", { class: "yt-blank" });
+    box.stopVideo = () => { box.classList.remove("playing"); fill(box, still, playBtn); };
+    still.addEventListener("click", play);
+    box.append(still, playBtn);
+    return box;
   }
 
   /** a voice message player */

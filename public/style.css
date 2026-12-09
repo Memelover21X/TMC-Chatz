@@ -1790,3 +1790,15 @@ img.sticker { display: block; width: 160px; height: 160px; object-fit: contain; 
 .hook-line .input { flex: 1; min-width: 120px; }
 .hook-url .input { width: 100%; font-family: ui-monospace, monospace; font-size: 12px; }
 .hook-fields .btn-row { flex-wrap: wrap; gap: 6px; }
+
+/* ---------- 3.13.0 Showtime: YouTube plays in the chat ---------- */
+.embed-card.big:has(.embed-media.yt.playing) { max-width: min(560px, 100%); width: 100%; }
+.embed-media.yt { cursor: pointer; background: #000; }
+.embed-media.yt .embed-play { border: 0; cursor: pointer; background: rgba(255, 0, 0, .9); transition: transform .15s; }
+.embed-media.yt:hover .embed-play { transform: translate(-50%, -50%) scale(1.08); }
+.embed-media.yt.playing { cursor: default; background: transparent; }
+.embed-media.yt iframe { display: block; width: 100%; aspect-ratio: 16 / 9; border: 0; border-radius: 6px; background: #000; }
+.embed-media.yt.yt-short iframe { aspect-ratio: 9 / 16; max-height: 70vh; width: auto; max-width: 100%; margin: 0 auto; }
+.yt-blank { width: 100%; aspect-ratio: 16 / 9; background: #111; }
+.yt-bar { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+.yt-bar .btn { text-decoration: none; }

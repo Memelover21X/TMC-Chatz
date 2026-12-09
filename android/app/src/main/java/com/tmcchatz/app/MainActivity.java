@@ -96,6 +96,10 @@ public class MainActivity extends Activity {
     private View lockView;
     private Runnable unlockOk, unlockFailed;
 
+    // full-screen video
+    private View fullscreenView;
+    private WebChromeClient.CustomViewCallback fullscreenCallback;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -524,6 +528,25 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> handleMediaRequest(request));
             }
 
+            // full-screen video (the YouTube player's full-screen button)
+            @Override
+            public void onShowCustomView(View view, CustomViewCallback callback) {
+                if (fullscreenView != null) {
+                    callback.onCustomViewHidden();
+                    return;
+                }
+                fullscreenView = view;
+                fullscreenCallback = callback;
+                view.setBackgroundColor(Color.BLACK);
+                rootView.addView(view, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                setFullscreen(true);
+            }
+
+            @Override
+            public void onHideCustomView() {
+                exitFullscreen();
+            }
+
 
             // lets the web page's "Change Avatar" / "Change Banner" open the phone's picker
             @Override
@@ -594,6 +617,10 @@ public class MainActivity extends Activity {
 
     // ----- back button: close menus/settings in the page first -----
     private void handleBack() {
+        if (fullscreenView != null) {
+            exitFullscreen();
+            return;
+        }
         if (locked) {
             moveTaskToBack(true);
             return;
@@ -656,6 +683,39 @@ public class MainActivity extends Activity {
                 .setNeutralButton("Change address", (d, w) -> askForAddress(true))
                 .setCancelable(false)
                 .show();
+    }
+
+    // ----- full-screen video -----
+    @SuppressWarnings("deprecation")
+    private void setFullscreen(boolean on) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            android.view.WindowInsetsController c = getWindow().getInsetsController();
+            if (c != null) {
+                if (on) {
+                    c.hide(WindowInsets.Type.systemBars());
+                    c.setSystemBarsBehavior(android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                } else {
+                    c.show(WindowInsets.Type.systemBars());
+                }
+            }
+        } else {
+            getWindow().getDecorView().setSystemUiVisibility(on
+                    ? View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                    : 0);
+        }
+        // turn the phone sideways for a wide video
+        setRequestedOrientation(on ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_USER : android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+        if (on) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        else if (!inCall) getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    }
+
+    private void exitFullscreen() {
+        if (fullscreenView == null) return;
+        rootView.removeView(fullscreenView);
+        fullscreenView = null;
+        if (fullscreenCallback != null) fullscreenCallback.onCustomViewHidden();
+        fullscreenCallback = null;
+        setFullscreen(false);
     }
 
     // ----- App Lock -----
