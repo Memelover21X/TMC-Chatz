@@ -17,6 +17,9 @@ const CHAT_URL = (process.env.TMC_CHAT_URL || config.chatUrl).replace(/\/?$/, "/
 const CHAT_ORIGIN = new URL(CHAT_URL).origin;
 const UPDATE_REPO = config.updateRepo;
 const asset = (name) => path.join(__dirname, "assets", name);
+// Windows notifications can't read a file inside the app's archive (app.asar): hand them the image itself
+let noteIconImg = null;
+const noteIcon = () => (noteIconImg ??= nativeImage.createFromPath(asset("icon.png")));
 
 // Windows shows notifications under this ID; it matches the installer's appId
 app.setAppUserModelId("uk.co.tmclauncher.chatz");
@@ -107,7 +110,7 @@ function createWindow() {
       new Notification({
         title: "TMC Chatz is still running",
         body: "It's in the system tray, so you'll still get messages. Right-click the tray icon to quit.",
-        icon: asset("icon.png"),
+        icon: noteIcon(),
         silent: true,
       }).show();
     }
@@ -244,7 +247,7 @@ function setUpBridge() {
     const note = new Notification({
       title: String(n.title || "TMC Chatz").slice(0, 120),
       body: String(n.body || "").slice(0, 300),
-      icon: asset("icon.png"),
+      icon: noteIcon(),
     });
     const hash = typeof n.hash === "string" && n.hash.startsWith("#") ? n.hash.slice(0, 200) : "";
     note.on("click", () => {
@@ -410,7 +413,7 @@ async function installUpdate(url, version) {
   win?.setProgressBar(-1);
   win?.webContents.executeJavaScript(`window.setProgress && setProgress(100); document.getElementById("t").textContent = "Installing the update…"; document.getElementById("s").textContent = "TMC Chatz closes for a few seconds, then reopens by itself.";`).catch(() => {});
   try {
-    new Notification({ title: "Updating TMC Chatz", body: `Installing version ${version}. It reopens by itself in a few seconds.`, icon: asset("icon.png"), silent: true }).show();
+    new Notification({ title: "Updating TMC Chatz", body: `Installing version ${version}. It reopens by itself in a few seconds.`, icon: noteIcon(), silent: true }).show();
   } catch { /* notifications off: fine */ }
   // a quiet install (/S: no "Setup" window), then the installer opens the new version (--force-run)
   setTimeout(() => {

@@ -1,6 +1,19 @@
 {
   "releases": [
     {
+      "version": "4.4.10",
+      "name": "Tidy Up",
+      "date": "December 2026",
+      "items": [
+        "Wide windows (Bots, AutoMod, Insights, Discover, Invites, Webhooks) are properly wide now instead of cramped",
+        "Windows App Lock no longer covers the login page when you're logged out",
+        "Scheduled messages now go through AutoMod and can wake bots, like messages sent straight away",
+        "Notification quick replies (Android) follow slowmode; editing a message no longer counts towards AutoMod's spam limit",
+        "Bot editor: \"Saved ✓\" stays put, and fixed lines lose their red mark; Insights says \"steady\" when nobody joined or left",
+        "Windows app 1.6.4: notifications show the TMC Chatz icon"
+      ]
+    },
+    {
       "version": "4.4.9",
       "name": "Loading Screen",
       "date": "December 2026",

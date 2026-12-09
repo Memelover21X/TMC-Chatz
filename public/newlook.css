@@ -669,3 +669,6 @@ img.bot-av { object-fit: cover; padding: 0; }
   background: linear-gradient(90deg, transparent, #6f7cff, #8f62f5, #c25ee0); box-shadow: 0 0 10px rgba(143, 98, 245, .8); animation: connSlide 1.2s cubic-bezier(.4, 0, .2, 1) infinite; }
 @keyframes connSlide { to { left: 100%; } }
 @media (prefers-reduced-motion: reduce) { .conn-bar i { animation-duration: 3s; } }
+
+/* 4.4.10: wide pop-ups (bots, AutoMod, Insights, Discover, invites, webhooks…) were only 40px wider than normal ones */
+.modal.wide { width: min(760px, 100%); }

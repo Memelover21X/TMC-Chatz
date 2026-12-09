@@ -1,8 +1,8 @@
 {
   "name": "tmc-chatz-desktop",
   "productName": "TMC Chatz",
-  "version": "1.6.3",
-  "codename": "Quiet Updates",
+  "version": "1.6.4",
+  "codename": "Tidy Up",
   "description": "TMC Chatz for Windows",
   "main": "main.js",
   "private": true,

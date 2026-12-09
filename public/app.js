@@ -176,6 +176,7 @@
         if (active.delete(key)) paint();
       },
       get busy() { return active.size > 0; },
+      has(key) { return active.has(key); },
     };
   })();
   /** show the loading screen until a matching message arrives (or an error, or it times out) */
@@ -506,6 +507,13 @@
   // =====================================================================
   let ticket = null;
   function showAuth(which = "login") {
+    // logged out: the login page protects things now, so the App Lock steps aside
+    if (typeof dlock !== "undefined" && dlock.locked) {
+      dlock.locked = false;
+      dlock.abort?.abort();
+      $("#dlock")?.remove();
+      try { TMCApp.setLocked?.(false); } catch {}
+    }
     loading.hide("boot");
     loading.hide("conn");
     $("#app").classList.add("hidden");
@@ -693,7 +701,7 @@
       S.ws.close();
     }
     setConn("connecting…");
-    if (loading.busy) loading.show("boot", "Connecting…", { boot: true, sub: "Getting your chats" });
+    if (loading.has("boot")) loading.show("boot", "Connecting…", { boot: true, sub: "Getting your chats" });
     const sock = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/ws`);
     S.ws = sock;
     sock.onopen = () => sock.send(JSON.stringify({ type: "hello" }));
@@ -2055,7 +2063,7 @@
         tile("Members", t.members, `${t.online} online now`),
         tile("Messages this week", t.messagesWeek, change == null ? "nothing the week before" : `${change >= 0 ? "▲" : "▼"} ${Math.abs(change)}% on last week`),
         tile("Active this week", t.activeWeek, "people who posted"),
-        tile("Joined / left this week", `${t.joinedWeek} / ${t.leftWeek}`, t.joinedWeek >= t.leftWeek ? "growing" : "shrinking")),
+        tile("Joined / left this week", `${t.joinedWeek} / ${t.leftWeek}`, t.joinedWeek > t.leftWeek ? "growing" : t.joinedWeek < t.leftWeek ? "shrinking" : "steady")),
       h("h3", { text: "Messages per day" }), h("p", { class: "hint", text: "The last 30 days. Bots and webhooks aren't counted." }),
       columnChart({ label: "Messages per day for the last 30 days", first: m.firstDay, series: [{ name: "Messages", values: m.perDay, color: "--viz-1" }] }),
       h("h3", { text: "Joins and leaves" }),
@@ -2448,7 +2456,12 @@
   }
   function botCheckResult(m) {
     if (m.id !== botEditing) return;
-    if (m.ok) { if (botDirty) botSetStatus("", "Looks good ✓ (not saved yet)"); else botSetStatus("ok", "Looks good ✓"); return; }
+    if (m.ok) {
+      $$(".bot-gutter div.err").forEach((d) => d.classList.remove("err"));
+      if (botDirty) botSetStatus("", "Looks good ✓ (not saved yet)");
+      else if (!$("#bot-status")?.textContent.startsWith("Saved")) botSetStatus("ok", "Looks good ✓");
+      return;
+    }
     botSetStatus("bad", `${m.saving ? "Not saved: " : ""}${m.error}`);
     if (m.line) {
       const g = $$(".bot-gutter div");

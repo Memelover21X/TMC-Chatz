@@ -918,6 +918,7 @@ export class Hub extends DurableObject {
     this.sendTimes = new Map(); // userId -> recent send timestamps
     this.loginFails = new Map(); // username -> {count, until}
     this.inserts = 0;
+    this.wsCount = 0;
     for (const q of SCHEMA) this.sql.exec(q);
     for (const [table, col, def] of ADDED_COLUMNS) {
       if (!this.all(`PRAGMA table_info(${table})`).some((c) => c.name === col)) {
@@ -1323,7 +1324,7 @@ export class Hub extends DurableObject {
     try { return cleanAutomod(raw ? JSON.parse(raw) : {}); } catch { return cleanAutomod({}); }
   }
   /** which rule (if any) this message breaks; staff and exempt roles are never checked */
-  automodCheck(u, channel, text) {
+  automodCheck(u, channel, text, { edit = false } = {}) {
     const sid = this.channelServer(channel);
     if (!sid || this.isServerStaff(sid, u.id)) return null;
     const am = this.automodOf(sid);
@@ -1339,7 +1340,7 @@ export class Hub extends DurableObject {
       const left = Math.max((m?.joined || 0) + wait, (u.created_at || 0) + wait) - now;
       if (left > 0) return { rule: "newMembers", detail: `you can post in ${left > 60_000 ? `${Math.ceil(left / 60_000)} min` : `${Math.ceil(left / 1000)}s`}` };
     }
-    if (am.spam.on) {
+    if (am.spam.on && !edit) {
       this.amHistory ??= new Map();
       const key = `${sid}:${u.id}`;
       const recent = (this.amHistory.get(key) || []).filter((x) => x.t > now - 30_000);
@@ -1653,7 +1654,15 @@ export class Hub extends DurableObject {
       this.sql.exec("DELETE FROM scheduled_messages WHERE id = ?", m.id);
       const u = this.user(m.user_id);
       if (!u || u.banned_at) continue;
-      if (!this.postMessage(u, m.channel, { text: m.text })) this.notify(u.id, { type: "error", text: "a scheduled message couldn't be sent (you can't post in that chat any more)" });
+      // the same checks as sending it now: AutoMod, then bots get to see it
+      const am = this.channelServer(m.channel) ? this.automodCheck(u, m.channel, m.text) : null;
+      if (am) {
+        this.notify(u.id, { type: "error", text: `your scheduled message wasn't sent: ${this.automodHit(u, m.channel, am, m.text).replace(/^🛡️ /, "")}` });
+      } else {
+        const id = this.postMessage(u, m.channel, { text: m.text });
+        if (!id) this.notify(u.id, { type: "error", text: "a scheduled message couldn't be sent (you can't post in that chat any more)" });
+        else if (this.channelServer(m.channel)) this.ctx.waitUntil(this.runBots(this.channelServer(m.channel), { type: "message", user: u, channel: m.channel, messageId: id, text: m.text }).catch((e) => console.error("bots", e)));
+      }
       this.notify(u.id, { type: "scheduled", list: this.scheduledOf(u.id) });
     }
   }
@@ -2599,6 +2608,11 @@ export class Hub extends DurableObject {
       fail(403, sid && this.timedOutUntil(sid, u.id) ? "you're timed out there" : "you can't send messages there");
     }
     if (!this.staffHere(u, channel) && findBlockedWord(text, this.wordFilterFor(channel))) fail(400, "that has a word that's blocked there");
+    if (!this.staffHere(u, channel)) {
+      const slow = this.slowmodeOf(channel);
+      const last = slow ? this.one("SELECT MAX(ts) AS t FROM messages WHERE channel = ? AND user_id = ?", channel, u.id)?.t : null;
+      if (last && Date.now() - last < slow * 1000) fail(429, `slowmode is on there: wait ${Math.ceil((slow * 1000 - (Date.now() - last)) / 1000)}s`);
+    }
     const am = this.automodCheck(u, channel, text);
     if (am) fail(400, this.automodHit(u, channel, am, text).replace(/^🛡️ /, ""));
     if (this.tooFast(u.id)) fail(429, "slow down a little");
@@ -3366,7 +3380,20 @@ export class Hub extends DurableObject {
     return new Response(null, { status: 101, webSocket: client });
   }
 
+  /** the short-term rate-limit memory (in RAM only): drop entries older than a few minutes */
+  trimMemory() {
+    const old = Date.now() - 5 * 60_000;
+    for (const name of ["amHistory", "botRuns", "hookHits", "botApiHits", "pwChecks", "exports", "buttonHits"]) {
+      const map = this[name];
+      if (!map) continue;
+      for (const [k, v] of map) {
+        const last = Array.isArray(v) ? (v.length ? (typeof v[v.length - 1] === "number" ? v[v.length - 1] : v[v.length - 1].t) : 0) : v;
+        if (!last || last < old) map.delete(k);
+      }
+    }
+  }
   async webSocketMessage(ws, raw) {
+    if (++this.wsCount % 500 === 0 || this.wsCount === 1) this.trimMemory();
     let d;
     try {
       d = JSON.parse(raw);
@@ -3532,8 +3559,8 @@ export class Hub extends DurableObject {
         let text = clean(d.text, u.turbo_since ? MAX_TEXT_TURBO : MAX_TEXT);
         if (!text || text === row.text) return;
         if (!this.staffHere(u, row.channel) && findBlockedWord(text, this.wordFilterFor(row.channel))) return err("that edit has a word that's blocked here 🚫");
-        const amEdit = this.automodCheck(u, row.channel, text);
-        if (amEdit && amEdit.rule !== "spam" && amEdit.rule !== "dupes") return err(this.automodHit(u, row.channel, amEdit, text));
+        const amEdit = this.automodCheck(u, row.channel, text, { edit: true });
+        if (amEdit) return err(this.automodHit(u, row.channel, amEdit, text));
         text = this.gateEmoji(u, text, row.channel);
         const edited = Date.now();
         this.sql.exec("UPDATE messages SET text = ?, edited = ? WHERE id = ?", text, edited, row.id);
