@@ -4106,6 +4106,32 @@
     btn.disabled = false;
   }
 
+  // ----- App Lock (Android app 3.12.0+): face / fingerprint / screen lock when you open the app -----
+  const LOCK_AFTER = [[0, "Every time"], [60, "After 1 minute away"], [300, "After 5 minutes away"], [900, "After 15 minutes away"], [3600, "After 1 hour away"]];
+  window.__tmcLock = (ok, message) => {
+    if (message) toast(message);
+    else if (ok) toast(safe(() => JSON.parse(TMCApp.appLockState()).on, false) ? "App Lock is on 🔒" : "App Lock is off");
+    if (settingsTab === "privacy") showTab("privacy");
+  };
+  function appLockSection() {
+    if (!inAndroidApp || !window.TMCApp?.appLockState) return null;
+    const st = safe(() => JSON.parse(TMCApp.appLockState()), null);
+    if (!st || !("on" in st)) return null;
+    const on = h("input", { type: "checkbox", class: "switch", checked: !!st.on });
+    const after = h("select", { class: "input", disabled: !st.on }, ...LOCK_AFTER.map(([v, label]) => h("option", { value: v, text: label, selected: v === (st.after || 0) })));
+    const apply = () => TMCApp.appLockSet(on.checked, Number(after.value));
+    on.addEventListener("change", apply);
+    after.addEventListener("change", apply);
+    return h("div", { class: "section-box app-lock", style: { margin: "16px 0" } },
+      h("label", { class: "toggle-row" },
+        h("div", {}, h("div", { class: "section-label", text: "App Lock" }),
+          h("p", { text: st.available
+            ? "Ask for your face, fingerprint or phone PIN when you open TMC Chatz. Notifications still arrive, and the app's preview is hidden in your recent apps."
+            : "Set a screen lock (PIN, pattern or password) on your phone first, then you can lock TMC Chatz with it." })),
+        on),
+      h("div", { class: "field", style: { marginTop: "10px" } }, h("span", { class: "field-label", text: "Lock" }), after));
+  }
+
   // ----- Privacy & Safety -----
   function privacyTab() {
     const blocked = (S.me.blocked || []).map(userOf);
@@ -4123,6 +4149,7 @@
         h("div", {}, h("div", { class: "section-label", text: "Show the game I'm playing" }),
           h("p", { text: "The Windows app looks at which programs are running and shows \"Playing …\" for known games, or the song in Spotify. Only the game's name is shared, and only while you're online." })),
         Object.assign(h("input", { type: "checkbox", class: "switch", checked: !!safe(() => TMCApp.gameDetection(), false) }), { onchange: (e) => { TMCApp.setGameDetection(e.target.checked); if (!e.target.checked) send({ type: "set_activity", activity: null, auto: true }); } })) : null,
+      appLockSection(),
       h("h3", { text: `Blocked Users — ${blocked.length}` }),
       blocked.length
         ? h("div", { class: "settings-list" }, ...blocked.map((u) => h("div", { class: "settings-list-row" },

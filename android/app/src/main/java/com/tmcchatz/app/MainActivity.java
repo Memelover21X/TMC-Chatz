@@ -5,6 +5,16 @@ import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.DownloadManager;
+import android.app.KeyguardManager;
+import android.hardware.biometrics.BiometricManager;
+import android.hardware.biometrics.BiometricPrompt;
+import android.os.CancellationSignal;
+import android.os.SystemClock;
+import android.view.Gravity;
+import android.widget.Button;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -67,6 +77,7 @@ public class MainActivity extends Activity {
     private static final int FILE_REQUEST = 42;
     private static final int MEDIA_REQUEST = 43;
     private static final int NOTIFY_REQUEST = 44;
+    private static final int UNLOCK_REQUEST = 45;
     private PermissionRequest pendingMedia; // the page asked for camera/mic while Android asks the user
     private boolean inCall = false;
 
@@ -76,6 +87,14 @@ public class MainActivity extends Activity {
     private String baseUrl;
     private AlertDialog errorDialog;
     private FrameLayout rootView;
+
+    // App Lock: ask for face / fingerprint / screen lock when the app is opened
+    private boolean locked = false;
+    private boolean prompting = false; // the unlock prompt is up (it can take the app off screen briefly)
+    private boolean skipNextLock = false; // we sent you somewhere ourselves (file picker, passkey sheet)
+    private long backgroundAt = 0;
+    private View lockView;
+    private Runnable unlockOk, unlockFailed;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -118,6 +137,8 @@ public class MainActivity extends Activity {
             }
         }
         openFromNotification(getIntent());
+        applyRecentsPrivacy();
+        if (appLockOn()) lock();
     }
 
     /** the address to open: the chat from a tapped notification, or the chat's front page */
@@ -219,6 +240,36 @@ public class MainActivity extends Activity {
             runOnUiThread(MainActivity.this::endCallMode);
         }
 
+        /** App Lock settings, as JSON: {available, on, after} (after = seconds away before it locks) */
+        @JavascriptInterface
+        public String appLockState() {
+            try {
+                return new JSONObject()
+                        .put("available", deviceSecure())
+                        .put("on", appLockOn())
+                        .put("after", prefs.getInt("lockAfter", 0))
+                        .toString();
+            } catch (Exception e) {
+                return "{}";
+            }
+        }
+
+        /** turn App Lock on/off: you confirm it's you first. Answers window.__tmcLock(ok) */
+        @JavascriptInterface
+        public void appLockSet(boolean on, int afterSeconds) {
+            runOnUiThread(() -> {
+                if (on && !deviceSecure()) {
+                    lockReply(false, "Set a screen lock (PIN, pattern or password) on your phone first.");
+                    return;
+                }
+                askToUnlock("Confirm it's you", () -> {
+                    prefs.edit().putBoolean("appLock", on).putInt("lockAfter", Math.max(0, Math.min(afterSeconds, 3600))).apply();
+                    applyRecentsPrivacy();
+                    lockReply(true, null);
+                }, () -> lockReply(false, null));
+            });
+        }
+
         /** passkeys through Android's Credential Manager (Android 9+) */
         @JavascriptInterface
         public boolean passkeysAvailable() {
@@ -243,6 +294,7 @@ public class MainActivity extends Activity {
     private final Executor onMain = this::runOnUiThread;
 
     private void createPasskey(String requestJson, String callbackId) {
+        skipNextLock = true;
         try {
             CredentialManager.create(this).createCredentialAsync(this, new CreatePublicKeyCredentialRequest(requestJson), null, onMain,
                     new CredentialManagerCallback<CreateCredentialResponse, CreateCredentialException>() {
@@ -269,6 +321,7 @@ public class MainActivity extends Activity {
     }
 
     private void getPasskey(String requestJson, String callbackId) {
+        skipNextLock = true;
         try {
             GetCredentialRequest request = new GetCredentialRequest.Builder()
                     .addCredentialOption(new GetPublicKeyCredentialOption(requestJson))
@@ -478,6 +531,7 @@ public class MainActivity extends Activity {
                 if (fileCallback != null) fileCallback.onReceiveValue(null);
                 fileCallback = callback;
                 try {
+                    skipNextLock = true;
                     startActivityForResult(pickerIntent(params), FILE_REQUEST);
                 } catch (ActivityNotFoundException e) {
                     fileCallback = null;
@@ -514,6 +568,12 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode == UNLOCK_REQUEST) {
+            Runnable r = resultCode == RESULT_OK ? unlockOk : unlockFailed;
+            unlockOk = unlockFailed = null;
+            if (r != null) r.run();
+            return;
+        }
         if (requestCode == FILE_REQUEST && fileCallback != null) {
             Uri[] picked = null;
             if (resultCode == RESULT_OK && data != null) {
@@ -534,6 +594,10 @@ public class MainActivity extends Activity {
 
     // ----- back button: close menus/settings in the page first -----
     private void handleBack() {
+        if (locked) {
+            moveTaskToBack(true);
+            return;
+        }
         web.evaluateJavascript("window.tmcBack ? window.tmcBack() : false", result -> {
             if (!"true".equals(result)) moveTaskToBack(true);
         });
@@ -594,9 +658,148 @@ public class MainActivity extends Activity {
                 .show();
     }
 
+    // ----- App Lock -----
+    private boolean appLockOn() {
+        return prefs.getBoolean("appLock", false);
+    }
+
+    private boolean deviceSecure() {
+        KeyguardManager km = getSystemService(KeyguardManager.class);
+        return km != null && km.isDeviceSecure();
+    }
+
+    /** with App Lock on, the app's preview in Recents is hidden (Android 13+) */
+    private void applyRecentsPrivacy() {
+        if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(!appLockOn());
+    }
+
+    private void lockReply(boolean ok, String message) {
+        String js = "window.__tmcLock && window.__tmcLock(" + ok + ", " + (message == null ? "null" : JSONObject.quote(message)) + ")";
+        web.evaluateJavascript(js, null);
+    }
+
+    /** cover the app until you unlock it */
+    private void lock() {
+        locked = true;
+        if (lockView == null) lockView = buildLockView();
+        if (lockView.getParent() == null) rootView.addView(lockView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        lockView.setVisibility(View.VISIBLE);
+        lockView.bringToFront();
+    }
+
+    private void promptUnlock() {
+        if (!locked || prompting) return;
+        askToUnlock("Unlock TMC Chatz", () -> {
+            locked = false;
+            if (lockView != null) lockView.setVisibility(View.GONE);
+        }, () -> { /* stays locked: tap Unlock to try again */ });
+    }
+
+    private View buildLockView() {
+        float dp = getResources().getDisplayMetrics().density;
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER);
+        box.setBackgroundColor(Color.parseColor("#1e1f22"));
+        box.setClickable(true); // nothing behind it can be tapped
+        ImageView icon = new ImageView(this);
+        icon.setImageDrawable(getApplicationInfo().loadIcon(getPackageManager()));
+        box.addView(icon, new LinearLayout.LayoutParams((int) (88 * dp), (int) (88 * dp)));
+        TextView title = new TextView(this);
+        title.setText("TMC Chatz is locked");
+        title.setTextColor(Color.parseColor("#f2f3f5"));
+        title.setTextSize(22);
+        title.setPadding(0, (int) (20 * dp), 0, (int) (6 * dp));
+        box.addView(title);
+        TextView sub = new TextView(this);
+        sub.setText("Use your face, fingerprint or screen lock");
+        sub.setTextColor(Color.parseColor("#949ba4"));
+        sub.setTextSize(15);
+        box.addView(sub);
+        Button unlock = new Button(this);
+        unlock.setText("Unlock");
+        unlock.setAllCaps(false);
+        unlock.setTextColor(Color.WHITE);
+        unlock.setBackgroundColor(Color.parseColor("#5865f2"));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams((int) (200 * dp), (int) (48 * dp));
+        lp.topMargin = (int) (28 * dp);
+        unlock.setOnClickListener(v -> promptUnlock());
+        box.addView(unlock, lp);
+        return box;
+    }
+
+    /** the system's face / fingerprint / PIN prompt */
+    @SuppressWarnings("deprecation")
+    private void askToUnlock(String title, Runnable ok, Runnable failed) {
+        if (!deviceSecure()) { // no screen lock on the phone: nothing to check against
+            ok.run();
+            return;
+        }
+        prompting = true;
+        Runnable done = () -> prompting = false;
+        Runnable onOk = () -> { done.run(); ok.run(); };
+        Runnable onFail = () -> { done.run(); failed.run(); };
+        if (Build.VERSION.SDK_INT >= 29) {
+            BiometricPrompt.Builder b = new BiometricPrompt.Builder(this)
+                    .setTitle(title)
+                    .setSubtitle("Use your face, fingerprint or screen lock");
+            if (Build.VERSION.SDK_INT >= 30) {
+                b.setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK | BiometricManager.Authenticators.DEVICE_CREDENTIAL);
+            } else {
+                b.setDeviceCredentialAllowed(true);
+            }
+            try {
+                b.build().authenticate(new CancellationSignal(), onMain, new BiometricPrompt.AuthenticationCallback() {
+                    @Override
+                    public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult result) {
+                        onOk.run();
+                    }
+
+                    @Override
+                    public void onAuthenticationError(int code, CharSequence message) {
+                        onFail.run();
+                    }
+                });
+            } catch (Exception e) {
+                onFail.run();
+            }
+        } else {
+            // Android 8: the screen-lock check (PIN / pattern / password, or fingerprint where the phone offers it)
+            Intent i = getSystemService(KeyguardManager.class).createConfirmDeviceCredentialIntent(title, "Use your screen lock");
+            if (i == null) {
+                onOk.run();
+                return;
+            }
+            unlockOk = onOk;
+            unlockFailed = onFail;
+            startActivityForResult(i, UNLOCK_REQUEST);
+        }
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        if (backgroundAt > 0 && appLockOn() && !locked && !skipNextLock
+                && SystemClock.elapsedRealtime() - backgroundAt >= prefs.getInt("lockAfter", 0) * 1000L) {
+            lock();
+        }
+        skipNextLock = false;
+        backgroundAt = 0;
+    }
+
+    @Override
+    protected void onStop() {
+        // the unlock prompt itself (or the PIN screen) takes the app off screen: that doesn't count
+        if (!prompting && !isChangingConfigurations()) backgroundAt = SystemClock.elapsedRealtime();
+        super.onStop();
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
+        // a passkey sheet that only paused the app (didn't hide it) shouldn't save up a skipped lock for later
+        if (backgroundAt == 0) skipNextLock = false;
+        if (locked) promptUnlock();
         web.onResume();
         Updater.checkForUpdate(this, false);
     }
