@@ -2048,6 +2048,20 @@ export class Hub extends DurableObject {
         if (url.searchParams.get("confirm") !== "RESTORE") fail(400, "type RESTORE to confirm");
         return json(await this.restore(req.body));
       }
+      if (path === "/api/admin/announce" && method === "GET") {
+        const rel = await this.latestRelease().catch(() => null);
+        return json({ on: this.setting("announce_updates") !== "off", announced: this.setting("announced_version"), latest: rel?.version || null });
+      }
+      if (path === "/api/admin/announce" && method === "POST") {
+        const b = await readJson(req);
+        if ("on" in b) { this.setSetting("announce_updates", b.on ? "on" : "off"); this.audit(null, u.id, b.on ? "announce_on" : "announce_off"); }
+        if (b.postNow) {
+          const r = await this.announceUpdate({ force: true });
+          this.audit(null, u.id, "announce_post", null, { name: r.version || "" });
+          return json(r);
+        }
+        return json({ ok: true });
+      }
       if (path === "/api/admin/storage" && (method === "GET" || method === "POST")) {
         if (method === "POST") await this.offloadPending(200, 20_000);
         const store = this.fileStore();
@@ -2094,6 +2108,9 @@ export class Hub extends DurableObject {
       const deployed = meta?.timestamp || new Date().toISOString();
       this.sql.exec("INSERT INTO versions (id, n, deployed) VALUES (?, ?, ?)", id, n, deployed);
       row = { n, deployed };
+      // a new deploy (something was merged): the update bot may have news for #globals
+      // (AUTO_ANNOUNCE=off in .dev.vars keeps local test servers quiet)
+      if (meta?.id && this.env.AUTO_ANNOUNCE !== "off") this.ctx.waitUntil(this.announceUpdate().catch((e) => console.error("update announcement", e)));
     }
     return { number: row.n, deployedAt: row.deployed };
   }
@@ -5084,6 +5101,43 @@ export class Hub extends DurableObject {
   // ----- push notifications -----
   setting(key) {
     return this.one("SELECT value FROM settings WHERE key = ?", key)?.value ?? null;
+  }
+  setSetting(key, value) {
+    this.sql.exec("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", key, String(value));
+  }
+
+  // ---------- the "TMC Updates" bot: posts new versions in #globals ----------
+  /** the newest entry in changelog.json (the release notes the site ships with) */
+  async latestRelease() {
+    if (!this.env.ASSETS) return null;
+    const r = await this.env.ASSETS.fetch(new Request("https://assets.local/changelog.json"));
+    if (!r.ok) return null;
+    const c = await r.json().catch(() => null);
+    return c?.releases?.[0] || null;
+  }
+  /** post the newest version in #globals, once per version (force: post it again anyway) */
+  async announceUpdate({ force = false } = {}) {
+    if (this.setting("announce_updates") === "off" && !force) return { posted: false, reason: "off" };
+    const rel = await this.latestRelease();
+    if (!rel?.version) return { posted: false, reason: "no release notes found" };
+    if (!force && this.setting("announced_version") === rel.version) return { posted: false, reason: "already announced" };
+    this.setSetting("announced_version", rel.version);
+    const items = (Array.isArray(rel.items) ? rel.items : []).slice(0, 10).map((x) => `• ${oneLine(x, 300)}`);
+    const apps = items.some((x) => /android|windows|app\b/i.test(x));
+    const body = [
+      ...items,
+      "",
+      "**How to update**",
+      "🌐 Website: it updates by itself (refresh if you've had it open a while)",
+      `📱 Android & 💻 Windows apps: Settings → About → **Check for Updates**${apps ? " (this one changes the apps too)" : ""}`,
+    ].join("\n");
+    const card = { site: "TMC Updates", title: `🚀 TMC Chatz ${oneLine(rel.version, 20)}${rel.name ? ` “${oneLine(rel.name, 60)}”` : ""} is out!`, description: clean(body, 3500), color: "#8f62f5", card: true };
+    const ts = Date.now();
+    const id = `${ts.toString(36)}${b64url(randomBytes(6))}`;
+    this.sql.exec("INSERT INTO messages (id, channel, user_id, kind, text, ts, webhook, embed) VALUES (?, ?, 'bot:updates', 'text', '', ?, ?, ?)",
+      id, GLOBAL_CHANNEL, ts, JSON.stringify({ id: "updates", name: "TMC Updates", avatar: "/icons/logo-256.png", bot: true }), JSON.stringify(card));
+    this.sendTo(GLOBAL_CHANNEL, { type: "message", message: this.message(this.one("SELECT * FROM messages WHERE id = ?", id)) });
+    return { posted: true, version: rel.version };
   }
   /** the Web Push (VAPID) key pair, made the first time it's needed */
   async vapid(origin) {

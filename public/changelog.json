@@ -1,6 +1,15 @@
 {
   "releases": [
     {
+      "version": "4.4.12",
+      "name": "Announcer",
+      "date": "December 2026",
+      "items": [
+        "The TMC Updates bot posts each new version in #globals when it goes live, with what's new and how to update the apps",
+        "Admins can turn it off, or post the latest update again, in Settings → Admin → Update Announcements"
+      ]
+    },
+    {
       "version": "4.4.11",
       "name": "In-App Updates",
       "date": "December 2026",

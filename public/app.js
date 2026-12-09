@@ -3085,6 +3085,7 @@ def tmc():
     layout: "rearranged the channels", server_rename: "renamed the server", invite_reset: "reset the invite link", word_filter: "changed the word filter",
     message_delete: "deleted a message from", emoji_add: "added an emoji", emoji_remove: "removed an emoji", sticker_add: "added a sticker",
     sticker_remove: "removed a sticker", sound_add: "added a sound", sound_remove: "removed a sound",
+    announce_on: "turned update announcements on", announce_off: "turned update announcements off", announce_post: "posted an update announcement:",
     discover_on: "listed the server in Discover", discover_off: "took the server off Discover", discover_hide: "hid a server from Discover:", discover_unhide: "put a server back in Discover:",
     automod: "was stopped by AutoMod:", automod_update: "changed AutoMod", invite_create: "made an invite", invite_delete: "deleted an invite",
     bot_create: "added a bot", bot_update: "changed a bot's script", bot_delete: "removed a bot", bot_token: "made a new Bot API token for",
@@ -5297,13 +5298,15 @@ def tmc():
     const search = h("input", { class: "input", id: "admin-search", placeholder: "search by username or name", autocomplete: "off" });
     let t;
     search.addEventListener("input", () => { clearTimeout(t); t = setTimeout(() => send({ type: "admin_users", query: search.value }), 250); });
-    setTimeout(() => { send({ type: "admin_users", query: "" }); renderAutoBackups(); renderStorage(); }, 0);
+    setTimeout(() => { send({ type: "admin_users", query: "" }); renderAutoBackups(); renderStorage(); renderAnnounce(); }, 0);
     return [
       h("h2", { text: "Admin" }),
       h("p", { class: "hint", text: "Site admins can ban accounts, delete any message they can see (including in #globals), and make other admins." }),
       h("div", { class: "field" }, search),
       h("div", { id: "admin-users", class: "admin-users" }, h("p", { class: "hint", text: "loading…" })),
       h("div", { class: "btn-row" }, h("button", { class: "btn", onclick: () => auditDialog(null, "Site Audit Log") }, ic("menu"), "Site Audit Log")),
+      h("h3", { text: "Update Announcements" }),
+      h("div", { id: "announce-box", class: "section-box" }, h("p", { class: "hint", text: "checking…" })),
       h("h3", { text: "File Storage" }),
       h("div", { id: "storage-box", class: "section-box" }, h("p", { class: "hint", text: "checking…" })),
       h("h3", { text: "🎁 Gift codes" }),
@@ -5366,6 +5369,27 @@ def tmc():
     inp.click();
   }
 
+  /** Admin → Update Announcements: the "TMC Updates" bot in #globals */
+  async function renderAnnounce() {
+    const box = $("#announce-box");
+    if (!box) return;
+    try {
+      const r = await api("/api/admin/announce");
+      const on = h("input", { type: "checkbox", class: "switch", checked: r.on, onchange: async (e) => {
+        try { await api("/api/admin/announce", { method: "POST", body: { on: e.target.checked } }); toast(e.target.checked ? "update announcements on 📣" : "update announcements off"); } catch (ex) { toast(ex.message); }
+      } });
+      fill(box,
+        h("label", { class: "toggle-row", style: { width: "100%" } },
+          h("div", {}, h("div", { class: "section-label", text: "Post new versions in #globals" }),
+            h("p", { text: "When an update goes live, the TMC Updates bot posts what's new in #globals and reminds everyone to update their apps. Each version is posted once." }),
+            h("p", { class: "hint", text: `Newest version: ${r.latest || "?"} · last posted: ${r.announced || "none yet"}` })),
+          on),
+        h("div", { class: "btn-row" }, h("button", { class: "btn", onclick: async (e) => {
+          e.currentTarget.disabled = true;
+          try { const x = await api("/api/admin/announce", { method: "POST", body: { postNow: true } }); toast(x.posted ? `posted ${x.version} in #globals 📣` : `not posted: ${x.reason}`); renderAnnounce(); } catch (ex) { toast(ex.message); }
+        } }, ic("send"), "Post the Latest Update Now")));
+    } catch (e) { fill(box, h("p", { class: "hint", text: e.message })); }
+  }
   /** Admin → File Storage: how many files have moved to R2 */
   async function renderStorage(run = false) {
     const box = $("#storage-box");
