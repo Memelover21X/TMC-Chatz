@@ -217,6 +217,16 @@ friend. It uses the same webhook (`checkout.session.completed`). Gifted Turbo ru
 Site admins can also make free gift links for giveaways in **Settings → Admin → Gift codes** (this works without
 Stripe too).
 
+## Webhooks (let other apps post)
+
+Server owners and mods can make webhooks in **Server Settings → Webhooks**. Each one is a secret URL that posts into one text channel, so GitHub actions, game servers, scripts and bots can send messages. It takes the same JSON as Discord webhooks (`content`, `username`, and simple `embeds`), so most tools made for Discord work:
+
+```sh
+curl -X POST -H "content-type: application/json" -d '{"content": "Build passed ✅"}' "https://your-site/api/webhooks/<id>/<token>"
+```
+
+The URL is shown once, when it's made. If it leaks, press **New URL** and the old one stops working. Each webhook can post 30 messages a minute. Add `?wait=true` to get the posted message back as JSON.
+
 ## GIF search (optional)
 
 The GIF tab in the emoji picker uses GIPHY (Google shut down Tenor's API in June 2026). Get a free key:

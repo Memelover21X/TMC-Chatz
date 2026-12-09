@@ -1,6 +1,17 @@
 {
   "releases": [
     {
+      "version": "3.9.0",
+      "name": "Hook",
+      "date": "December 2026",
+      "items": [
+        "Webhooks: secret links that let other apps, scripts and bots post in a server channel",
+        "Works with most tools made for Discord webhooks",
+        "Give each webhook a name, picture and channel; reset its link if it leaks",
+        "Webhook posts show a BOT tag"
+      ]
+    },
+    {
       "version": "3.8.0",
       "name": "Relay",
       "date": "December 2026",

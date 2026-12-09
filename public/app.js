@@ -139,6 +139,10 @@
   const userOf = (id) =>
     S.users.get(id) || { id, username: "deleted-user", displayName: "Deleted User", presence: "offline" };
   const nameOf = (u) => u.displayName || u.username;
+  /** who a message shows as: its author, or the webhook that posted it */
+  const authorOf = (m) => m.webhook
+    ? { id: m.userId, username: m.webhook.name, displayName: m.webhook.name, avatar: m.webhook.avatar, bot: true, presence: "offline" }
+    : userOf(m.userId);
   const myStatus = () => (S.me.status === "invisible" ? "offline" : S.me.status);
   const GLOBAL = "globals";
   const isDm = (c) => typeof c === "string" && c.startsWith("dm:");
@@ -765,6 +769,14 @@
       }
       case "server_bans":
         renderServerBans(m);
+        break;
+      case "webhooks":
+        S.webhooks.set(m.serverId, m.list);
+        renderWebhooks(m.serverId);
+        break;
+      case "webhook_secret":
+        S.hookSecrets.set(m.id, m.token);
+        renderWebhooks(m.serverId);
         break;
       case "mutes":
         S.mutes = m.mutes;
@@ -1609,7 +1621,8 @@
       isStaff(sv) ? emojiManager(sv, "emoji") : null,
       isStaff(sv) ? emojiManager(sv, "stickers") : null,
       isStaff(sv) ? emojiManager(sv, "sounds") : null,
-      h("div", { class: "btn-row", style: { margin: "4px 0 14px" } }, h("button", { class: "btn", onclick: () => auditDialog(sv.id, `${sv.name}: Audit Log`) }, ic("menu"), "Audit Log")),
+      h("div", { class: "btn-row", style: { margin: "4px 0 14px" } }, h("button", { class: "btn", onclick: () => auditDialog(sv.id, `${sv.name}: Audit Log`) }, ic("menu"), "Audit Log"),
+        isStaff(sv) ? h("button", { class: "btn", onclick: () => webhooksDialog(sv) }, ic("hook"), "Webhooks") : null),
       h("div", { class: "field-label", text: `Members — ${sv.members.length}` }), members,
       h("div", { class: "field-label", style: { marginTop: "14px" }, text: "Bans" }), bans,
     ].filter(Boolean), owner
@@ -1793,6 +1806,76 @@
       } catch (e) {
         toast(e.message);
       }
+    });
+    inp.click();
+  }
+
+  // ---------- webhooks: let other apps post in a channel ----------
+  S.webhooks = new Map(); // serverId -> list
+  S.hookSecrets = new Map(); // webhook id -> token (only known right after making / resetting it)
+  const hookUrl = (id) => `${location.origin}/api/webhooks/${id}/${S.hookSecrets.get(id)}`;
+  let hooksOpenFor = null;
+  function webhooksDialog(sv) {
+    hooksOpenFor = sv.id;
+    send({ type: "webhooks", serverId: sv.id });
+    const textChannels = (sv.channels || []).filter((c) => (c.type || "text") === "text");
+    modal(`${sv.name}: Webhooks`, [
+      h("p", { class: "hint", text: "A webhook is a secret link other apps and scripts can use to post in a channel: GitHub, a game server, a bot you wrote. Anyone with the link can post, so keep it private. They work with most tools made for Discord webhooks." }),
+      h("div", { class: "btn-row" }, h("button", { class: "btn brand", disabled: !textChannels.length, onclick: () => {
+        send({ type: "webhook_create", serverId: sv.id, channel: (textChannels.find((c) => c.key === S.channel) || textChannels[0]).key, name: "Captain Hook" });
+      } }, ic("plus"), "New Webhook")),
+      h("div", { id: "hook-list", class: "hook-list" }, h("p", { class: "hint", text: "loading…" })),
+    ], [{ text: "Done", cls: "brand", run: () => { hooksOpenFor = null; } }], { wide: true });
+  }
+  function renderWebhooks(serverId) {
+    const box = $("#hook-list");
+    const sv = S.servers.get(serverId);
+    if (!box || hooksOpenFor !== serverId || !sv) return;
+    const list = S.webhooks.get(serverId) || [];
+    const textChannels = (sv.channels || []).filter((c) => (c.type || "text") === "text");
+    fill(box, ...list.map((w) => {
+      const name = h("input", { class: "input", maxlength: 32, value: w.name });
+      const chan = h("select", { class: "input" }, ...textChannels.map((c) => h("option", { value: c.key, text: `#${c.name}`, selected: c.key === w.channel })));
+      const save = () => send({ type: "webhook_update", id: w.id, name: name.value, channel: chan.value });
+      name.addEventListener("change", save);
+      chan.addEventListener("change", save);
+      const av = avatarEl({ id: `wh:${w.id}`, displayName: w.name, avatar: w.avatar }, 48);
+      av.classList.add("hook-av");
+      av.title = "Change picture";
+      av.addEventListener("click", () => pickHookAvatar(w));
+      const known = S.hookSecrets.has(w.id);
+      return h("div", { class: "hook-row", dataset: { id: w.id } }, av,
+        h("div", { class: "hook-fields" },
+          h("div", { class: "hook-line" }, name, chan),
+          h("div", { class: "hint", text: `made by ${nameOf(userOf(w.createdBy))} · ${w.lastUsed ? `last posted ${timeAgo(w.lastUsed)}` : "hasn't posted yet"}` }),
+          h("div", { class: "btn-row" },
+            known ? h("button", { class: "btn small-btn brand", onclick: () => copyText(hookUrl(w.id)).then(() => toast("webhook URL copied 🪝")) }, ic("copy"), "Copy URL")
+              : h("button", { class: "btn small-btn", title: "The URL is only shown once. Making a new one stops the old one working.", onclick: () => confirmAction("Make a new URL?", "The old URL stops working straight away, so anything using it needs the new one.", "New URL", () => { send({ type: "webhook_reset", id: w.id }); setTimeout(() => webhooksDialog(sv), 60); }) }, ic("refresh"), "New URL"),
+            h("button", { class: "btn small-btn", onclick: () => testWebhook(w) }, "Send Test"),
+            w.avatar ? h("button", { class: "btn link small-btn", text: "Remove Picture", onclick: () => api(`/api/webhooks/${w.id}/avatar`, { method: "DELETE" }).catch((e) => toast(e.message)) }) : null,
+            h("button", { class: "btn outline-danger small-btn", onclick: () => confirmAction(`Delete ${w.name}?`, "Anything using its URL won't be able to post any more. Messages it already posted stay.", "Delete", () => { send({ type: "webhook_delete", id: w.id }); setTimeout(() => webhooksDialog(sv), 60); }) }, ic("trash"), "Delete")),
+          known ? hookUrlBox(w.id) : null));
+    }), list.length ? null : h("p", { class: "hint", text: "No webhooks yet." }));
+  }
+  const hookUrlBox = (id) => h("div", { class: "hook-url" }, h("input", { class: "input", readonly: true, value: hookUrl(id), onclick: (e) => e.target.select() }),
+    h("p", { class: "hint", text: "Copy it now: for safety it's only shown until you reload the page. To post, send JSON like {\"content\": \"hi\"} to it with POST." }));
+  async function testWebhook(w) {
+    if (!S.hookSecrets.has(w.id)) { toast("make a new URL first (it's only known right after it's made)"); return; }
+    const r = await fetch(hookUrl(w.id), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ content: `👋 Test message from **${w.name}**. This webhook works!` }) }).catch(() => null);
+    toast(r && r.ok ? `test sent to #${w.channelName || "channel"} ✅` : "the test didn't go through");
+  }
+  function pickHookAvatar(w) {
+    $("#file-pick")?.remove();
+    const inp = h("input", { type: "file", id: "file-pick", class: "hidden", accept: IMAGE_ACCEPT() });
+    document.body.append(inp);
+    inp.addEventListener("change", async () => {
+      const file = inp.files[0];
+      inp.remove();
+      if (!file) return;
+      try {
+        const blob = file.type === "image/gif" ? file : await cropImage(file, "icon");
+        if (blob) await api(`/api/webhooks/${w.id}/avatar`, { method: "POST", raw: blob });
+      } catch (e) { toast(e.message); }
     });
     inp.click();
   }
@@ -2188,6 +2271,7 @@
     layout: "rearranged the channels", server_rename: "renamed the server", invite_reset: "reset the invite link", word_filter: "changed the word filter",
     message_delete: "deleted a message from", emoji_add: "added an emoji", emoji_remove: "removed an emoji", sticker_add: "added a sticker",
     sticker_remove: "removed a sticker", sound_add: "added a sound", sound_remove: "removed a sound",
+    webhook_create: "made a webhook", webhook_update: "edited a webhook", webhook_reset: "reset a webhook's URL", webhook_delete: "deleted a webhook",
     admin_ban: "banned from TMC Chatz:", admin_unban: "unbanned from TMC Chatz:", admin_add: "made an admin:", admin_remove: "removed admin from",
   };
   function auditDialog(serverId, title) {
@@ -2203,7 +2287,7 @@
       if (d.role) bits.push(`@${d.role}`);
       if (d.channel) bits.push(`#${d.channel}${d.newName ? ` → #${d.newName}` : ""}`);
       if (d.category) bits.push(d.category);
-      if (d.name) bits.push(e.action.startsWith("emoji") ? `:${d.name}:` : d.name);
+      if (d.name) bits.push(e.action.startsWith("emoji") ? `:${d.name}:` : e.action.startsWith("webhook") ? `🪝 ${d.name}` : d.name);
       if (d.from) bits.push(`${d.from} → ${d.to}`);
       if (d.minutes) bits.push(d.minutes >= 1440 ? `${d.minutes / 1440} day${d.minutes === 1440 ? "" : "s"}` : d.minutes >= 60 ? "1 hour" : `${d.minutes} min`);
       if (d.text) bits.push(`“${d.text.slice(0, 80)}”`);
@@ -2361,7 +2445,7 @@
   }
 
   const isGrouped = (prev, m) =>
-    prev && !m.replyTo && prev.userId === m.userId && m.kind === "text" && prev.kind === "text" && m.ts - prev.ts < GROUP_WINDOW;
+    prev && !m.replyTo && prev.userId === m.userId && prev.webhook?.name === m.webhook?.name && m.kind === "text" && prev.kind === "text" && m.ts - prev.ts < GROUP_WINDOW;
 
   function appendMessage(m) {
     const list = S.msgs.get(S.channel) || [];
@@ -2384,7 +2468,7 @@
   }
 
   function messageEl(m, grouped) {
-    const u = userOf(m.userId);
+    const u = authorOf(m);
     const mine = m.userId === S.me.id;
     if (isBlocked(m.userId) && !revealed.has(m.id)) {
       return h("div", { class: "msg blocked-msg", dataset: { id: m.id, user: m.userId } },
@@ -2399,7 +2483,7 @@
     if (grouped) row.append(h("div", { class: "gutter", text: timeFmt.format(new Date(m.ts)), title: stamp(m.ts) }));
     else {
       const av = avatarEl(u, 40);
-      av.addEventListener("click", () => showProfile(u.id, av));
+      if (!m.webhook) av.addEventListener("click", () => showProfile(u.id, av));
       row.append(av);
     }
 
@@ -2409,7 +2493,8 @@
     if (m.pinned) row.classList.add("is-pinned");
     if (!grouped) {
       content.append(h("div", { class: "msg-head" },
-        Object.assign(styledName(u, nameIn(u, m.channel), "msg-author", roleColor(u, m.channel)), { onclick: (e) => showProfile(u.id, e.currentTarget) }),
+        Object.assign(styledName(u, nameIn(u, m.channel), "msg-author", roleColor(u, m.channel)), { onclick: (e) => !m.webhook && showProfile(u.id, e.currentTarget) }),
+        m.webhook ? h("span", { class: "bot-tag", title: "Posted by a webhook (another app)", text: "BOT" }) : null,
         u.turbo ? h("span", { class: "turbo-mini", title: "TMC Turbo", text: "⚡" }) : null,
         h("span", { class: "msg-time", text: stamp(m.ts) }),
         m.pinned ? h("span", { class: "pin-mark", title: "Pinned", text: "📌" }) : null));
@@ -2514,7 +2599,7 @@
         menuIcon(icon), h("div", { text: label }));
     fill(pop, h("div", { class: "msg-sheet" },
       h("div", { class: "sheet-handle" }),
-      h("div", { class: "sheet-preview", text: `${nameOf(userOf(m.userId))}: ${m.text}` }),
+      h("div", { class: "sheet-preview", text: `${nameOf(authorOf(m))}: ${m.text}` }),
       h("div", { class: "sheet-reacts" },
         ...S.quick.slice(0, 7).map((emoji) => h("button", { text: emoji, onclick: () => { send({ type: "react", id: m.id, emoji }); closePopout(); } })),
         h("button", { title: "More emoji", onclick: () => { closePopout(); setTimeout(() => openEmojiPicker(document.body, (emoji) => send({ type: "react", id: m.id, emoji })), 0); } }, ic("smile-plus"))),
@@ -2524,7 +2609,7 @@
           const imgs = (m.attachments || []).filter((a) => a.mime?.startsWith("image/"));
           return imgs.length ? [item("image", imgs.length > 1 ? "View Images" : "View Image", () => openLightbox(imgs, 0))] : [];
         })(),
-        item("user", "View Profile", () => showProfile(m.userId, document.body)),
+        m.webhook ? null : item("user", "View Profile", () => showProfile(m.userId, document.body)),
         item("reply", "Reply", () => startReply(m)),
         canForward(m) ? item("forward", "Forward", () => forwardDialog(m)) : null,
         canThread(m) ? item("message", m.thread ? "Open Thread" : "Create Thread", () => threadFrom(m)) : null,

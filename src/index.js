@@ -284,6 +284,16 @@ const SCHEMA = [
      idx INTEGER NOT NULL,
      data BLOB NOT NULL,
      PRIMARY KEY (media_id, idx))`,
+  `CREATE TABLE IF NOT EXISTS webhooks (
+     id TEXT PRIMARY KEY,
+     server_id TEXT NOT NULL,
+     channel TEXT NOT NULL,
+     name TEXT NOT NULL,
+     avatar TEXT,
+     token_hash TEXT NOT NULL,
+     created_by TEXT NOT NULL,
+     created_at INTEGER NOT NULL,
+     last_used INTEGER)`,
 ];
 // columns added after the first release (added on start-up if missing)
 const ADDED_COLUMNS = [
@@ -317,7 +327,8 @@ const ADDED_COLUMNS = [
   ["messages", "sticker", "TEXT"], // {id, name} of a server sticker
   ["server_channels", "category_id", "TEXT"],
   ["server_members", "timeout_until", "INTEGER"], // timed out: can read but not post, react or talk
-  ["messages", "forwarded", "TEXT"], // {userId, ts, from} for a forwarded message
+  ["messages", "forwarded", "TEXT"],
+  ["messages", "webhook", "TEXT"], // {id, name, avatar}: posted by a server webhook (user_id is "wh:<id>") // {userId, ts, from} for a forwarded message
   ["media", "name", "TEXT"], // the file's name, for files that aren't pictures or sounds
   ["users", "activity", "TEXT"], // {type: playing | listening | watching, name, details, since, auto}
   ["servers", "welcome", "TEXT"], // {enabled, message, rules: [], requireAccept}
@@ -353,6 +364,8 @@ function findBlockedWord(text, words) {
   return null;
 }
 const MAX_ROLES_PER_SERVER = 25;
+const MAX_WEBHOOKS_PER_SERVER = 10;
+const WEBHOOK_RATE = 30; // messages per minute, per webhook
 const MAX_CATEGORIES_PER_SERVER = 20;
 const ACTIVITY_TYPES = ["playing", "listening", "watching", "streaming"];
 const TIMEOUT_MINUTES = [1, 5, 10, 60, 1440, 10080];
@@ -1297,6 +1310,7 @@ export class Hub extends DurableObject {
       poll: row.poll ? this.pollView(row) : null,
       thread: this.threadOf(row.id),
       forwarded: row.forwarded ? JSON.parse(row.forwarded) : null,
+      webhook: row.webhook ? JSON.parse(row.webhook) : null,
     };
   }
 
@@ -1620,6 +1634,10 @@ export class Hub extends DurableObject {
     if (path === "/api/passkeys/login" && method === "POST") return this.passkeyLogin(await readJson(req), url);
     // Stripe calls this (no login; checked by its signature instead)
     if (path === "/api/stripe/webhook" && method === "POST") return this.stripeWebhook(req);
+    // server webhooks: other apps post with the secret URL (no login)
+    const hook = path.match(/^\/api\/webhooks\/([A-Za-z0-9_-]{8,40})\/([A-Za-z0-9_-]{20,80})$/);
+    if (hook && method === "POST") return this.runWebhook(hook[1], hook[2], req, url);
+    if (hook && method === "GET") return this.webhookInfo(hook[1], hook[2]);
 
     const s = await this.session(req);
     if (!s) fail(401, "not logged in");
@@ -1654,6 +1672,8 @@ export class Hub extends DurableObject {
     if (em && method === "DELETE" && em[2]) return this.deleteEmoji(u, em[1], em[2]);
     const icon = path.match(/^\/api\/servers\/([A-Za-z0-9_-]{1,40})\/icon$/);
     if (icon && (method === "POST" || method === "DELETE")) return this.serverIcon(req, u, icon[1], method);
+    const hookAv = path.match(/^\/api\/webhooks\/([A-Za-z0-9_-]{8,40})\/avatar$/);
+    if (hookAv && (method === "POST" || method === "DELETE")) return this.webhookAvatar(req, u, hookAv[1], method);
     if (path === "/api/me" && method === "GET") return json(this.privateUser(u));
     if (path === "/api/me" && method === "PATCH") return this.updateProfile(u, await readJson(req));
     if (path === "/api/logout" && method === "POST") {
@@ -1887,6 +1907,7 @@ export class Hub extends DurableObject {
       } else {
         for (const c of this.all("SELECT id FROM server_channels WHERE server_id = ?", sv.id)) this.deleteChat(`ch:${c.id}`);
         this.sql.exec("DELETE FROM server_channels WHERE server_id = ?", sv.id);
+        this.deleteWebhooks("server_id = ?", sv.id);
         if (sv.icon) this.deleteMedia(sv.icon);
         this.sql.exec("DELETE FROM server_categories WHERE server_id = ?", sv.id);
         this.sql.exec("DELETE FROM servers WHERE id = ?", sv.id);
@@ -2143,6 +2164,104 @@ export class Hub extends DurableObject {
         title: g.title || "",
       })).filter((g) => g.preview && g.url),
     });
+  }
+
+  // ---------- server webhooks ----------
+  webhookView(w) {
+    const c = this.one("SELECT name FROM server_channels WHERE id = ?", w.channel.slice(3));
+    return { id: w.id, name: w.name, channel: w.channel, channelName: c?.name || null, avatar: w.avatar ? `/api/media/${w.avatar}` : null,
+      createdBy: w.created_by, createdAt: w.created_at, lastUsed: w.last_used };
+  }
+  webhooksOf(serverId) {
+    return this.all("SELECT * FROM webhooks WHERE server_id = ? ORDER BY created_at", serverId).map((w) => this.webhookView(w));
+  }
+  deleteWebhooks(where, arg) {
+    for (const w of this.all(`SELECT id, avatar FROM webhooks WHERE ${where}`, arg)) {
+      if (w.avatar) this.deleteMedia(w.avatar);
+      this.sql.exec("DELETE FROM webhooks WHERE id = ?", w.id);
+    }
+  }
+  /** a text channel in this server, as a "ch:<id>" key, or null */
+  webhookChannel(serverId, key) {
+    key = String(key ?? "");
+    const c = key.startsWith("ch:") && this.one("SELECT * FROM server_channels WHERE id = ? AND server_id = ?", key.slice(3), serverId);
+    return c && (c.type || "text") === "text" ? key : null;
+  }
+  async checkWebhook(id, token) {
+    const w = this.one("SELECT * FROM webhooks WHERE id = ?", id);
+    if (!w || w.token_hash !== (await sha256hex(token))) fail(404, "unknown webhook");
+    return w;
+  }
+  async webhookInfo(id, token) {
+    const w = await this.checkWebhook(id, token);
+    return json({ id: w.id, name: w.name, channel: w.channel, serverId: w.server_id });
+  }
+  /** POST /api/webhooks/<id>/<token> with JSON {content, username?, embeds?} (same shape as Discord's, so most tools just work) */
+  async runWebhook(id, token, req, url) {
+    const w = await this.checkWebhook(id, token);
+    const now = Date.now();
+    this.hookHits ??= new Map();
+    const hits = (this.hookHits.get(w.id) || []).filter((t) => t > now - 60_000);
+    if (hits.length >= WEBHOOK_RATE) return json({ error: "slow down: 30 messages a minute per webhook", retry_after: Math.ceil((hits[0] + 60_000 - now) / 1000) }, 429);
+    hits.push(now);
+    this.hookHits.set(w.id, hits);
+    const raw = await req.text();
+    if (raw.length > 32_000) fail(413, "that's too big");
+    let b;
+    const type = req.headers.get("content-type") || "";
+    if (type.includes("application/json")) { try { b = JSON.parse(raw); } catch { fail(400, "that isn't valid JSON"); } }
+    else if (type.includes("text/plain")) b = { content: raw };
+    else fail(415, "send JSON like {\"content\": \"hello\"}");
+    if (!b || typeof b !== "object") fail(400, "send JSON like {\"content\": \"hello\"}");
+    let text = typeof b.content === "string" ? b.content : "";
+    if (Array.isArray(b.embeds)) {
+      // no rich embeds yet: show their main bits as text
+      for (const e of b.embeds.slice(0, 3)) {
+        if (!e || typeof e !== "object") continue;
+        const bits = [e.title && `**${oneLine(e.title, 256)}**`, e.description && clean(e.description, 1500), e.url && oneLine(e.url, 500),
+          ...(Array.isArray(e.fields) ? e.fields.slice(0, 10).map((f) => f && f.name ? `**${oneLine(f.name, 100)}**: ${oneLine(f.value, 300)}` : null) : [])].filter(Boolean);
+        if (bits.length) text += (text ? "\n" : "") + bits.join("\n");
+      }
+    }
+    text = clean(text, MAX_TEXT);
+    if (!text) fail(400, "the message is empty (put the text in \"content\")");
+    if (!this.webhookChannel(w.server_id, w.channel)) fail(410, "this webhook's channel was deleted");
+    if (findBlockedWord(text, this.wordFilterFor(w.channel))) fail(400, "that message has a word that's blocked in this server");
+    const name = oneLine(b.username ?? "", 32) || w.name;
+    const ts = Date.now();
+    const mid = `${ts.toString(36)}${b64url(randomBytes(6))}`;
+    this.sql.exec("INSERT INTO messages (id, channel, user_id, kind, text, ts, webhook) VALUES (?, ?, ?, 'text', ?, ?, ?)",
+      mid, w.channel, `wh:${w.id}`, text, ts, JSON.stringify({ id: w.id, name, avatar: w.avatar ? `/api/media/${w.avatar}` : null }));
+    this.sql.exec("UPDATE webhooks SET last_used = ? WHERE id = ?", ts, w.id);
+    if (/https?:\/\//.test(text)) this.ctx.waitUntil(this.addPreview(mid, w.channel, text));
+    const msg = this.message(this.one("SELECT * FROM messages WHERE id = ?", mid));
+    this.sendTo(w.channel, { type: "message", message: msg });
+    return url.searchParams.get("wait") === "true" ? json(msg) : new Response(null, { status: 204 });
+  }
+  async webhookAvatar(req, u, id, method) {
+    const w = this.one("SELECT * FROM webhooks WHERE id = ?", id);
+    if (!w || !this.isServerStaff(w.server_id, u.id)) fail(403, "only the server owner and mods can change webhooks");
+    if (method === "DELETE") {
+      if (w.avatar) this.deleteMedia(w.avatar);
+      this.sql.exec("UPDATE webhooks SET avatar = NULL WHERE id = ?", w.id);
+    } else {
+      const buf = await req.arrayBuffer();
+      if (buf.byteLength > MAX_UPLOAD) fail(413, "that image is too big (max 1.5 MB)");
+      const mime = sniffImage(new Uint8Array(buf, 0, Math.min(16, buf.byteLength)));
+      if (!mime) fail(415, "that doesn't look like a JPG, PNG, WebP or GIF");
+      const mediaId = randomId();
+      this.sql.exec("INSERT INTO media (id, user_id, mime, data, created) VALUES (?, ?, ?, ?, ?)", mediaId, u.id, mime, buf, Date.now());
+      if (w.avatar) this.deleteMedia(w.avatar);
+      this.sql.exec("UPDATE webhooks SET avatar = ? WHERE id = ?", mediaId, w.id);
+    }
+    this.notifyWebhooks(w.server_id);
+    return json({ ok: true });
+  }
+  /** send the webhook list to the server's staff who are online */
+  notifyWebhooks(serverId) {
+    const list = this.webhooksOf(serverId);
+    const staff = this.all("SELECT user_id FROM server_members WHERE server_id = ?", serverId).map((r) => r.user_id).filter((id) => this.isServerStaff(serverId, id));
+    for (const id of staff) this.notify(id, { type: "webhooks", serverId, list });
   }
 
   /** server icons (owner only) */
@@ -3128,6 +3247,50 @@ export class Hub extends DurableObject {
         return;
       }
 
+      case "webhooks": {
+        const sid = String(d.serverId ?? "");
+        if (!this.isServerStaff(sid, u.id)) return;
+        ws.send(JSON.stringify({ type: "webhooks", serverId: sid, list: this.webhooksOf(sid) }));
+        return;
+      }
+      case "webhook_create": {
+        const sid = String(d.serverId ?? "");
+        if (!this.isServerStaff(sid, u.id)) return err("only the server owner and mods can make webhooks");
+        if (this.one("SELECT COUNT(*) AS n FROM webhooks WHERE server_id = ?", sid).n >= MAX_WEBHOOKS_PER_SERVER) return err(`servers can have up to ${MAX_WEBHOOKS_PER_SERVER} webhooks`);
+        const channel = this.webhookChannel(sid, d.channel);
+        if (!channel) return err("pick a text channel in this server");
+        const name = oneLine(d.name ?? "", 32) || "Captain Hook";
+        const id = randomId(), token = b64url(randomBytes(32));
+        this.sql.exec("INSERT INTO webhooks (id, server_id, channel, name, token_hash, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+          id, sid, channel, name, await sha256hex(token), u.id, Date.now());
+        this.audit(sid, u.id, "webhook_create", null, { name });
+        this.notifyWebhooks(sid);
+        ws.send(JSON.stringify({ type: "webhook_secret", serverId: sid, id, token }));
+        return;
+      }
+      case "webhook_update":
+      case "webhook_reset":
+      case "webhook_delete": {
+        const w = this.one("SELECT * FROM webhooks WHERE id = ?", String(d.id ?? ""));
+        if (!w || !this.isServerStaff(w.server_id, u.id)) return err("only the server owner and mods can change webhooks");
+        if (d.type === "webhook_delete") {
+          this.deleteWebhooks("id = ?", w.id);
+          this.audit(w.server_id, u.id, "webhook_delete", null, { name: w.name });
+        } else if (d.type === "webhook_reset") {
+          const token = b64url(randomBytes(32));
+          this.sql.exec("UPDATE webhooks SET token_hash = ? WHERE id = ?", await sha256hex(token), w.id);
+          this.audit(w.server_id, u.id, "webhook_reset", null, { name: w.name });
+          ws.send(JSON.stringify({ type: "webhook_secret", serverId: w.server_id, id: w.id, token }));
+        } else {
+          const name = "name" in d ? oneLine(d.name, 32) || w.name : w.name;
+          const channel = "channel" in d ? this.webhookChannel(w.server_id, d.channel) : w.channel;
+          if (!channel) return err("pick a text channel in this server");
+          this.sql.exec("UPDATE webhooks SET name = ?, channel = ? WHERE id = ?", name, channel, w.id);
+          this.audit(w.server_id, u.id, "webhook_update", null, { name });
+        }
+        this.notifyWebhooks(w.server_id);
+        return;
+      }
       case "server_bans": {
         const sid = String(d.id ?? "");
         if (!this.isServerStaff(sid, u.id)) return;
@@ -3314,6 +3477,7 @@ export class Hub extends DurableObject {
           this.deleteChat(`ch:${c.id}`);
         }
         this.sql.exec("DELETE FROM server_channels WHERE server_id = ?", s.id);
+        this.deleteWebhooks("server_id = ?", s.id);
         this.sql.exec("DELETE FROM server_members WHERE server_id = ?", s.id);
         this.sql.exec("DELETE FROM member_roles WHERE server_id = ?", s.id);
         this.sql.exec("DELETE FROM server_roles WHERE server_id = ?", s.id);
@@ -3406,6 +3570,7 @@ export class Hub extends DurableObject {
           }
           this.deleteChat(key);
           this.sql.exec("DELETE FROM server_channels WHERE id = ?", c.id);
+          this.deleteWebhooks("channel = ?", key);
           this.enforceVoiceAccess();
         } else {
           const name = Hub.channelName(d.name);
