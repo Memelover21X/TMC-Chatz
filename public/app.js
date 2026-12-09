@@ -2535,6 +2535,7 @@
       content.append(h("div", { class: "msg-head" },
         Object.assign(styledName(u, nameIn(u, m.channel), "msg-author", roleColor(u, m.channel)), { onclick: (e) => !m.webhook && showProfile(u.id, e.currentTarget) }),
         m.webhook ? h("span", { class: "bot-tag", title: "Posted by a webhook (another app)", text: "BOT" }) : null,
+        !m.webhook && u.admin && baseKey(m.channel) === GLOBAL ? adminTag() : null,
         u.turbo ? h("span", { class: "turbo-mini", title: "TMC Turbo", text: "⚡" }) : null,
         h("span", { class: "msg-time", text: stamp(m.ts) }),
         m.pinned ? h("span", { class: "pin-mark", title: "Pinned", text: "📌" }) : null));
@@ -3721,12 +3722,14 @@
     const until = sv?.timeouts?.[userId];
     return until > Date.now() ? h("span", { class: "turbo-mini", title: `Timed out until ${stamp(until)}`, text: "⏳" }) : null;
   }
+  /** TMC Chatz admins get a tag next to their name in #globals */
+  const adminTag = () => h("span", { class: "admin-tag", title: "TMC Chatz admin" }, ic("shield"), "ADMIN");
   function roleBadge(userId) {
     const sv = isServerChannel(S.channel) ? serverOfChannel(S.channel) : null;
     const r = roleIn(sv, userId);
     if (r === "owner") return h("span", { class: "turbo-mini", title: "Server owner", text: "👑" });
     if (r === "mod") return h("span", { class: "turbo-mini", title: "Moderator", text: "🔨" });
-    return userOf(userId).admin && S.channel === GLOBAL ? h("span", { class: "turbo-mini", title: "TMC Chatz admin", text: "🛡️" }) : null;
+    return userOf(userId).admin && S.channel === GLOBAL ? adminTag() : null;
   }
 
   function renderMembers() {

@@ -1,6 +1,14 @@
 {
   "releases": [
     {
+      "version": "4.0.1",
+      "name": "New Look",
+      "date": "December 2026",
+      "items": [
+        "TMC Chatz admins now have an ADMIN tag next to their name in #globals (messages and the member list)"
+      ]
+    },
+    {
       "version": "4.0.0",
       "name": "New Look",
       "date": "December 2026",
