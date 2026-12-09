@@ -1,6 +1,15 @@
 {
   "releases": [
     {
+      "version": "3.10.0",
+      "name": "Takeout",
+      "date": "December 2026",
+      "items": [
+        "Download Your Data in Settings → My Account: a ZIP of your profile, friends, servers, every message you've sent and your uploaded files",
+        "Android app: files you tap in chats now download to your phone"
+      ]
+    },
+    {
       "version": "3.9.0",
       "name": "Hook",
       "date": "December 2026",

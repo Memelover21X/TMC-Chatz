@@ -4033,12 +4033,37 @@
             h("div", {}, h("div", { class: "section-label", text: "⚠️ Recovery Key" }),
               h("p", { text: "There's no email on TMC Chatz, so a recovery key is how you get back in if you forget your password. Make one and keep it somewhere safe." })),
             h("button", { class: "btn brand", text: "Create Recovery Key", onclick: () => makeRecoveryKey(false) })),
+      h("div", { class: "section-box" },
+        h("div", {}, h("div", { class: "section-label", text: "Download Your Data" }),
+          h("p", { text: "Get a ZIP with your profile, friends, servers, every message you've sent and the files you've uploaded." })),
+        h("button", { class: "btn", onclick: downloadMyData }, ic("download"), "Download")),
       h("h3", { class: "danger-title", text: "Danger Zone" }),
       h("div", { class: "section-box" },
         h("div", {}, h("div", { class: "section-label", text: "Delete Account" }),
           h("p", { text: "Permanently delete your account. Servers you own are handed to their longest-standing member." })),
         h("button", { class: "btn danger", text: "Delete Account", onclick: deleteAccountDialog })),
     ];
+  }
+
+  async function downloadMyData(e) {
+    // the Android app saves it with the phone's download manager
+    if (window.TMCApp && TMCApp.platform !== "windows") { location.href = "/api/me/export"; return; }
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    toast("packing up your data… 📦");
+    try {
+      const r = await fetch("/api/me/export", { credentials: "same-origin" });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || "that didn't work, try again");
+      const blob = await r.blob();
+      const name = /filename="([^"]+)"/.exec(r.headers.get("content-disposition") || "")?.[1] || "tmc-chatz-data.zip";
+      const a = h("a", { href: URL.createObjectURL(blob), download: name });
+      document.body.append(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
+      toast("downloaded ✅");
+    } catch (err) { toast(err.message); }
+    btn.disabled = false;
   }
 
   // ----- Privacy & Safety -----

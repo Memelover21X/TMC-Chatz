@@ -4,6 +4,7 @@ import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.DownloadManager;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -13,6 +14,7 @@ import android.graphics.Insets;
 import android.os.Build;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Environment;
 import android.text.InputType;
 import android.view.View;
 import android.view.ViewGroup;
@@ -21,6 +23,7 @@ import android.view.WindowInsets;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
+import android.webkit.URLUtil;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
@@ -304,6 +307,36 @@ public class MainActivity extends Activity {
         cookies.setAcceptThirdPartyCookies(web, false);
 
         web.addJavascriptInterface(new AppBridge(), "TMCApp");
+
+        // files sent in chats, and "Download Your Data": save them with Android's download manager
+        // (it gets the login cookie so it can fetch files from private chats)
+        web.setDownloadListener((url, userAgent, disposition, mime, length) -> {
+            try {
+                Uri uri = Uri.parse(url);
+                Uri base = Uri.parse(baseUrl == null ? "" : baseUrl);
+                if (!"https".equals(uri.getScheme()) && !"http".equals(uri.getScheme())) {
+                    Toast.makeText(this, "Can't download that here", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                String name = URLUtil.guessFileName(url, disposition, mime);
+                DownloadManager.Request req = new DownloadManager.Request(uri)
+                        .setMimeType(mime)
+                        .setTitle(name)
+                        .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                        .addRequestHeader("User-Agent", userAgent);
+                // Android 10+: the Downloads folder; older phones would need a storage permission for that, so the app's own folder
+                if (Build.VERSION.SDK_INT >= 29) req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name);
+                else req.setDestinationInExternalFilesDir(this, Environment.DIRECTORY_DOWNLOADS, name);
+                if (uri.getHost() != null && uri.getHost().equalsIgnoreCase(base.getHost())) {
+                    String cookie = CookieManager.getInstance().getCookie(url);
+                    if (cookie != null) req.addRequestHeader("Cookie", cookie);
+                }
+                ((DownloadManager) getSystemService(DOWNLOAD_SERVICE)).enqueue(req);
+                Toast.makeText(this, "Downloading " + name + "…", Toast.LENGTH_SHORT).show();
+            } catch (Exception e) {
+                Toast.makeText(this, "That download didn't work", Toast.LENGTH_SHORT).show();
+            }
+        });
 
         web.setWebViewClient(new WebViewClient() {
             @Override

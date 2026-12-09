@@ -513,51 +513,12 @@ const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
 });
 function crc32(data) {
   let crc = 0xffffffff;
-  for (const b of data) crc = CRC_TABLE[(crc ^ b) & 0xff] ^ (crc >>> 8);
+  for (let i = 0; i < data.length; i++) crc = CRC_TABLE[(crc ^ data[i]) & 0xff] ^ (crc >>> 8);
   return (crc ^ 0xffffffff) >>> 0;
 }
 
-/** a minimal one-file ZIP with no compression ("stored") */
-function storedZip(name, data) {
-  const nameBytes = enc.encode(name);
-  const crc = crc32(data);
-  const local = new DataView(new ArrayBuffer(30));
-  local.setUint32(0, 0x04034b50, true);
-  local.setUint16(4, 20, true); // version needed
-  local.setUint16(8, 0, true); // stored
-  local.setUint32(14, crc, true);
-  local.setUint32(18, data.length, true);
-  local.setUint32(22, data.length, true);
-  local.setUint16(26, nameBytes.length, true);
-
-  const central = new DataView(new ArrayBuffer(46));
-  central.setUint32(0, 0x02014b50, true);
-  central.setUint16(4, 20, true);
-  central.setUint16(6, 20, true);
-  central.setUint32(16, crc, true);
-  central.setUint32(20, data.length, true);
-  central.setUint32(24, data.length, true);
-  central.setUint16(28, nameBytes.length, true);
-  central.setUint32(42, 0, true); // local header offset
-
-  const centralOffset = 30 + nameBytes.length + data.length;
-  const centralSize = 46 + nameBytes.length;
-  const end = new DataView(new ArrayBuffer(22));
-  end.setUint32(0, 0x06054b50, true);
-  end.setUint16(8, 1, true);
-  end.setUint16(10, 1, true);
-  end.setUint32(12, centralSize, true);
-  end.setUint32(16, centralOffset, true);
-
-  const out = new Uint8Array(centralOffset + centralSize + 22);
-  let o = 0;
-  for (const part of [local, nameBytes, data, central, nameBytes, end]) {
-    const bytes = part instanceof DataView ? new Uint8Array(part.buffer) : part;
-    out.set(bytes, o);
-    o += bytes.length;
-  }
-  return out;
-}
+/** a one-file ZIP with no compression ("stored") */
+const storedZip = (name, data) => makeZip([{ name, data }]);
 
 // ---------------------------------------------------------------------------
 // Small helpers
@@ -590,6 +551,46 @@ async function sha256hex(s) {
   const d = await crypto.subtle.digest("SHA-256", enc.encode(s));
   return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
+
+// ---------- a tiny ZIP writer (files stored as-is, no compression): the APK zip and "Download Your Data" ----------
+/** files: [{name, data: Uint8Array | string}] -> Uint8Array of a .zip */
+function makeZip(files, when = new Date()) {
+  const dosTime = (when.getHours() << 11) | (when.getMinutes() << 5) | (when.getSeconds() >> 1);
+  const dosDate = ((when.getFullYear() - 1980) << 9) | ((when.getMonth() + 1) << 5) | when.getDate();
+  const parts = [], central = [];
+  let offset = 0;
+  for (const f of files) {
+    const name = enc.encode(f.name);
+    const data = typeof f.data === "string" ? enc.encode(f.data) : f.data;
+    const crc = crc32(data);
+    const head = new DataView(new ArrayBuffer(30));
+    head.setUint32(0, 0x04034b50, true); head.setUint16(4, 20, true); head.setUint16(6, 0x0800, true); // UTF-8 names
+    head.setUint16(10, dosTime, true); head.setUint16(12, dosDate, true);
+    head.setUint32(14, crc, true); head.setUint32(18, data.length, true); head.setUint32(22, data.length, true);
+    head.setUint16(26, name.length, true);
+    parts.push(new Uint8Array(head.buffer), name, data);
+    const cd = new DataView(new ArrayBuffer(46));
+    cd.setUint32(0, 0x02014b50, true); cd.setUint16(4, 20, true); cd.setUint16(6, 20, true); cd.setUint16(8, 0x0800, true);
+    cd.setUint16(12, dosTime, true); cd.setUint16(14, dosDate, true);
+    cd.setUint32(16, crc, true); cd.setUint32(20, data.length, true); cd.setUint32(24, data.length, true);
+    cd.setUint16(28, name.length, true); cd.setUint32(42, offset, true);
+    central.push(new Uint8Array(cd.buffer), name);
+    offset += 30 + name.length + data.length;
+  }
+  const cdSize = central.reduce((n, p) => n + p.length, 0);
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 0x06054b50, true); end.setUint16(8, files.length, true); end.setUint16(10, files.length, true);
+  end.setUint32(12, cdSize, true); end.setUint32(16, offset, true);
+  const all = [...parts, ...central, new Uint8Array(end.buffer)];
+  const out = new Uint8Array(all.reduce((n, p) => n + p.length, 0));
+  let o = 0;
+  for (const p of all) { out.set(p, o); o += p.length; }
+  return out;
+}
+const MIME_EXT = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp", "audio/mpeg": "mp3", "audio/ogg": "ogg", "audio/wav": "wav",
+  "audio/mp4": "m4a", "audio/webm": "webm", "video/mp4": "mp4", "video/webm": "webm", "application/pdf": "pdf", "text/plain": "txt" };
+const EXPORT_MEDIA_LIMIT = 60 * 1024 * 1024; // files bigger than this (in total) are listed instead of included
+const safeFileName = (s) => String(s || "").replace(/[\\/:*?"<>|\u0000-\u001f]+/g, "_").replace(/^\.+/, "").slice(0, 80) || "file";
 
 function clean(s, max) {
   return String(s ?? "")
@@ -1681,6 +1682,7 @@ export class Hub extends DurableObject {
       this.closeSockets((a) => a.session === s.hash);
       return json({ ok: true }, 200, { "Set-Cookie": sessionCookie("", 0) });
     }
+    if (path === "/api/me/export" && method === "GET") return this.exportData(u);
     const img = path.match(/^\/api\/me\/(avatar|banner)$/);
     if (img && method === "POST") return this.upload(req, u, img[1]);
     if (img && method === "DELETE") return this.removeImage(u, img[1]);
@@ -2164,6 +2166,143 @@ export class Hub extends DurableObject {
         title: g.title || "",
       })).filter((g) => g.preview && g.url),
     });
+  }
+
+  // ---------- Download Your Data ----------
+  mediaBytes(id) {
+    const m = this.one("SELECT data FROM media WHERE id = ?", id);
+    if (!m) return null;
+    const chunks = this.all("SELECT data FROM media_chunks WHERE media_id = ? ORDER BY idx", id);
+    if (!chunks.length) return new Uint8Array(m.data);
+    const parts = chunks.map((c) => new Uint8Array(c.data));
+    const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+    let o = 0;
+    for (const p of parts) { out.set(p, o); o += p.length; }
+    return out;
+  }
+  /** a readable name for a chat, for file names */
+  chatLabel(key, u) {
+    if (key === GLOBAL_CHANNEL) return "globals";
+    if (key.startsWith("dm:")) {
+      const other = key.split(":").slice(1).find((id) => id !== u.id) || u.id;
+      return `dm - ${this.user(other)?.username || "deleted-user"}`;
+    }
+    if (key.startsWith("g:")) {
+      const g = this.one("SELECT name FROM group_chats WHERE id = ?", key.slice(2));
+      return `group - ${g?.name || key.slice(2)}`;
+    }
+    if (key.startsWith("t:")) {
+      const t = this.one("SELECT name FROM threads WHERE id = ?", key.slice(2));
+      return `${this.chatLabel(this.baseOf(key), u)} - thread ${t?.name || key.slice(2)}`;
+    }
+    if (key.startsWith("ch:")) {
+      const c = this.one("SELECT c.name, s.name AS server FROM server_channels c JOIN servers s ON s.id = c.server_id WHERE c.id = ?", key.slice(3));
+      return c ? `server - ${c.server} - #${c.name}` : `deleted channel ${key.slice(3)}`;
+    }
+    return key;
+  }
+  async exportData(u) {
+    const now = Date.now();
+    // it's heavy, so a few a minute at most (the Android app asks twice: once in the app, then the download manager)
+    this.exports ??= new Map();
+    const recent = (this.exports.get(u.id) || []).filter((t) => t > now - 60_000);
+    if (recent.length >= 3) fail(429, "you just downloaded your data. Try again in a minute");
+    this.exports.set(u.id, [...recent, now]);
+    const files = [];
+    const add = (name, data) => files.push({ name: `tmc-chatz-${u.username}/${name}`, data });
+    const asJson = (x) => JSON.stringify(x, null, 2);
+    const nameOfId = (id) => this.user(id)?.username || "deleted-user";
+
+    // your files: profile pictures, banners, uploads, emoji you added
+    const media = this.all("SELECT id, mime, kind, name, size, created FROM media WHERE user_id = ? ORDER BY created", u.id);
+    const fileOf = new Map();
+    let total = 0;
+    const skipped = [];
+    for (const m of media) {
+      const ext = MIME_EXT[m.mime] || "bin";
+      const base = m.name ? safeFileName(m.name).replace(/\.[^.]*$/, "") : m.id === u.avatar ? "avatar" : m.id === u.banner ? "banner" : m.kind;
+      const fname = `files/${m.id.slice(0, 8)}-${base}.${m.name && /\.[A-Za-z0-9]{1,8}$/.test(m.name) ? m.name.split(".").pop() : ext}`;
+      const bytes = this.mediaBytes(m.id);
+      if (!bytes) continue;
+      if (total + bytes.length > EXPORT_MEDIA_LIMIT) { skipped.push({ id: m.id, name: m.name || null, size: bytes.length }); continue; }
+      total += bytes.length;
+      fileOf.set(m.id, fname);
+      add(fname, bytes);
+    }
+
+    // messages you sent, one file per chat
+    const byChat = new Map();
+    for (const r of this.all("SELECT * FROM messages WHERE user_id = ? ORDER BY ts", u.id)) {
+      if (!byChat.has(r.channel)) byChat.set(r.channel, []);
+      const atts = r.attachments ? JSON.parse(r.attachments) : [];
+      byChat.get(r.channel).push({
+        id: r.id, sent: new Date(r.ts).toISOString(), text: r.text,
+        ...(r.edited ? { edited: new Date(r.edited).toISOString() } : {}),
+        ...(atts.length ? { attachments: atts.map((a) => ({ name: a.name || null, type: a.mime, file: fileOf.get(a.id) || null })) } : {}),
+        ...(r.reply_to ? { replyTo: r.reply_to } : {}),
+        ...(r.poll ? { poll: JSON.parse(r.poll) } : {}),
+        ...(r.sticker ? { sticker: JSON.parse(r.sticker).name } : {}),
+        ...(r.forwarded ? { forwarded: true } : {}),
+        ...(r.pinned_at ? { pinned: true } : {}),
+      });
+    }
+    const chats = [];
+    const used = new Set();
+    for (const [key, list] of byChat) {
+      let label = safeFileName(this.chatLabel(key, u));
+      while (used.has(label)) label += "_";
+      used.add(label);
+      chats.push({ chat: label, messages: list.length, file: `messages/${label}.json` });
+      add(`messages/${label}.json`, asJson(list));
+    }
+
+    const friends = this.all("SELECT * FROM friendships WHERE a = ? OR b = ?", u.id, u.id).map((f) => ({
+      username: nameOfId(f.a === u.id ? f.b : f.a), status: f.status === "accepted" || f.status === "friends" ? "friends" : f.requester === u.id ? "you asked" : "they asked",
+      since: new Date(f.created).toISOString(),
+    }));
+    const servers = this.all("SELECT s.id, s.name, s.owner_id, m.joined, m.role, m.nick FROM server_members m JOIN servers s ON s.id = m.server_id WHERE m.user_id = ?", u.id).map((sv) => ({
+      name: sv.name, owner: sv.owner_id === u.id, role: sv.owner_id === u.id ? "owner" : sv.role, joined: new Date(sv.joined).toISOString(),
+      nickname: sv.nick || null,
+      roles: this.all("SELECT r.name FROM member_roles mr JOIN server_roles r ON r.id = mr.role_id WHERE mr.server_id = ? AND mr.user_id = ?", sv.id, u.id).map((r) => r.name),
+    }));
+    add("account.json", asJson({
+      username: u.username, displayName: u.display_name, pronouns: u.pronouns, bio: u.bio, status: u.status, customStatus: u.custom_status,
+      created: new Date(u.created_at).toISOString(), avatar: fileOf.get(u.avatar) || null, banner: fileOf.get(u.banner) || null, bannerColor: u.banner_color,
+      turbo: u.turbo_since ? { since: new Date(u.turbo_since).toISOString(), giftUntil: u.turbo_gift_until ? new Date(u.turbo_gift_until).toISOString() : null } : null,
+      turboExtras: parseExtras(u.extras), activity: Hub.activityOf(u),
+      twoFactor: !!u.totp_secret, recoveryKey: !!u.reset_key,
+      passkeys: this.all("SELECT name, created, last_used FROM passkeys WHERE user_id = ?", u.id).map((p) => ({ name: p.name, added: new Date(p.created).toISOString(), lastUsed: p.last_used ? new Date(p.last_used).toISOString() : null })),
+      siteAdmin: this.isAdmin(u),
+    }));
+    add("friends.json", asJson({
+      friends, blocked: this.all("SELECT blocked FROM blocks WHERE blocker = ?", u.id).map((r) => nameOfId(r.blocked)),
+      muted: this.all("SELECT target, until FROM mutes WHERE user_id = ?", u.id).map((m) => ({ chat: this.chatLabel(m.target, u), until: m.until ? new Date(m.until).toISOString() : "forever" })),
+    }));
+    add("servers.json", asJson(servers));
+    add("groups.json", asJson(this.all("SELECT g.id, g.name, g.owner_id FROM group_members m JOIN group_chats g ON g.id = m.group_id WHERE m.user_id = ?", u.id)
+      .map((g) => ({ name: g.name || null, owner: g.owner_id === u.id, members: this.all("SELECT user_id FROM group_members WHERE group_id = ?", g.id).map((r) => nameOfId(r.user_id)) }))));
+    add("scheduled-messages.json", asJson(this.all("SELECT channel, text, send_at FROM scheduled_messages WHERE user_id = ?", u.id).map((m) => ({ chat: this.chatLabel(m.channel, u), text: m.text, sendAt: new Date(m.send_at).toISOString() }))));
+    add("files.json", asJson({ included: media.filter((m) => fileOf.has(m.id)).map((m) => ({ file: fileOf.get(m.id), type: m.mime, uploaded: new Date(m.created).toISOString() })), notIncluded: skipped }));
+    add("README.txt", [
+      `Your TMC Chatz data (${u.username})`, `Made ${new Date(now).toUTCString()}`, "",
+      "account.json            your profile and account settings (no password or secrets)",
+      "friends.json            friends, requests, people you blocked, muted chats",
+      "servers.json            servers you're in, with your roles",
+      "groups.json             group chats you're in",
+      "messages/               every message you sent, one file per chat",
+      "files/                  pictures, voice messages and files you uploaded",
+      "files.json              list of your files" + (skipped.length ? ` (${skipped.length} too big to include; download them in the app)` : ""),
+      "scheduled-messages.json messages waiting to be sent", "",
+      `Chats: ${chats.length}, messages: ${chats.reduce((n, c) => n + c.messages, 0)}, files: ${fileOf.size}`,
+      "Other people's messages aren't included: they're theirs.",
+    ].join("\r\n"));
+    const zip = makeZip(files);
+    const day = new Date(now).toISOString().slice(0, 10);
+    return new Response(zip, { headers: {
+      "content-type": "application/zip",
+      "content-disposition": `attachment; filename="tmc-chatz-${u.username}-${day}.zip"`,
+      "cache-control": "no-store", "x-content-type-options": "nosniff",
+    } });
   }
 
   // ---------- server webhooks ----------
