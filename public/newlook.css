@@ -579,3 +579,9 @@ img.bot-av { object-fit: cover; padding: 0; }
 .dot-online, .dot-members { width: 8px; height: 8px; border-radius: 50%; background: var(--green); }
 .dot-members { background: var(--muted); margin-left: 6px; }
 .discover-settings .discover-tags { margin: 6px 0; }
+
+/* the home button is the app's mark */
+.rail-icon.home { background: transparent !important; padding: 0; overflow: hidden; }
+.rail-icon.home .home-mark { width: 100%; height: 100%; display: block; transition: filter .2s, transform .25s var(--spring); }
+.rail-item:not(.active) .rail-icon.home .home-mark { filter: saturate(.55) brightness(.85); }
+.rail-item:hover .rail-icon.home .home-mark { filter: none; transform: scale(1.04); }

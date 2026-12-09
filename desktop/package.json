@@ -1,8 +1,8 @@
 {
   "name": "tmc-chatz-desktop",
   "productName": "TMC Chatz",
-  "version": "1.4.0",
-  "codename": "Fresh Logo",
+  "version": "1.5.0",
+  "codename": "New Mark",
   "description": "TMC Chatz for Windows",
   "main": "main.js",
   "private": true,

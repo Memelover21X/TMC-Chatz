@@ -1138,7 +1138,7 @@
       h("div", { class: "rail-item" + (active ? " active" : "") + (unread && !active ? " unread" : ""), title, onclick },
         h("div", { class: "rail-pill" }), icon, badge ? h("span", { class: "rail-badge", text: badge > 99 ? "99+" : badge }) : null);
     fill($("#rail-top"),
-      item("Home: friends & direct messages", h("div", { class: "rail-icon home", text: "TMC" }), space === "home",
+      item("Home: friends & direct messages", h("div", { class: "rail-icon home" }, h("img", { class: "home-mark", src: "/icons/logo.svg", alt: "TMC Chatz", draggable: false })), space === "home",
         homeKeys.some(isUnread), sum(homeKeys) + incoming, () => openChannel(S.lastIn.get("home") || "friends")),
       item("Globals: everyone's here", h("div", { class: "rail-icon globals" }, ic("globe")), space === "globals",
         isUnread(GLOBAL), S.mentions.get(GLOBAL) || 0, () => openChannel(GLOBAL)));

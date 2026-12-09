@@ -1,6 +1,15 @@
 {
   "releases": [
     {
+      "version": "4.4.3",
+      "name": "New Mark",
+      "date": "December 2026",
+      "items": [
+        "A new logo: a clean chat bubble on the New Look gradient, with no text, so it's clear even as a tiny tab icon",
+        "The new logo is on the website, the Home button, the Android app icon (with themed icon support) and the Windows app (1.5.0)"
+      ]
+    },
+    {
       "version": "4.4.2",
       "name": "Bot Lab 2",
       "date": "December 2026",
