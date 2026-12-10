@@ -1,6 +1,14 @@
 {
   "releases": [
     {
+      "id": "2026-12-10-tmc-totals",
+      "name": "TMC Totals",
+      "date": "10 December 2026",
+      "items": [
+        "Wrapped is now called TMC Totals: find your 2026 TMC Totals in Home or at the top of the You tab"
+      ]
+    },
+    {
       "id": "2026-12-09-wrapped",
       "name": "Wrapped",
       "date": "9 December 2026",

@@ -1399,7 +1399,7 @@
             h("span", { class: "ch-hash" }, ic("users")), h("span", { class: "ch-name", text: "Friends" }),
             incoming ? h("span", { class: "badge", text: incoming }) : null),
           wrappedYear() ? h("li", { class: "wrapped-row", onclick: () => openWrapped() },
-            h("span", { class: "ch-hash", text: "🎁" }), h("span", { class: "ch-name", text: `Your ${wrappedYear()} Wrapped` })) : null),
+            h("span", { class: "ch-hash", text: "🎁" }), h("span", { class: "ch-name", text: `Your ${wrappedYear()} TMC Totals` })) : null),
         h("div", { class: "category" }, h("span", { class: "cat-name" }, ic("chevron-down", "cat-chev"), "Direct Messages"),
           h("button", { class: "icon-btn small", title: "New Group Chat", onclick: () => newGroupDialog() }, ic("plus"))),
         h("ul", { class: "channel-list dm-list" },
@@ -2377,7 +2377,7 @@
     [{ text: "Cancel" }, { text: "Save", cls: "brand", run: () => send({ type: "forum_post_update", id: t.id, name: name.value, tags: tags.value(), solved: solved.checked }) }]);
   }
 
-  // ---------- TMC Wrapped: your year in chat ----------
+  // ---------- TMC Totals: your year in chat ----------
   /** shown in December and January (for the year that just ended) */
   function wrappedYear(d = new Date()) {
     return d.getMonth() === 11 ? d.getFullYear() : d.getMonth() === 0 ? d.getFullYear() - 1 : null;
@@ -2387,7 +2387,7 @@
     wrappedWaiting = true;
     loading.show("wrapped", "Wrapping up your year…", { delay: 400 });
     send({ type: "wrapped", year, tz: new Date().getTimezoneOffset() });
-    setTimeout(() => { if (wrappedWaiting) { wrappedWaiting = false; loading.hide("wrapped"); toast("couldn't load your Wrapped right now, try again in a bit"); } }, 15000);
+    setTimeout(() => { if (wrappedWaiting) { wrappedWaiting = false; loading.hide("wrapped"); toast("couldn't load your TMC Totals right now, try again in a bit"); } }, 15000);
   }
   function showWrapped(year, w) {
     $("#wrapped")?.remove();
@@ -2409,7 +2409,7 @@
     const slides = [];
     slides.push({ theme: "a", body: [kicker(`TMC Chatz · ${year}`), avatarEl(S.me, 96, null), h("h1", { class: "wr-title", text: `${nameOf(S.me)}, this was your ${year}` }), sub("Tap to see it. Your stats are only shown to you unless you share them.")] });
     if (!w.messages) {
-      slides.push({ theme: "b", body: [kicker("So far…"), big("👀"), h("h2", { text: "Pretty quiet this year" }), sub("Send a few messages and come back: your Wrapped fills up as you chat.")] });
+      slides.push({ theme: "b", body: [kicker("So far…"), big("👀"), h("h2", { text: "Pretty quiet this year" }), sub("Send a few messages and come back: your TMC Totals fill up as you chat.")] });
     } else {
       slides.push({ theme: "b", body: [kicker("You sent"), big(num(w.messages)), h("h2", { text: `message${w.messages === 1 ? "" : "s"}` }),
         sub(`That's about ${num(w.words)} words, across ${num(w.chats)} chat${w.chats === 1 ? "" : "s"} on ${num(w.activeDays)} different day${w.activeDays === 1 ? "" : "s"}.${w.files ? ` Plus ${num(w.files)} file${w.files === 1 ? "" : "s"} and pictures.` : ""}`)] });
@@ -2438,7 +2438,7 @@
     slides.push({ theme: "g", body: [kicker(`Your ${year} title`), h("div", { class: "wr-persona", text: w.persona.emoji }), h("h1", { class: "wr-title", text: w.persona.name }), sub(w.persona.why)] });
     // the summary card, to share
     const summary = h("div", { class: "wr-summary" },
-      h("div", { class: "wr-sum-head" }, avatarEl(S.me, 44, null), h("div", {}, h("b", { text: nameOf(S.me) }), h("small", { text: `TMC Wrapped ${year}` }))),
+      h("div", { class: "wr-sum-head" }, avatarEl(S.me, 44, null), h("div", {}, h("b", { text: nameOf(S.me) }), h("small", { text: `TMC Totals ${year}` }))),
       h("div", { class: "wr-sum-grid" },
         ...[["Messages", num(w.messages)], ["Chats", num(w.chats)], ["Streak", `${w.streak || 0}d`], ["Top emoji", w.topEmoji[0]?.emoji || "—"]].map(([k, v]) => h("div", {}, h("b", { text: v }), h("small", { text: k })))),
       h("div", { class: "wr-sum-persona", text: `${w.persona.emoji} ${w.persona.name}` }));
@@ -2450,7 +2450,7 @@
     let i = 0, timer = 0;
     const bar = h("div", { class: "wr-progress" }, ...slides.map(() => h("span", {}, h("i"))));
     const stage = h("div", { class: "wr-stage" });
-    const root = h("div", { id: "wrapped", class: "wrapped", role: "dialog", "aria-label": `TMC Wrapped ${year}` }, bar,
+    const root = h("div", { id: "wrapped", class: "wrapped", role: "dialog", "aria-label": `TMC Totals ${year}` }, bar,
       h("button", { class: "wr-close", "aria-label": "Close", onclick: (e) => { e.stopPropagation(); close(); } }, ic("x")), stage);
     const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
     function show(n) {
@@ -5297,7 +5297,7 @@ def tmc():
             badges.length ? h("span", { class: "you-badges" }, ...badges.map(([e, t]) => h("span", { title: t, text: e }))) : null)),
         h("button", { class: "btn brand you-edit", onclick: () => openSettings("profile") }, ic("pencil"), "Edit Profile")),
       wrappedYear() ? h("button", { class: "you-wrapped", onclick: () => openWrapped() },
-        h("span", { class: "yw-gift", text: "🎁" }), h("span", {}, h("b", { text: `Your ${wrappedYear()} Wrapped is here` }), h("small", { text: "Your year on TMC Chatz, in a few taps" })), ic("chevron-right")) : null,
+        h("span", { class: "yw-gift", text: "🎁" }), h("span", {}, h("b", { text: `Your ${wrappedYear()} TMC Totals are here` }), h("small", { text: "Your year on TMC Chatz, in a few taps" })), ic("chevron-right")) : null,
       h("div", { class: "you-tabs", role: "tablist" }, tab("main", "Main"), tab("activity", "Activity")),
       h("div", { class: "you-pane" }, ...(youTab === "main" ? main : activity)),
       // the floating bar: like Discord's Quests / Shop / Nitro / Settings

@@ -1077,7 +1077,7 @@ export class Hub extends DurableObject {
     const now = Date.now();
     return this.all("SELECT * FROM server_events WHERE server_id = ? AND (COALESCE(ends_at, starts_at + 21600000) > ?) ORDER BY starts_at LIMIT 25", serverId, now).map((e) => this.eventView(e));
   }
-  /** TMC Wrapped: one person's year, from what's still stored */
+  /** TMC Totals: one person's year, from what's still stored */
   wrappedFor(u, year, tz = 0) {
     const from = Date.UTC(year, 0, 1) + tz * 60e3, to = Date.UTC(year + 1, 0, 1) + tz * 60e3;
     const mine = "user_id = ? AND ts >= ? AND ts < ? AND kind IN ('text', 'poll')";
@@ -4837,7 +4837,7 @@ export class Hub extends DurableObject {
         ws.send(JSON.stringify({ type: "mutuals", userId: other.id, friends, servers }));
         return;
       }
-      // ----- TMC Wrapped: your year in chat -----
+      // ----- TMC Totals: your year in chat -----
       case "wrapped": {
         const year = Number(d.year) || new Date().getUTCFullYear();
         const tz = Math.max(-840, Math.min(840, Number(d.tz) || 0)); // minutes, from getTimezoneOffset()
@@ -4847,7 +4847,7 @@ export class Hub extends DurableObject {
       case "wrapped_share": {
         const year = Number(d.year) || new Date().getUTCFullYear();
         const key = `wrapped_shared:${u.id}:${year}`;
-        if (this.setting(key)) return err("you've already shared your Wrapped this year 🎁");
+        if (this.setting(key)) return err("you've already shared your TMC Totals this year 🎁");
         if (!this.canSend(u, GLOBAL_CHANNEL)) return err("you can't post in #globals right now");
         const w = this.wrappedFor(u, year, Math.max(-840, Math.min(840, Number(d.tz) || 0)));
         if (!w.messages) return err("send a few messages first: there's nothing to share yet");
@@ -4860,7 +4860,7 @@ export class Hub extends DurableObject {
           w.friendsMade ? `🤝 **${w.friendsMade}** new friend${w.friendsMade === 1 ? "" : "s"}` : null,
           `🏷️ This year I was **${w.persona.name}** ${w.persona.emoji}`,
         ].filter(Boolean);
-        const card = { site: "TMC Wrapped", title: `🎁 ${u.display_name}'s ${year} on TMC Chatz`, description: lines.join("\n"), color: "#f47fb0", card: true };
+        const card = { site: "TMC Totals", title: `🎁 ${u.display_name}'s ${year} on TMC Chatz`, description: lines.join("\n"), color: "#f47fb0", card: true };
         const ts = Date.now();
         const id = `${ts.toString(36)}${b64url(randomBytes(6))}`;
         this.sql.exec("INSERT INTO messages (id, channel, user_id, kind, text, ts, embed) VALUES (?, ?, ?, 'text', '', ?, ?)", id, GLOBAL_CHANNEL, u.id, ts, JSON.stringify(card));
