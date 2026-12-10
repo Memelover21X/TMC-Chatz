@@ -1,6 +1,21 @@
 {
   "releases": [
     {
+      "id": "2026-12-10-easy-script",
+      "name": "Easy Script",
+      "date": "10 December 2026",
+      "items": [
+        "TMC Script maths works properly: numbers from a message add up (!double 5 → arg1 + 1 is 6), and you can do maths inside text, like \"You rolled {random(1, 6)}\"",
+        "Checks are easier: = and is mean equals, plus is not, not contains, starts with and ends with",
+        "message and command can be used anywhere, and true/false show as words",
+        "Lots of new functions: min, max, abs, floor, ceil, sqrt, power, sum, average, round to decimals, capitalize, reverse, repeat, left, right, words, count, isnumber, isempty, between, day() and hour()",
+        "time() and date() use your bot's time zone",
+        "New Functions buttons in the bot editor (Maths, Words, Checks, Time) insert any function for you",
+        "Friendlier help: \"did you mean random()?\" for typos, a warning when a name is never set, and say works like reply",
+        "Fix: menus opened inside a window (like the bot editor) no longer appear behind it"
+      ]
+    },
+    {
       "id": "2026-12-10-own-look",
       "name": "Own Look",
       "date": "10 December 2026",

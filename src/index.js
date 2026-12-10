@@ -1,7 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { generateVapidKeys, sendWebPush, fcmAccessToken, sendFcm } from "./push.js";
 import { verifyRegistration, verifyAssertion, unb64url as unb64urlPk } from "./webauthn.js";
-import { parse as parseBot, run as runBotScript, LIMITS as BOT_LIMITS } from "./botscript.js";
+import { parse as parseBot, run as runBotScript, warningsFor as botWarnings, LIMITS as BOT_LIMITS } from "./botscript.js";
 
 /*
  * TMC Chatz backend.
@@ -3112,7 +3112,7 @@ export class Hub extends DurableObject {
     const u = e.user;
     const ev = {
       type: e.type, channel: e.channel || null, messageId: e.messageId || null, userId: u?.id || null, text: e.text || "",
-      button: e.button || null, emoji: e.emoji || null, index: e.index ?? null,
+      button: e.button || null, emoji: e.emoji || null, index: e.index ?? null, timezone: cleanTimeZone(b.timezone || "UTC"),
       channelName: e.channel ? this.one("SELECT name FROM server_channels WHERE id = ?", (e.channel.startsWith("t:") ? this.baseOf(e.channel) : e.channel).slice(3))?.name || "" : "",
       user: u ? { id: u.id, username: u.username, name: u.display_name || u.username, staff: this.isServerStaff(serverId, u.id),
         roles: this.all("SELECT r.name FROM member_roles m JOIN server_roles r ON r.id = m.role_id WHERE m.server_id = ? AND m.user_id = ?", serverId, u.id).map((r) => r.name) } : null,
@@ -4621,7 +4621,7 @@ export class Hub extends DurableObject {
       }
       case "bot_check": {
         // check a script without saving it
-        try { parseBot(String(d.script ?? "")); ws.send(JSON.stringify({ type: "bot_check", id: d.id, ok: true })); }
+        try { const hs = parseBot(String(d.script ?? "")); ws.send(JSON.stringify({ type: "bot_check", id: d.id, ok: true, warnings: botWarnings(hs) })); }
         catch (e) { ws.send(JSON.stringify({ type: "bot_check", id: d.id, ok: false, error: e.message, line: e.line || null })); }
         return;
       }

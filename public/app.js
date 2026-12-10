@@ -1775,6 +1775,8 @@
       : h("button", { class: "menu-item" + (it.danger ? " danger-item" : ""), onclick: () => { menu.classList.add("hidden"); updateScrim(); it.run(); } },
           menuIcon(it.icon), h("div", { text: it.text }))));
     menu.classList.remove("hidden");
+    // opened from inside a dialog: show it above the dialog, not behind it
+    menu.classList.toggle("over-modal", !!anchor?.closest?.("#modal, .modal-backdrop"));
     place(menu, () => {
       const r = anchor.getBoundingClientRect();
       const left = Math.min(Math.max(10, r.left), innerWidth - menu.offsetWidth - 10);
@@ -2775,6 +2777,43 @@
       code: (f) => { const k = cmdName(f.name).replace(/-/g, "_"); return `on command ${q(cmdName(f.name))} {\n  save ${k}_count = saved.${k}_count + 1\n  reply "{user.name} added one! That's {saved.${k}_count} ${String(f.thing || "").replace(/"/g, "")} so far 🍪"\n}`; } },
   ];
 
+  // functions for the "Maths / Words / Checks / Time" insert menus (and the docs): [what to insert, what it does, example result]
+  const BOT_FUNCS = {
+    Maths: [
+      ["random(1, 6)", "a random whole number from 1 to 6", "4"], ["pick(\"a\", \"b\", \"c\")", "one of these at random", "b"],
+      ["number(arg1)", "turn text into a number (0 if it isn't one)", "5"], ["round(x, 2)", "round, to 2 decimal places (leave out for whole)", "3.33"],
+      ["floor(x)", "round down", "2"], ["ceil(x)", "round up", "3"], ["abs(x)", "without the minus sign", "4"], ["sqrt(x)", "square root", "4"],
+      ["power(2, 10)", "2 to the power of 10", "1024"], ["min(a, b)", "the smallest", "1"], ["max(a, b)", "the biggest", "9"],
+      ["sum(1, 2, 3)", "add them all up", "6"], ["average(2, 4)", "the average", "3"],
+    ],
+    Words: [
+      ["lower(x)", "small letters", "hello"], ["upper(x)", "CAPITALS", "HELLO"], ["capitalize(x)", "Capital Letter On Each Word", "Hello World"],
+      ["length(x)", "how many characters", "5"], ["words(x)", "how many words", "3"], ["word(message, 2)", "the 2nd word", "hello"],
+      ["left(x, 3)", "the first 3 characters", "hel"], ["right(x, 3)", "the last 3 characters", "llo"], ["trim(x)", "without spaces at the ends", "hi"],
+      ["replace(x, \"a\", \"b\")", "swap every a for b", "bbc"], ["reverse(x)", "backwards", "olleh"], ["repeat(\"ha\", 3)", "say it 3 times", "hahaha"],
+      ["count(x, \"a\")", "how many times \"a\" appears", "3"],
+    ],
+    Checks: [
+      ["x == 5", "equals (= and is work too)", "true"], ["x != 5", "doesn't equal (or: is not)", "false"], ["x > 5", "bigger than (also < >= <=)", "true"],
+      ["message contains \"hi\"", "has this text in it", "true"], ["message not contains \"hi\"", "doesn't have it", "false"],
+      ["arg1 starts with \"a\"", "starts with", "true"], ["arg1 ends with \"z\"", "ends with", "false"],
+      ["isnumber(arg1)", "is it a number?", "true"], ["isempty(arg1)", "is it blank?", "false"], ["between(x, 1, 10)", "from 1 to 10?", "true"],
+      ["a and b", "both are true", "true"], ["a or b", "at least one is true", "true"], ["not a", "the opposite", "false"],
+    ],
+    Time: [
+      ["time()", "the time now, like 09:30 (bot's time zone)", "09:30"], ["date()", "today, like 2026-12-10", "2026-12-10"],
+      ["day()", "the day of the week", "Thursday"], ["hour()", "the hour, 0 to 23", "9"],
+    ],
+  };
+  const BOT_FUNC_ICON = { Maths: "plus", Words: "type", Checks: "check", Time: "clock" };
+  function botFuncMenu(group, anchor, code) {
+    showMenu(anchor, BOT_FUNCS[group].map(([snip, what, ex]) => ({
+      icon: BOT_FUNC_ICON[group],
+      text: `${snip}  ·  ${what}${ex ? ` → ${ex}` : ""}`,
+      run: () => { code.focus(); insertAtCursor(code, snip); code.dispatchEvent(new Event("input")); },
+    })));
+  }
+
   function botEditor(sv, id) {
     const b = botOf(sv.id, id);
     if (!b) return;
@@ -2851,6 +2890,9 @@
       insertPanel.classList.remove("hidden");
     };
     const palette = h("div", { class: "bot-palette" }, ...BOT_BLOCKS.map((blk) => h("button", { class: "bot-chip", title: blk.desc, onclick: () => openBlock(blk) }, ic(blk.icon), blk.label)));
+    const funcs = h("div", { class: "bot-palette" }, ...Object.keys(BOT_FUNCS).map((g) => h("button", { class: "bot-chip fn", title: `Insert a ${g.toLowerCase()} function where your cursor is`,
+      onclick: (e) => { e.stopPropagation(); botFuncMenu(g, e.currentTarget, code); } },
+      ic(BOT_FUNC_ICON[g]), g, ic("chevron-down"))));
     const testText = h("input", { class: "input", placeholder: `try a message, like ${b.prefix}hello`, value: `${b.prefix}hello` });
     const testJoin = h("button", { class: "btn small-btn", onclick: () => send({ type: "bot_test", id, script: code.value, prefix: prefix.value, event: "join" }) }, "Pretend someone joined");
     const save = () => { send({ type: "bot_update", id, name: name.value, prefix: prefix.value, enabled: on.checked, script: code.value, timezone: tz.value }); busyUntil("Checking and saving your bot…", (m) => (m.type === "bot_saved" || m.type === "bot_check") && m.id === id); };
@@ -2860,6 +2902,7 @@
       h("div", { class: "bot-tz" }, field("Time zone (for \"every day at …\")", tz)),
       botErrorEl(b),
       h("div", { class: "bot-toolbar" }, h("span", { class: "field-label", text: "Insert" }), palette),
+      h("div", { class: "bot-toolbar" }, h("span", { class: "field-label", text: "Functions" }), funcs),
       insertPanel,
       h("div", { class: "bot-editor" }, gutter, code),
       h("div", { id: "bot-status", class: "bot-status" }, "Edit the script, then Save. "),
@@ -2894,7 +2937,14 @@
   function botCheckResult(m) {
     if (m.id !== botEditing) return;
     if (m.ok) {
-      $$(".bot-gutter div.err").forEach((d) => d.classList.remove("err"));
+      $$(".bot-gutter div.err, .bot-gutter div.warn").forEach((d) => d.classList.remove("err", "warn"));
+      if (m.warnings?.length) {
+        const w = m.warnings[0];
+        botSetStatus("warn", `Works, but line ${w.line}: ${w.text}${m.warnings.length > 1 ? ` (+${m.warnings.length - 1} more)` : ""}`);
+        const lines = new Set(m.warnings.map((x) => x.line));
+        $$(".bot-gutter div").forEach((d) => d.classList.toggle("warn", lines.has(Number(d.textContent))));
+        return;
+      }
       if (botDirty) botSetStatus("", "Looks good ✓ (not saved yet)");
       else if (!$("#bot-status")?.textContent.startsWith("Saved")) botSetStatus("ok", "Looks good ✓");
       return;
@@ -2955,7 +3005,7 @@ on message contains "hello" in #general {
   react "👋"
 }
 
-on join {                       // someone joins the server
+on join {                       // someone joins the hub
   send #welcome "Welcome {user.mention}!"
   give role "Member"
 }`),
@@ -2992,15 +3042,35 @@ stop                    stop here`),
       pre(`user.name  user.username  user.mention  user.id  user.roles
 user.isStaff   user.has.rolename (true if they have that role)
 message.text   message.length   channel.name
-server.name    server.members
+hub.name    hub.members         (server.name works too)
 command   args (everything after the command)   arg1 … arg9   args.count
 In text, put names in { }: "Hi {user.name}"`),
       h("h4", { text: "Maths, words and checks" }),
-      pre(`+ - * / %      "a" + "b" joins text
-== != < > <= >=   and  or  not   x contains "word"
-random(1, 6)   pick("a", "b", "c")   number(arg1)   round(x)
-lower(x)  upper(x)  length(x)  trim(x)  word(text, 2)  replace(text, "a", "b")
-time()  date()`),
+      h("p", { class: "hint", text: "Tip: the Functions buttons in the editor insert any of these for you." }),
+      pre(`+ - * / %          numbers add up ("5" from a message counts as 5)
+"a" + "b"          joins text: "ab"
+"You rolled {random(1, 6)}"     maths works inside { } in text too
+
+on command "double" {           // !double 21  →  42
+  reply "{arg1} doubled is {arg1 * 2}"
+}`),
+      h("h4", { text: "Checks (if …)" }),
+      pre(`==  !=  <  >  <=  >=         (= and is mean equals, is not means !=)
+x contains "word"     x not contains "word"
+x starts with "a"     x ends with "z"
+isnumber(x)  isempty(x)  between(x, 1, 10)
+and   or   not
+
+on command "guess" {
+  if not isnumber(arg1) {
+    reply "Guess a number, like !guess 7"
+    stop
+  }
+  if arg1 == random(1, 10) { reply "🎉 Spot on!" } else { reply "Nope, try again" }
+}`),
+      ...Object.entries(BOT_FUNCS).filter(([g]) => g !== "Checks").map(([g, list]) => h("div", {},
+        h("h4", { text: g === "Time" ? "Time (in the bot's time zone)" : g }),
+        pre(list.map(([snip, what, ex]) => `${snip.padEnd(24)} ${what}${ex ? `  → ${ex}` : ""}`).join("\n")))),
       h("p", { class: "hint", text: `Limits keep everyone safe: a bot can do up to 8 things per message, scripts that run too long are stopped, bots never set off other bots, and each bot runs at most 60 times a minute.` }),
     ];
     const api = [

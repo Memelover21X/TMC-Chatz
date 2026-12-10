@@ -96,7 +96,7 @@ function tokenize(src) {
 
 // ---------- parser ----------
 export function parse(src) {
-  const t = tokenize(String(src ?? ""));
+  let t = tokenize(String(src ?? ""));
   let p = 0;
   const peek = () => t[p];
   const next = () => t[p++];
@@ -175,7 +175,7 @@ export function parse(src) {
     const tok = peek();
     const line = tok.line;
     const s = (o) => ({ ...o, line });
-    if (accept("kw", "reply")) return s({ k: "reply", ...postBody() });
+    if (accept("kw", "reply") || acceptWord("say")) return s({ k: "reply", ...postBody() });
     if (accept("kw", "send")) {
       const chan = expect("chan", undefined, "a channel like #general after send").value;
       return s({ k: "send", channel: chan, ...postBody() });
@@ -242,8 +242,15 @@ export function parse(src) {
   function compare() {
     const l = add();
     for (const op of ["==", "!=", "<=", ">=", "<", ">"]) if (accept("op", op)) return { k: "cmp", op, l, r: add() };
+    if (accept("op", "=")) return { k: "cmp", op: "==", l, r: add() }; // "if arg1 = 5" means equals too
     if (accept("kw", "contains")) return { k: "cmp", op: "contains", l, r: add() };
-    if (accept("kw", "is")) return { k: "cmp", op: "==", l, r: add() };
+    if (accept("kw", "starts")) { expect("kw", "with", '"with" (starts with)'); return { k: "cmp", op: "starts", l, r: add() }; }
+    if (acceptWord("ends")) { expect("kw", "with", '"with" (ends with)'); return { k: "cmp", op: "ends", l, r: add() }; }
+    if (accept("kw", "is")) {
+      if (accept("kw", "not")) return { k: "cmp", op: "!=", l, r: add() };
+      return { k: "cmp", op: "==", l, r: add() };
+    }
+    if (is("kw", "not") && t[p + 1]?.type === "kw" && t[p + 1].value === "contains") { next(); next(); return { k: "not", v: { k: "cmp", op: "contains", l, r: add() } }; }
     return l;
   }
   function add() {
@@ -267,8 +274,12 @@ export function parse(src) {
     const tok = peek();
     if (accept("num")) return { k: "num", v: tok.value };
     if (accept("str")) return { k: "str", v: tok.value, parts: interpolate(tok.value, tok.line) };
-    if (accept("kw", "true")) return { k: "num", v: 1, bool: true };
-    if (accept("kw", "false")) return { k: "num", v: 0, bool: false };
+    if (accept("kw", "true")) return { k: "bool", v: true };
+    if (accept("kw", "false")) return { k: "bool", v: false };
+    // these are also words in "on message" / "on command", but read fine as values
+    if (accept("kw", "message") || accept("kw", "command")) return { k: "var", name: tok.value, line: tok.line };
+    // a function that shares its name with a word of the language, like repeat("ha", 3)
+    if (tok.type === "kw" && tok.value in FUNCTIONS && t[p + 1]?.type === "op" && t[p + 1].value === "(") { next(); t[p - 1] = { ...tok, type: "id" }; p--; }
     if (accept("chan")) return { k: "str", v: `#${tok.value}`, parts: null };
     if (accept("op", "(")) { const e = expr(); expect("op", ")", '")"'); return e; }
     if (accept("id")) {
@@ -278,26 +289,49 @@ export function parse(src) {
           do args.push(expr()); while (accept("op", ","));
           expect("op", ")", '")"');
         }
-        if (!(tok.value.toLowerCase() in FUNCTIONS)) throw new ScriptError(`there's no function called ${tok.value}() (try ${Object.keys(FUNCTIONS).join(", ")})`, tok.line);
+        if (!(tok.value.toLowerCase() in FUNCTIONS)) {
+          const near = closest(tok.value.toLowerCase(), Object.keys(FUNCTIONS));
+          throw new ScriptError(`there's no function called ${tok.value}()${near ? `: did you mean ${near}()?` : ""} (see Docs → Maths, words and checks)`, tok.line);
+        }
         return { k: "call", name: tok.value.toLowerCase(), args, line: tok.line };
       }
-      return { k: "var", name: tok.value };
+      return { k: "var", name: tok.value, line: tok.line };
     }
     throw new ScriptError(tok.type === "eof" ? "something's missing at the end" : `didn't expect "${tok.value ?? tok.type}" here`, tok.line);
   }
-  /** "Hi {user.name}, you rolled {n}" -> parts */
+  /** "Hi {user.name}, you rolled {n}, that's {n * 2} doubled" -> parts */
   function interpolate(text, line) {
     if (!text.includes("{")) return null;
     const parts = [];
     let rest = text;
     while (rest) {
-      const m = rest.match(/\{\s*([A-Za-z_][A-Za-z0-9_.]*)\s*\}/);
+      const m = rest.match(/\{([^{}"\n]{1,200})\}/);
       if (!m) { parts.push(rest); break; }
       if (m.index) parts.push(rest.slice(0, m.index));
-      parts.push({ k: "var", name: m[1], line });
+      const inner = m[1].trim();
+      if (/^[A-Za-z_][A-Za-z0-9_.]*$/.test(inner)) parts.push({ k: "var", name: inner, line });
+      else {
+        const e = subExpr(inner, line);
+        parts.push(e || m[0]); // not maths after all (like "{shrug}" or "{ }"): keep the text as it is
+      }
       rest = rest.slice(m.index + m[0].length);
     }
     return parts;
+  }
+  /** parse a little expression on its own (used for {…} inside text); null if it isn't one */
+  function subExpr(src, line) {
+    const keepT = t, keepP = p;
+    try {
+      t = tokenize(src).map((x) => ({ ...x, line }));
+      p = 0;
+      const e = expr();
+      return is("eof") ? e : null;
+    } catch {
+      return null;
+    } finally {
+      t = keepT;
+      p = keepP;
+    }
   }
 
   const handlers = [];
@@ -310,23 +344,86 @@ export function parse(src) {
 }
 
 // ---------- running ----------
-const FUNCTIONS = {
-  random: (a = 1, b = 100) => { const lo = Math.ceil(num(a)), hi = Math.floor(num(b)); return hi < lo ? lo : lo + Math.floor(Math.random() * (hi - lo + 1)); },
-  pick: (...xs) => (xs.length ? xs[Math.floor(Math.random() * xs.length)] : ""),
-  lower: (s) => str(s).toLowerCase(),
-  upper: (s) => str(s).toUpperCase(),
-  length: (s) => str(s).length,
-  number: (s) => num(s),
-  round: (n) => Math.round(num(n)),
-  trim: (s) => str(s).trim(),
-  word: (s, n) => str(s).split(/\s+/).filter(Boolean)[Math.max(0, num(n) - 1)] || "",
-  replace: (s, a, b) => str(s).split(str(a)).join(str(b)),
-  time: () => new Date().toUTCString().slice(17, 22) + " UTC",
-  date: () => new Date().toISOString().slice(0, 10),
+const MAX_REPEAT_TEXT = 500;
+const zoned = (ev, opts) => {
+  try { return new Intl.DateTimeFormat("en-GB", { timeZone: ev?.timezone || "UTC", ...opts }).format(new Date()); }
+  catch { return new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", ...opts }).format(new Date()); }
 };
-function num(v) { const n = typeof v === "number" ? v : Number(String(v).trim()); return Number.isFinite(n) ? n : 0; }
-function str(v) { return typeof v === "number" ? (Number.isInteger(v) ? String(v) : String(Math.round(v * 1000) / 1000)) : String(v ?? ""); }
-const truthy = (v) => (typeof v === "number" ? v !== 0 : v !== "" && v !== "0" && v !== "false");
+const words = (s) => str(s).split(/\s+/).filter(Boolean);
+const nums = (xs) => xs.flatMap((x) => (typeof x === "string" && x.includes(",") ? x.split(",") : [x])).map(num);
+// every function: (event, ...args). Grouped the same way as the docs.
+const FUNCTIONS = {
+  // maths
+  random: (ev, a = 1, b = 100) => { const lo = Math.ceil(num(a)), hi = Math.floor(num(b)); return hi < lo ? lo : lo + Math.floor(Math.random() * (hi - lo + 1)); },
+  pick: (ev, ...xs) => (xs.length ? xs[Math.floor(Math.random() * xs.length)] : ""),
+  number: (ev, s) => num(s),
+  round: (ev, n, places = 0) => { const f = 10 ** Math.max(0, Math.min(6, Math.floor(num(places)))); return Math.round(num(n) * f) / f; },
+  floor: (ev, n) => Math.floor(num(n)),
+  ceil: (ev, n) => Math.ceil(num(n)),
+  abs: (ev, n) => Math.abs(num(n)),
+  sqrt: (ev, n) => (num(n) < 0 ? 0 : Math.sqrt(num(n))),
+  power: (ev, a, b) => { const r = num(a) ** num(b); return Number.isFinite(r) ? r : 0; },
+  min: (ev, ...xs) => (xs.length ? Math.min(...nums(xs)) : 0),
+  max: (ev, ...xs) => (xs.length ? Math.max(...nums(xs)) : 0),
+  sum: (ev, ...xs) => nums(xs).reduce((a, b) => a + b, 0),
+  average: (ev, ...xs) => { const n = nums(xs); return n.length ? n.reduce((a, b) => a + b, 0) / n.length : 0; },
+  // words
+  lower: (ev, s) => str(s).toLowerCase(),
+  upper: (ev, s) => str(s).toUpperCase(),
+  capitalize: (ev, s) => str(s).replace(/(^|\s)(\p{L})/gu, (m, a, b) => a + b.toUpperCase()),
+  length: (ev, s) => str(s).length,
+  words: (ev, s) => words(s).length,
+  word: (ev, s, n) => words(s)[Math.max(0, num(n) - 1)] || "",
+  left: (ev, s, n) => [...str(s)].slice(0, Math.max(0, num(n))).join(""),
+  right: (ev, s, n) => { const c = [...str(s)]; return c.slice(Math.max(0, c.length - Math.max(0, num(n)))).join(""); },
+  trim: (ev, s) => str(s).trim(),
+  replace: (ev, s, a, b) => (str(a) ? str(s).split(str(a)).join(str(b)) : str(s)),
+  reverse: (ev, s) => [...str(s)].reverse().join(""),
+  repeat: (ev, s, n) => str(s).repeat(Math.max(0, Math.min(50, Math.floor(num(n))))).slice(0, MAX_REPEAT_TEXT),
+  count: (ev, s, part) => (str(part) ? str(s).toLowerCase().split(str(part).toLowerCase()).length - 1 : 0),
+  // checks (each is true or false)
+  isnumber: (ev, s) => isNumeric(s),
+  isempty: (ev, s) => str(s).trim() === "",
+  startswith: (ev, s, a) => str(s).toLowerCase().startsWith(str(a).toLowerCase()),
+  endswith: (ev, s, a) => str(s).toLowerCase().endsWith(str(a).toLowerCase()),
+  has: (ev, s, a) => str(s).toLowerCase().includes(str(a).toLowerCase()),
+  between: (ev, x, lo, hi) => num(x) >= Math.min(num(lo), num(hi)) && num(x) <= Math.max(num(lo), num(hi)),
+  // time (in the bot's time zone)
+  time: (ev) => zoned(ev, { hour: "2-digit", minute: "2-digit", hour12: false }),
+  date: (ev) => { const [d, m, y] = zoned(ev, { day: "2-digit", month: "2-digit", year: "numeric" }).split("/"); return `${y}-${m}-${d}`; },
+  day: (ev) => zoned(ev, { weekday: "long" }),
+  hour: (ev) => Number(zoned(ev, { hour: "2-digit", hour12: false })) % 24,
+};
+function isNumeric(v) { return typeof v === "number" || typeof v === "boolean" || /^\s*-?\d+(\.\d+)?\s*$/.test(String(v ?? "")); }
+function num(v) { if (typeof v === "boolean") return v ? 1 : 0; const n = typeof v === "number" ? v : Number(String(v).trim()); return Number.isFinite(n) ? n : 0; }
+function str(v) {
+  if (typeof v === "boolean") return v ? "true" : "false";
+  return typeof v === "number" ? (Number.isInteger(v) ? String(v) : String(Math.round(v * 1000) / 1000)) : String(v ?? "");
+}
+const truthy = (v) => (typeof v === "boolean" ? v : typeof v === "number" ? v !== 0 : v !== "" && v !== "0" && v.toLowerCase?.() !== "false");
+/** the closest name in a list (for "did you mean"), or null */
+function closest(word, list) {
+  let best = null, bestD = word.length <= 3 ? 2 : 3; // short names need a closer match
+  if (word.length <= 1) return null;
+  for (const w of list) {
+    const d = editDistance(word, w);
+    if (d < bestD) { bestD = d; best = w; }
+  }
+  return best;
+}
+function editDistance(a, b) {
+  const row = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    let prev = row[0];
+    row[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const tmp = row[j];
+      row[j] = Math.min(row[j] + 1, row[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1));
+      prev = tmp;
+    }
+  }
+  return row[b.length];
+}
 
 class Stop {}
 
@@ -368,16 +465,18 @@ export function run(handlers, event, store) {
       tick(e.line);
       switch (e.k) {
         case "num": return e.v;
-        case "str": return e.parts ? e.parts.map((x) => (typeof x === "string" ? x : str(lookup(x.name, x.line)))).join("").slice(0, LIMITS.text) : e.v;
+        case "bool": return e.v;
+        case "str": return e.parts ? e.parts.map((x) => (typeof x === "string" ? x : x.k === "var" ? str(lookup(x.name, x.line)) : str(evalE(x)))).join("").slice(0, LIMITS.text) : e.v;
         case "var": return lookup(e.name, e.line);
-        case "not": return truthy(evalE(e.v)) ? 0 : 1;
+        case "not": return !truthy(evalE(e.v));
         case "neg": return -num(evalE(e.v));
-        case "and": return truthy(evalE(e.l)) ? (truthy(evalE(e.r)) ? 1 : 0) : 0;
-        case "or": return truthy(evalE(e.l)) || truthy(evalE(e.r)) ? 1 : 0;
-        case "call": return FUNCTIONS[e.name](...e.args.map(evalE));
+        case "and": return truthy(evalE(e.l)) && truthy(evalE(e.r));
+        case "or": return truthy(evalE(e.l)) || truthy(evalE(e.r));
+        case "call": return FUNCTIONS[e.name](event, ...e.args.map(evalE));
         case "bin": {
           const l = evalE(e.l), r = evalE(e.r);
-          if (e.op === "+") return typeof l === "number" && typeof r === "number" ? l + r : (str(l) + str(r)).slice(0, LIMITS.text);
+          // numbers add up (even when they came from a message, like arg1); anything else joins as text
+          if (e.op === "+") return isNumeric(l) && isNumeric(r) && str(l).trim() !== "" && str(r).trim() !== "" ? num(l) + num(r) : (str(l) + str(r)).slice(0, LIMITS.text);
           const a = num(l), b = num(r);
           if (e.op === "-") return a - b;
           if (e.op === "*") return a * b;
@@ -386,10 +485,13 @@ export function run(handlers, event, store) {
         }
         case "cmp": {
           const l = evalE(e.l), r = evalE(e.r);
-          if (e.op === "contains") return str(l).toLowerCase().includes(str(r).toLowerCase()) ? 1 : 0;
-          const bothNum = (typeof l === "number" || /^-?\d+(\.\d+)?$/.test(str(l))) && (typeof r === "number" || /^-?\d+(\.\d+)?$/.test(str(r)));
-          const [a, b] = bothNum ? [num(l), num(r)] : [str(l).toLowerCase(), str(r).toLowerCase()];
-          return ({ "==": a === b, "!=": a !== b, "<": a < b, ">": a > b, "<=": a <= b, ">=": a >= b })[e.op] ? 1 : 0;
+          if (e.op === "contains") return str(l).toLowerCase().includes(str(r).toLowerCase());
+          if (e.op === "starts") return str(l).toLowerCase().startsWith(str(r).toLowerCase());
+          if (e.op === "ends") return str(l).toLowerCase().endsWith(str(r).toLowerCase());
+          if (typeof l === "boolean" || typeof r === "boolean") { const a = truthy(l), b = truthy(r); return e.op === "!=" ? a !== b : e.op === "==" ? a === b : false; }
+          const bothNum = isNumeric(l) && isNumeric(r) && str(l).trim() !== "" && str(r).trim() !== "";
+          const [a, b] = bothNum ? [num(l), num(r)] : [str(l).toLowerCase().trim(), str(r).toLowerCase().trim()];
+          return ({ "==": a === b, "!=": a !== b, "<": a < b, ">": a > b, "<=": a <= b, ">=": a >= b })[e.op];
         }
       }
       return "";
@@ -412,12 +514,12 @@ export function run(handlers, event, store) {
           case "delete": act({ type: "delete" }, s.line); break;
           case "role": act({ type: s.give ? "give_role" : "take_role", role: str(evalE(s.value)) }, s.line); break;
           case "timeout": act({ type: "timeout", minutes: Math.max(1, Math.min(10080, Math.round(num(evalE(s.value))))) }, s.line); break;
-          case "set": vars.set(s.name.toLowerCase(), evalE(s.value)); break;
+          case "set": { const v = evalE(s.value); vars.set(s.name.toLowerCase(), typeof v === "string" && isNumeric(v) && v.trim() !== "" ? num(v) : v); break; }
           case "save": {
             const key = s.name.toLowerCase();
             const v = evalE(s.value);
             if (!(key in store) && Object.keys(store).length >= LIMITS.storeKeys) throw new ScriptError(`a bot can save up to ${LIMITS.storeKeys} values`, s.line);
-            store[key] = typeof v === "number" ? v : str(v).slice(0, LIMITS.storeValue);
+            store[key] = typeof v === "number" ? v : typeof v === "boolean" ? (v ? 1 : 0) : str(v).slice(0, LIMITS.storeValue);
             actions.push({ type: "save" });
             break;
           }
@@ -461,8 +563,8 @@ function builtins(ev, name) {
     case "message": case "message.text": return ev.text || "";
     case "message.length": return (ev.text || "").length;
     case "channel": case "channel.name": return ev.channelName || "";
-    case "server": case "server.name": return ev.server?.name || "";
-    case "server.members": return ev.server?.members || 0;
+    case "server": case "server.name": case "hub": case "hub.name": return ev.server?.name || "";
+    case "server.members": case "hub.members": return ev.server?.members || 0;
     case "command": return ev.command || "";
     case "button": return ev.button || "";
     case "emoji": return ev.emoji || "";
@@ -475,12 +577,48 @@ function builtins(ev, name) {
   return undefined;
 }
 
-/** a quick check used when saving: the parse tree, or { error, line } */
+/** a quick check used when saving: the parse tree (plus friendly warnings), or { error, line } */
 export function check(src) {
   try {
     const handlers = parse(src);
-    return { handlers };
+    return { handlers, warnings: warningsFor(handlers) };
   } catch (e) {
     return { error: e.message, line: e.line || null };
   }
+}
+
+const KNOWN = new Set(["user", "user.name", "user.username", "user.id", "user.mention", "user.roles", "user.isstaff", "message", "message.text", "message.length",
+  "channel", "channel.name", "server", "server.name", "server.members", "hub", "hub.name", "hub.members", "command", "button", "emoji", "args", "args.count", "count"]);
+/** names a script reads but never sets (probably a typo): [{ line, text }] */
+export function warningsFor(handlers) {
+  const out = [];
+  const seen = new Set();
+  for (const h of handlers) {
+    const set = new Set();
+    const walkE = (e) => {
+      if (!e || typeof e !== "object") return;
+      if (e.k === "var") {
+        const n = e.name.toLowerCase();
+        if (!set.has(n) && !KNOWN.has(n) && !/^arg[1-9]$/.test(n) && !n.startsWith("user.has.") && !n.startsWith("saved.") && !seen.has(n)) {
+          seen.add(n);
+          const pool = [...KNOWN, ...set];
+          const near = closest(n, pool) || (n.length > 3 ? pool.find((k) => k.includes(".") && editDistance(n, k.split(".").pop()) <= 2) : null) || null;
+          out.push({ line: e.line || h.line, text: `"${e.name}" isn't set anywhere, so it'll be empty${near ? `: did you mean ${near}?` : ` (set it first, or use saved.${n} for a remembered value)`}` });
+        }
+      }
+      for (const v of [e.l, e.r, e.v, ...(e.args || []), ...(e.parts || [])]) walkE(v);
+    };
+    const walkS = (list) => {
+      for (const st of list || []) {
+        if (st.k === "set" || st.k === "save") { walkE(st.value); set.add(st.name.toLowerCase()); continue; }
+        if (st.k === "repeat") { walkE(st.count); set.add("count"); walkS(st.body); continue; }
+        for (const v of [st.value, st.title, st.color, st.cond, ...(st.buttons || [])]) walkE(v);
+        walkS(st.then);
+        walkS(st.otherwise);
+      }
+    };
+    if (h.match) walkE(h.match.value);
+    walkS(h.body);
+  }
+  return out.slice(0, 5);
 }

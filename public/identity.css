@@ -330,3 +330,12 @@ svg.ic { stroke-width: 2.3; stroke-linecap: round; stroke-linejoin: round; }
 .splash-ring { border-top-color: #f75fa8; border-right-color: #8f62f5; }
 .conn-bar.on { background: linear-gradient(90deg, rgba(95, 108, 255, .25), rgba(247, 95, 168, .25)); }
 .conn-bar i { background: linear-gradient(90deg, #5f6cff, #8f62f5 55%, #f75fa8) !important; }
+
+/* bot editor: function menus and "works, but…" warnings */
+.bot-chip.fn { background: color-mix(in srgb, var(--periwinkle) 18%, var(--bg-4)); }
+.bot-chip.fn:hover { background: color-mix(in srgb, var(--periwinkle) 30%, var(--bg-4)); }
+.bot-chip.fn .ic:last-child { width: 13px; height: 13px; opacity: .7; }
+.bot-gutter div.warn { color: #1a1433; background: rgba(240, 178, 50, .75); }
+.bot-status.warn { color: #f0b232; }
+:root[data-theme="light"] .bot-status.warn { color: #9a6700; }
+.menu.over-modal { z-index: 95 !important; max-height: min(70vh, 520px); overflow-y: auto; }
