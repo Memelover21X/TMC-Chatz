@@ -67,7 +67,18 @@ jobs:
           VERSION=$(grep '^versionName=' android/version.properties | cut -d= -f2)
           CODENAME=$(grep '^versionCodename=' android/version.properties | cut -d= -f2)
           NOTES=$(git log -1 --pretty=%s)
-          gh release create "$TAG" "$RUNNER_TEMP/tmc-chatz.apk" \
-            --title "TMC Chatz for Android $VERSION${CODENAME:+ “$CODENAME”}" \
-            --notes "$NOTES" \
-            --latest
+          # GitHub sometimes answers with a server error (HTTP 500): try again a few times, picking up a half-made release
+          for i in 1 2 3 4 5; do
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              gh release upload "$TAG" "$RUNNER_TEMP/tmc-chatz.apk" --clobber && gh release edit "$TAG" --latest && exit 0
+            else
+              gh release create "$TAG" "$RUNNER_TEMP/tmc-chatz.apk" \
+                --title "TMC Chatz for Android $VERSION${CODENAME:+ “$CODENAME”}" \
+                --notes "$NOTES" \
+                --latest && exit 0
+            fi
+            echo "::warning::publishing failed (try $i of 5); trying again in $((i * 20))s"
+            sleep $((i * 20))
+          done
+          echo "::error::GitHub wouldn't take the release after 5 tries. Re-run this job later."
+          exit 1

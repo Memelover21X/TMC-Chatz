@@ -110,10 +110,21 @@ jobs:
           if [ "${{ steps.sign.outputs.mode }}" = "none" ]; then
             NOTES=$(printf '%s\n\n%s' "$NOTES" "Not code-signed yet: Windows may say “Windows protected your PC” the first time. Click More info → Run anyway.")
           fi
-          gh release create "windows-v$VERSION" "dist/TMC-Chatz-Setup.exe" \
-            --title "TMC Chatz for Windows $VERSION${CODENAME:+ “$CODENAME”}" \
-            --notes "$NOTES" \
-            --latest=false
+          # GitHub sometimes answers with a server error (HTTP 500): try again a few times, picking up a half-made release
+          for i in 1 2 3 4 5; do
+            if gh release view "windows-v$VERSION" >/dev/null 2>&1; then
+              gh release upload "windows-v$VERSION" "dist/TMC-Chatz-Setup.exe" --clobber && exit 0
+            else
+              gh release create "windows-v$VERSION" "dist/TMC-Chatz-Setup.exe" \
+                --title "TMC Chatz for Windows $VERSION${CODENAME:+ “$CODENAME”}" \
+                --notes "$NOTES" \
+                --latest=false && exit 0
+            fi
+            echo "::warning::publishing failed (try $i of 5); trying again in $((i * 20))s"
+            sleep $((i * 20))
+          done
+          echo "::error::GitHub wouldn't take the release after 5 tries. Re-run this job later."
+          exit 1
 
       - name: Keep the installer from this run
         uses: actions/upload-artifact@v4
