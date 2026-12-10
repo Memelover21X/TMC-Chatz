@@ -1,6 +1,16 @@
 {
   "releases": [
     {
+      "id": "2026-12-10-hub-birthday",
+      "name": "Hub Birthday",
+      "date": "10 December 2026",
+      "items": [
+        "Bots can now read when their hub was made: {hub.created} gives a date like 10 December 2026 ({hub.createdAt} works too)",
+        "{hub.age} is how many days old the hub is, so a bot can say things like \"we're 100 days old today!\"",
+        "Both are in the bot editor's Time menu and the docs"
+      ]
+    },
+    {
       "id": "2026-12-10-easy-script",
       "name": "Easy Script",
       "date": "10 December 2026",

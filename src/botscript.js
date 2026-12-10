@@ -394,6 +394,11 @@ const FUNCTIONS = {
   day: (ev) => zoned(ev, { weekday: "long" }),
   hour: (ev) => Number(zoned(ev, { hour: "2-digit", hour12: false })) % 24,
 };
+/** a timestamp as "10 December 2026" in the bot's time zone */
+function dateIn(ev, ts) {
+  try { return new Intl.DateTimeFormat("en-GB", { timeZone: ev?.timezone || "UTC", day: "numeric", month: "long", year: "numeric" }).format(new Date(ts)); }
+  catch { return new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", day: "numeric", month: "long", year: "numeric" }).format(new Date(ts)); }
+}
 function isNumeric(v) { return typeof v === "number" || typeof v === "boolean" || /^\s*-?\d+(\.\d+)?\s*$/.test(String(v ?? "")); }
 function num(v) { if (typeof v === "boolean") return v ? 1 : 0; const n = typeof v === "number" ? v : Number(String(v).trim()); return Number.isFinite(n) ? n : 0; }
 function str(v) {
@@ -565,6 +570,9 @@ function builtins(ev, name) {
     case "channel": case "channel.name": return ev.channelName || "";
     case "server": case "server.name": case "hub": case "hub.name": return ev.server?.name || "";
     case "server.members": case "hub.members": return ev.server?.members || 0;
+    // when the hub was made: "10 December 2026" (in the bot's time zone), and how many days ago
+    case "hub.created": case "hub.createdat": case "server.created": case "server.createdat": return ev.server?.created ? dateIn(ev, ev.server.created) : "";
+    case "hub.age": case "server.age": return ev.server?.created ? Math.max(0, Math.floor((Date.now() - ev.server.created) / 86400e3)) : 0;
     case "command": return ev.command || "";
     case "button": return ev.button || "";
     case "emoji": return ev.emoji || "";
@@ -588,7 +596,8 @@ export function check(src) {
 }
 
 const KNOWN = new Set(["user", "user.name", "user.username", "user.id", "user.mention", "user.roles", "user.isstaff", "message", "message.text", "message.length",
-  "channel", "channel.name", "server", "server.name", "server.members", "hub", "hub.name", "hub.members", "command", "button", "emoji", "args", "args.count", "count"]);
+  "channel", "channel.name", "server", "server.name", "server.members", "hub", "hub.name", "hub.members",
+  "hub.created", "hub.createdat", "hub.age", "server.created", "server.createdat", "server.age", "command", "button", "emoji", "args", "args.count", "count"]);
 /** names a script reads but never sets (probably a typo): [{ line, text }] */
 export function warningsFor(handlers) {
   const out = [];

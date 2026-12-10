@@ -3108,7 +3108,7 @@ export class Hub extends DurableObject {
   }
   /** the event, as a script sees it */
   botEvent(b, serverId, e) {
-    const s = this.one("SELECT name FROM servers WHERE id = ?", serverId);
+    const s = this.one("SELECT name, created FROM servers WHERE id = ?", serverId);
     const u = e.user;
     const ev = {
       type: e.type, channel: e.channel || null, messageId: e.messageId || null, userId: u?.id || null, text: e.text || "",
@@ -3116,7 +3116,7 @@ export class Hub extends DurableObject {
       channelName: e.channel ? this.one("SELECT name FROM server_channels WHERE id = ?", (e.channel.startsWith("t:") ? this.baseOf(e.channel) : e.channel).slice(3))?.name || "" : "",
       user: u ? { id: u.id, username: u.username, name: u.display_name || u.username, staff: this.isServerStaff(serverId, u.id),
         roles: this.all("SELECT r.name FROM member_roles m JOIN server_roles r ON r.id = m.role_id WHERE m.server_id = ? AND m.user_id = ?", serverId, u.id).map((r) => r.name) } : null,
-      server: { id: serverId, name: s?.name || "", members: this.one("SELECT COUNT(*) AS n FROM server_members WHERE server_id = ?", serverId).n },
+      server: { id: serverId, name: s?.name || "", members: this.one("SELECT COUNT(*) AS n FROM server_members WHERE server_id = ?", serverId).n, created: s?.created || null },
     };
     if (e.type === "message" && b.prefix && ev.text.startsWith(b.prefix)) {
       const words = ev.text.slice(b.prefix.length).trim().split(/\s+/).filter(Boolean);

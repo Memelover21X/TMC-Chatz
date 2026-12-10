@@ -2801,6 +2801,7 @@
       ["a and b", "both are true", "true"], ["a or b", "at least one is true", "true"], ["not a", "the opposite", "false"],
     ],
     Time: [
+      ["{hub.created}", "the day this hub was made", "10 December 2026"], ["{hub.age}", "how many days old the hub is", "42"],
       ["time()", "the time now, like 09:30 (bot's time zone)", "09:30"], ["date()", "today, like 2026-12-10", "2026-12-10"],
       ["day()", "the day of the week", "Thursday"], ["hour()", "the hour, 0 to 23", "9"],
     ],
@@ -3043,6 +3044,8 @@ stop                    stop here`),
 user.isStaff   user.has.rolename (true if they have that role)
 message.text   message.length   channel.name
 hub.name    hub.members         (server.name works too)
+hub.created   when the hub was made, like 10 December 2026 (hub.createdAt works too)
+hub.age       how many days old the hub is
 command   args (everything after the command)   arg1 … arg9   args.count
 In text, put names in { }: "Hi {user.name}"`),
       h("h4", { text: "Maths, words and checks" }),
