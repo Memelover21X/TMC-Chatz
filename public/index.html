@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, interactive-widget=resizes-content" />
-  <meta name="theme-color" content="#1e1f22" />
+  <meta name="theme-color" content="#0e0b1f" />
   <title>TMC Chatz</title>
   <link rel="icon" type="image/svg+xml" href="/icons/logo.svg" />
   <link rel="icon" type="image/png" sizes="32x32" href="/icons/favicon-32.png" />
@@ -12,6 +12,7 @@
   <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
   <link rel="stylesheet" href="/style.css" />
   <link rel="stylesheet" href="/newlook.css" />
+  <link rel="stylesheet" href="/identity.css" />
   <link rel="preload" href="/fonts/plus-jakarta-sans-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
   <script src="/theme.js"></script>
 </head>
@@ -85,8 +86,8 @@
       <div id="rail-top" class="rail-group"></div>
       <div class="rail-sep"></div>
       <div id="rail-servers" class="rail-group"></div>
-      <div class="rail-item" title="Add a Server"><div class="rail-icon add" id="rail-add"><span data-icon="plus"></span></div></div>
-      <div class="rail-item" title="Discover Servers"><div class="rail-icon add discover" id="rail-discover"><span data-icon="compass"></span></div></div>
+      <div class="rail-item" title="Add a Hub"><div class="rail-icon add" id="rail-add"><span data-icon="plus"></span></div></div>
+      <div class="rail-item" title="Discover Hubs"><div class="rail-icon add discover" id="rail-discover"><span data-icon="compass"></span></div></div>
       <div class="rail-item" title="TMC Turbo"><div class="rail-icon turbo" id="rail-turbo"><span data-icon="zap"></span></div></div>
     </nav>
 
@@ -118,7 +119,7 @@
         <button class="icon-btn hidden" id="pins-btn" title="Pinned Messages"><span data-icon="pin"></span></button>
         <button class="icon-btn hidden" id="mute-chat-btn" title="Mute"><span data-icon="bell"></span></button>
         <button class="icon-btn" id="inbox-btn" title="Mentions"><span data-icon="at"></span></button>
-        <button class="icon-btn" id="members-btn" title="Member List"><span data-icon="users"></span></button>
+        <button class="icon-btn" id="members-btn" title="Now: who's here and what's on"><span data-icon="users"></span></button>
         <button class="header-me mobile-only" id="header-me" title="You"></button>
       </header>
 
@@ -126,6 +127,7 @@
         <section class="chat-main">
           <div id="call-stage" class="call-stage hidden"></div>
           <div id="friends-view" class="friends-view hidden"></div>
+          <div id="home-view" class="home-view hidden"></div>
           <div id="messages" class="messages"></div>
           <div id="forum-view" class="forum-view hidden"></div>
           <div class="composer-wrap">

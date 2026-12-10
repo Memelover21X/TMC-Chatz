@@ -121,10 +121,10 @@ public class MainActivity extends Activity {
         prefs = getSharedPreferences("tmc", MODE_PRIVATE);
 
         web = new WebView(this);
-        web.setBackgroundColor(Color.parseColor("#313338"));
+        web.setBackgroundColor(Color.parseColor("#18142e"));
         FrameLayout root = new FrameLayout(this);
         rootView = root;
-        root.setBackgroundColor(Color.parseColor("#1e1f22")); // shows behind the status & nav bars
+        root.setBackgroundColor(Color.parseColor("#0e0b1f")); // shows behind the status & nav bars
         root.addView(web, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         setContentView(root);
         keepClearOfSystemBars(root);
@@ -575,9 +575,9 @@ public class MainActivity extends Activity {
 
     @SuppressWarnings("deprecation")
     private void applySystemBars(boolean light) {
-        int bar = Color.parseColor(light ? "#e3e5e8" : "#1e1f22");
+        int bar = Color.parseColor(light ? "#efeaf9" : "#0e0b1f");
         rootView.setBackgroundColor(bar);
-        web.setBackgroundColor(Color.parseColor(light ? "#ffffff" : "#313338"));
+        web.setBackgroundColor(Color.parseColor(light ? "#ffffff" : "#18142e"));
         getWindow().setStatusBarColor(bar);
         getWindow().setNavigationBarColor(bar);
         if (Build.VERSION.SDK_INT >= 30) {
@@ -845,21 +845,21 @@ public class MainActivity extends Activity {
             FrameLayout mark = new FrameLayout(this);
             ProgressBar ring = new ProgressBar(this);
             ring.setIndeterminate(true);
-            ring.setIndeterminateTintList(ColorStateList.valueOf(Color.parseColor("#8F7CFF")));
+            ring.setIndeterminateTintList(ColorStateList.valueOf(Color.parseColor("#F75FA8")));
             mark.addView(ring, new FrameLayout.LayoutParams((int) (112 * dp), (int) (112 * dp), Gravity.CENTER));
             ImageView icon = new ImageView(this);
             icon.setImageResource(R.mipmap.ic_launcher);
             mark.addView(icon, new FrameLayout.LayoutParams((int) (84 * dp), (int) (84 * dp), Gravity.CENTER));
             box.addView(mark, new LinearLayout.LayoutParams((int) (112 * dp), (int) (112 * dp)));
             loadingTitle = new TextView(this);
-            loadingTitle.setTextColor(Color.parseColor("#F2F3F5"));
+            loadingTitle.setTextColor(Color.parseColor("#F6F4FF"));
             loadingTitle.setTextSize(18);
             loadingTitle.setTypeface(null, android.graphics.Typeface.BOLD);
             loadingTitle.setPadding(0, (int) (18 * dp), 0, (int) (4 * dp));
             loadingTitle.setGravity(Gravity.CENTER);
             box.addView(loadingTitle);
             loadingSub = new TextView(this);
-            loadingSub.setTextColor(Color.parseColor("#949BA4"));
+            loadingSub.setTextColor(Color.parseColor("#AAA3C9"));
             loadingSub.setTextSize(14);
             loadingSub.setGravity(Gravity.CENTER);
             loadingSub.setPadding((int) (32 * dp), 0, (int) (32 * dp), 0);
@@ -885,9 +885,9 @@ public class MainActivity extends Activity {
     private void showOffline() {
         hideLoading();
         web.loadData(
-                "<html><body style='background:#313338;color:#949ba4;font-family:sans-serif;" +
+                "<html><body style='background:#0e0b1f;color:#aaa3c9;font-family:sans-serif;" +
                         "display:flex;align-items:center;justify-content:center;height:100vh;margin:0;text-align:center'>" +
-                        "<div><div style='font-size:56px'>📡</div><h2 style='color:#f2f3f5'>Can't reach TMC Chatz</h2>" +
+                        "<div><div style='font-size:56px'>📡</div><h2 style='color:#f6f4ff'>Can't reach TMC Chatz</h2>" +
                         "<p>Check your connection.</p></div></body></html>",
                 "text/html; charset=utf-8", "utf-8");
         if (errorDialog != null && errorDialog.isShowing()) return;
@@ -975,27 +975,27 @@ public class MainActivity extends Activity {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setGravity(Gravity.CENTER);
-        box.setBackgroundColor(Color.parseColor("#1e1f22"));
+        box.setBackgroundColor(Color.parseColor("#0e0b1f"));
         box.setClickable(true); // nothing behind it can be tapped
         ImageView icon = new ImageView(this);
         icon.setImageDrawable(getApplicationInfo().loadIcon(getPackageManager()));
         box.addView(icon, new LinearLayout.LayoutParams((int) (88 * dp), (int) (88 * dp)));
         TextView title = new TextView(this);
         title.setText("TMC Chatz is locked");
-        title.setTextColor(Color.parseColor("#f2f3f5"));
+        title.setTextColor(Color.parseColor("#f6f4ff"));
         title.setTextSize(22);
         title.setPadding(0, (int) (20 * dp), 0, (int) (6 * dp));
         box.addView(title);
         TextView sub = new TextView(this);
         sub.setText("Use your face, fingerprint or screen lock");
-        sub.setTextColor(Color.parseColor("#949ba4"));
+        sub.setTextColor(Color.parseColor("#aaa3c9"));
         sub.setTextSize(15);
         box.addView(sub);
         Button unlock = new Button(this);
         unlock.setText("Unlock");
         unlock.setAllCaps(false);
         unlock.setTextColor(Color.WHITE);
-        unlock.setBackgroundColor(Color.parseColor("#5865f2"));
+        unlock.setBackgroundColor(Color.parseColor("#6a4fe8"));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams((int) (200 * dp), (int) (48 * dp));
         lp.topMargin = (int) (28 * dp);
         unlock.setOnClickListener(v -> promptUnlock());

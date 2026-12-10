@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="bg_dark">#1E1F22</color>
-    <color name="bg_chat">#313338</color>
-    <color name="brand">#5865F2</color>
+    <!-- TMC Chatz 5 identity: deep indigo from the logo, violet brand -->
+    <color name="bg_dark">#0E0B1F</color>
+    <color name="bg_chat">#18142E</color>
+    <color name="brand">#6A4FE8</color>
     <color name="logo_grey">#424242</color>
 </resources>

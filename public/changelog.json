@@ -1,6 +1,26 @@
 {
   "releases": [
     {
+      "id": "2026-12-10-own-look",
+      "name": "Own Look",
+      "date": "10 December 2026",
+      "items": [
+        "A look that's all TMC: deep indigo and violet from the logo, with hot pink, blush and cobalt accents, plus new Sora and Inter fonts",
+        "Floating rounded panels, and a dock of rounded tiles with a green dot on hubs where friends are about",
+        "Message stacks: everyone stays on the left with their name, each person's run of messages sits in one soft block, and yours get an outline and a YOU tag",
+        "Channels get coloured glyphs instead of #, day dividers become Today and Yesterday pills, and reactions pop",
+        "Servers are now Hubs: your other hubs fold up under the one you're in",
+        "The member list is now Now: who's in voice, the next event, busy forum posts and birthdays, then who's here",
+        "Your status, mic and settings sit in a Me pill at the top right (on phones, the You tab is now Me)",
+        "A new Home with widgets you can hide and rearrange: recent chats, friends online, birthdays, events, forum posts and your hubs",
+        "Profile themes (TMC Turbo): your banner colour tints your chats with friends",
+        "Our own sounds for messages, mentions, sending and calls (turn them off in Settings → Notifications)",
+        "Android and Windows apps match the new colours, from the loading screen to the system bars"
+      ],
+      "android": "5.0.0",
+      "windows": "2.0.0"
+    },
+    {
       "id": "2026-12-10-tmc-totals",
       "name": "TMC Totals",
       "date": "10 December 2026",

@@ -19,8 +19,8 @@
     dnd: { label: "Do Not Disturb", sub: "You won't get mention pings" },
     invisible: { label: "Invisible", sub: "You'll look offline, but can still chat" },
   };
-  const AVATAR_COLORS = ["#5865f2", "#3ba55c", "#faa61a", "#ed4245", "#eb459e", "#9b59b6", "#1abc9c", "#e67e22"];
-  const BANNER_COLORS = ["#5865f2", "#3ba55c", "#c27c0e", "#ad1457", "#7b4ac2", "#11806a", "#a84300", "#206694"];
+  const AVATAR_COLORS = ["#6a4fe8", "#d63a87", "#3a4fe0", "#1f8a70", "#c2481c", "#8b3fc9", "#2f7d9a", "#b0306a"];
+  const BANNER_COLORS = ["#5f6cff", "#f75fa8", "#8f62f5", "#c25ee0", "#3a4fe0", "#1f8a70", "#e0709f", "#6a4fe8"];
   const GROUP_WINDOW = 7 * 60 * 1000;
 
   // =====================================================================
@@ -53,6 +53,16 @@
   const ic = (name, cls) => window.icon(name, cls);
   const fill = (el, ...kids) => el.replaceChildren(...kids.flat().filter((k) => k != null && k !== false));
 
+  /** a channel's glyph: a small coloured shape instead of "#" (voice = a green ring, forums = a periwinkle square) */
+  const GLYPH_COLORS = ["#f75fa8", "#8f62f5", "#5f6cff", "#fbb6d6", "#c25ee0", "#3ddc97", "#f0b232", "#7cc4ff"];
+  const GLYPH_SHAPES = ["diamond", "dot", "square", "tri"];
+  function glyphEl(key, type = "text") {
+    const shape = type === "voice" ? "ring" : type === "forum" ? "square" : key === "globals" ? "dot" : hashColor(key + "~", GLYPH_SHAPES);
+    const color = type === "voice" ? "#3ddc97" : type === "forum" ? "#5f6cff" : key === "globals" ? "#f75fa8" : hashColor(key, GLYPH_COLORS);
+    const el = h("span", { class: `glyph g-${shape}`, "aria-hidden": "true" }, h("i"));
+    el.style.setProperty("--g", color);
+    return el;
+  }
   function hashColor(id, palette) {
     let n = 0;
     for (const c of String(id)) n = (n * 31 + c.charCodeAt(0)) >>> 0;
@@ -257,7 +267,7 @@
     if (isServerChannel(channel)) return isStaff(serverOfChannel(channel)) || amAdmin();
     return isDm(channel) || isGroup(channel);
   }
-  const validChannel = (c) => c === GLOBAL || c === "friends" || (isDm(c) && c.split(":").includes(S.me?.id)) ||
+  const validChannel = (c) => c === GLOBAL || c === "friends" || c === "home" || (isDm(c) && c.split(":").includes(S.me?.id)) ||
     (typeof c === "string" && ((c.startsWith("g:") && S.groups.has(c.slice(2))) || (c.startsWith("ch:") && !!serverOfChannel(c)) ||
       (c.startsWith("t:") && S.threads.has(c) && validChannel(threadBase(c)))));
 
@@ -371,10 +381,10 @@
     if (!mu) return h("div", { class: "pc-section pc-mutuals loading" }, h("h4", { text: "Mutuals" }), h("p", { class: "hint", text: "…" }));
     const servers = mu.servers.map((id) => S.servers.get(id)).filter(Boolean);
     const friends = mu.friends.map(userOf).filter(Boolean);
-    if (!servers.length && !friends.length) return h("div", { class: "pc-section pc-mutuals" }, h("h4", { text: "Mutuals" }), h("p", { class: "hint", text: "No mutual friends or servers yet" }));
+    if (!servers.length && !friends.length) return h("div", { class: "pc-section pc-mutuals" }, h("h4", { text: "Mutuals" }), h("p", { class: "hint", text: "No mutual friends or hubs yet" }));
     const openServer = (sv) => { closePopout(); const first = sv.channels.find((c) => c.type !== "voice"); if (first) openChannel(first.key); };
     return h("div", { class: "pc-section pc-mutuals" },
-      servers.length ? h("h4", { text: `Mutual Servers — ${servers.length}` }) : null,
+      servers.length ? h("h4", { text: `Mutual Hubs — ${servers.length}` }) : null,
       servers.length ? h("div", { class: "mutual-list" }, ...servers.slice(0, 6).map((sv) => h("button", { class: "mutual-row", onclick: () => openServer(sv) },
         sv.icon ? h("img", { class: "mutual-icon", src: sv.icon, alt: "" }) : h("span", { class: "mutual-icon letter", text: (sv.name || "?").slice(0, 1).toUpperCase() }),
         h("span", { text: sv.name }))), servers.length > 6 ? h("span", { class: "hint", text: `+${servers.length - 6} more` }) : null) : null,
@@ -394,8 +404,8 @@
     if (isBirthdayToday(u)) badges.append(h("span", { class: "pc-badge", title: "It's their birthday today!", text: "🎂" }));
     const sv = !preview && S.me && isServerChannel(S.channel) ? serverOfChannel(S.channel) : null;
     const role = roleIn(sv, u.id);
-    if (role === "owner") badges.append(h("span", { class: "pc-badge", title: "Server owner", text: "👑" }));
-    if (role === "mod") badges.append(h("span", { class: "pc-badge", title: "Server moderator", text: "🔨" }));
+    if (role === "owner") badges.append(h("span", { class: "pc-badge", title: "Hub owner", text: "👑" }));
+    if (role === "mod") badges.append(h("span", { class: "pc-badge", title: "Hub moderator", text: "🔨" }));
     card.append(h("div", { class: "pc-top" }, avatarEl(u, 88, presence), badges));
     const sp = sv ? sv.profiles?.[u.id] : null; // their profile in this server
     const pronouns = sp?.pronouns || u.pronouns, bio = sp?.bio || u.bio;
@@ -730,7 +740,7 @@
     const r = await api("/api/register", { method: "POST", body: data });
     form.reset();
     enterApp(r.me);
-    setTimeout(() => toast(isMobile() ? "welcome to TMC Chatz! 🎉 tap You (bottom right) to set your status" : "welcome to TMC Chatz! 🎉 click your name bottom-left to set your status"), 600);
+    setTimeout(() => toast(isMobile() ? "welcome to TMC Chatz! 🎉 tap Me (bottom right) to set your status" : "welcome to TMC Chatz! 🎉 click your name at the top right to set your status"), 600);
   });
   wireForm("#recover-form", async (data, form) => {
     const r = await api("/api/recover", { method: "POST", body: data });
@@ -858,7 +868,7 @@
         S.servers.set(m.server.id, m.server);
         setTimeout(() => renderEvents(m.server), 0);
         setTimeout(renderReportsTab, 0);
-        // the channel you're in was deleted: go to the server's first channel
+        // the channel you're in was deleted: go to the hub's first channel
         if (isServerChannel(S.channel) && !validChannel(S.channel) && m.server.channels[0]) openChannel(m.server.channels[0].key);
         else {
           renderChannels();
@@ -1189,6 +1199,10 @@
         }
         if (msg.text.includes("PARTY TIME")) confetti();
         if (document.hidden && msg.userId !== S.me.id) bumpTitle();
+        if (msg.userId !== S.me.id && msg.kind !== "action" && !S.me.blocked?.includes(msg.userId) && (msg.channel !== S.channel || document.hidden)) {
+          const pings = mentionsMe(msg.text, msg.channel, msg.userId) || msg.replyTo?.userId === S.me.id;
+          if ((personal && !isMuted(msg.channel)) || pings) tmcSound(pings && !personal ? "mention" : "message");
+        }
         break;
       }
       case "message_update":
@@ -1201,6 +1215,7 @@
         if ((m.message?.channel || m.channel) === S.channel) {
           const atBottom = isNearBottom();
           rerenderMessage(id);
+          $(`#messages .msg[data-id="${CSS.escape(id)}"] .reactions`)?.classList.add("pop");
           if (atBottom) scrollToBottom();
         }
         break;
@@ -1258,7 +1273,7 @@
   /** tell the server you've read a chat (at most every 2s per chat) */
   const readTimers = new Map();
   function markRead(channel) {
-    if (!channel || channel === "friends" || readTimers.has(channel)) return;
+    if (!channel || channel === "friends" || channel === "home" || readTimers.has(channel)) return;
     send({ type: "read", channel });
     readTimers.set(channel, setTimeout(() => readTimers.delete(channel), 2000));
   }
@@ -1271,7 +1286,7 @@
   }
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) {
-      if (S.me && S.channel !== "friends" && !isVoiceChannel(S.channel)) markRead(S.channel);
+      if (S.me && S.channel !== "friends" && S.channel !== "home" && !isVoiceChannel(S.channel)) markRead(S.channel);
       away = 0;
       document.title = `#${S.channel} · TMC Chatz`;
     }
@@ -1324,8 +1339,8 @@
       h("div", { class: "rail-item" + (active ? " active" : "") + (unread && !active ? " unread" : ""), title, onclick },
         h("div", { class: "rail-pill" }), icon, badge ? h("span", { class: "rail-badge", text: badge > 99 ? "99+" : badge }) : null);
     fill($("#rail-top"),
-      item("Home: friends & direct messages", h("div", { class: "rail-icon home" }, h("img", { class: "home-mark", src: "/icons/logo.svg", alt: "TMC Chatz", draggable: false })), space === "home",
-        homeKeys.some(isUnread), sum(homeKeys) + incoming, () => openChannel(S.lastIn.get("home") || "friends")),
+      item("Home: friends & chats", h("div", { class: "rail-icon home" }, h("img", { class: "home-mark", src: "/icons/logo.svg", alt: "TMC Chatz", draggable: false })), space === "home",
+        homeKeys.some(isUnread), sum(homeKeys) + incoming, () => openChannel(S.lastIn.get("home") || "home")),
       item("Globals: everyone's here", h("div", { class: "rail-icon globals" }, ic("globe")), space === "globals",
         isUnread(GLOBAL), S.mentions.get(GLOBAL) || 0, () => openChannel(GLOBAL)));
     if (inDesktopApp) safe(() => TMCApp.setBadge(awayPings + sum(homeKeys) + incoming + (S.mentions.get(GLOBAL) || 0) +
@@ -1335,12 +1350,16 @@
       serversUnread: [...S.servers.values()].some((sv) => sv.channels.some((c) => isUnread(c.key))) });
     fill($("#rail-servers"), ...[...S.servers.values()].map((sv) => {
       const keys = sv.channels.map((c) => c.key);
-      return item(sv.name, sv.icon ? h("img", { class: "rail-icon server img", src: sv.icon, alt: sv.name }) : h("div", { class: "rail-icon server", text: initials(sv.name) }), space === sv.id,
+      const live = keys.some((k) => participantsOf(k).length) ||
+        sv.members.some((id) => id !== S.me.id && friendStatus(id) === "friends" && userOf(id)?.presence && userOf(id).presence !== "offline");
+      const el = item(live ? `${sv.name} · friends are here` : sv.name, sv.icon ? h("img", { class: "rail-icon server img", src: sv.icon, alt: sv.name }) : h("div", { class: "rail-icon server", text: initials(sv.name) }), space === sv.id,
         keys.some(isUnread), sum(keys), () => {
           if (isMobile() && mView === "list") { S.viewSpace = sv.id; return renderChannels(); }
           const last = S.lastIn.get(sv.id);
           openChannel(keys.includes(last) ? last : keys[0]);
         });
+      if (live) el.classList.add("live");
+      return el;
     }));
   }
 
@@ -1356,7 +1375,7 @@
     const channelRow = (key, name, opts = {}) => {
       const mentions = S.mentions.get(key);
       return h("li", { class: (key === S.channel ? "active" : "") + (isUnread(key) ? " unread" : "") + (isMuted(key) ? " muted-ch" : ""), onclick: () => openChannel(key), title: opts.topic || name },
-        h("span", { class: "ch-hash" }, ic(opts.icon || "hash")), h("span", { class: "ch-name", text: name }),
+        h("span", { class: "ch-hash" }, glyphEl(key, opts.type)), h("span", { class: "ch-name", text: name }),
         mentions ? h("span", { class: "badge", text: mentions }) : null,
         opts.gear ? h("button", { class: "ch-gear", title: "Edit Channel", onclick: (e) => { e.stopPropagation(); opts.gear(); } }, ic("settings")) : null);
     };
@@ -1369,12 +1388,12 @@
         h("ul", { class: "channel-list" }, channelRow(GLOBAL, GLOBAL, { topic: g?.topic })));
     } else if (space !== "home" && !S.servers.has(space)) {
       // phones: the Servers tab when you're not in any server yet
-      fill(header, h("span", { class: "sh-name", text: "Servers" }));
+      fill(header, h("span", { class: "sh-name", text: "Hubs" }));
       fill(body, h("div", { class: "servers-empty" },
         h("div", { class: "se-icon" }, ic("grid")),
-        h("h3", { text: "No servers yet" }),
-        h("p", { text: "Servers are places for your friend groups, with their own channels and voice chats." }),
-        h("button", { class: "btn brand", onclick: addServerDialog }, ic("plus"), "Create or Join a Server")));
+        h("h3", { text: "No hubs yet" }),
+        h("p", { text: "Hubs are places for your friend groups, with their own channels and voice chats." }),
+        h("button", { class: "btn brand", onclick: addServerDialog }, ic("plus"), "Create or Join a Hub")));
     } else if (space !== "home") {
       const sv = S.servers.get(space);
       fill(header, h("span", { class: "sh-name", text: sv.name }),
@@ -1382,9 +1401,20 @@
         h("span", { class: "chev" }, ic("chevron-down")));
       header.classList.add("clickable");
       header.onclick = (e) => { e.stopPropagation(); serverMenu(sv, header); };
-      fill(body, ...serverChannelList(sv, channelRow));
+      const others = [...S.servers.values()].filter((o) => o.id !== sv.id);
+      fill(body, ...serverChannelList(sv, channelRow),
+        others.length ? h("div", { class: "hubs-title", text: "Your other hubs" }) : null,
+        ...others.map((o) => {
+          const keys = o.channels.map((c) => c.key);
+          return h("div", { class: "hub-row" + (keys.some(isUnread) ? " unread" : ""), role: "button", tabindex: "0", title: o.name, onclick: () => {
+            const last = S.lastIn.get(o.id);
+            openChannel(keys.includes(last) ? last : (o.channels.find((c) => c.type !== "voice") || o.channels[0])?.key);
+          } },
+            h("span", { class: "hub-tile" }, o.icon ? h("img", { src: o.icon, alt: "" }) : initials(o.name)),
+            h("span", { class: "hub-name", text: o.name }), ic("chevron-right"));
+        }));
     } else {
-      fill(header, h("span", { class: "sh-name", text: "Direct Messages" }));
+      fill(header, h("span", { class: "sh-name", text: "Chats" }));
       const incoming = [...S.friends.values()].filter((f) => f.status === "incoming").length;
       // conversations: every friend's DM, anyone with old messages, and your groups; most recent first
       const convos = new Map();
@@ -1395,12 +1425,14 @@
       const list = [...convos.entries()].sort((a, b) => (S.dms.get(b[0]) || 0) - (S.dms.get(a[0]) || 0) || sortName(a).localeCompare(sortName(b)));
       fill(body,
         h("ul", { class: "channel-list home-list" },
+          h("li", { class: S.channel === "home" ? "active" : "", onclick: () => openChannel("home") },
+            h("span", { class: "ch-hash" }, ic("home")), h("span", { class: "ch-name", text: "Home" })),
           h("li", { class: S.channel === "friends" ? "active" : "", onclick: () => openFriends() },
             h("span", { class: "ch-hash" }, ic("users")), h("span", { class: "ch-name", text: "Friends" }),
             incoming ? h("span", { class: "badge", text: incoming }) : null),
           wrappedYear() ? h("li", { class: "wrapped-row", onclick: () => openWrapped() },
             h("span", { class: "ch-hash", text: "🎁" }), h("span", { class: "ch-name", text: `Your ${wrappedYear()} TMC Totals` })) : null),
-        h("div", { class: "category" }, h("span", { class: "cat-name" }, ic("chevron-down", "cat-chev"), "Direct Messages"),
+        h("div", { class: "category" }, h("span", { class: "cat-name" }, ic("chevron-down", "cat-chev"), "Chats"),
           h("button", { class: "icon-btn small", title: "New Group Chat", onclick: () => newGroupDialog() }, ic("plus"))),
         h("ul", { class: "channel-list dm-list" },
           ...list.map(([key, v]) => {
@@ -1423,6 +1455,7 @@
           list.length ? null : h("li", { class: "dm-empty", text: "no friends yet: open Friends to add some 👋" })));
     }
     renderHeader();
+    if (S.channel === "home") renderHome();
   }
 
   // ---------- channel categories (collapsible; the owner can drag things around) ----------
@@ -1487,7 +1520,7 @@
       : null;
     const rowFor = (c) => (c.type === "voice"
       ? [dragHandlers(voiceChannelRow(sv, c), sv, { kind: "channel", key: c.key }, { key: c.key })]
-      : [dragHandlers(channelRow(c.key, c.name, { topic: c.topic, icon: c.type === "forum" ? "message" : "hash", gear: owner ? () => channelEditDialog(sv, c) : null }), sv, { kind: "channel", key: c.key }, { key: c.key }),
+      : [dragHandlers(channelRow(c.key, c.name, { topic: c.topic, type: c.type, gear: owner ? () => channelEditDialog(sv, c) : null }), sv, { kind: "channel", key: c.key }, { key: c.key }),
           ...(c.type === "forum" ? [] : sv.threads || []).filter((t) => t.channel === c.key).slice(0, 5).map((t) =>
             h("li", { class: "thread-row" + (t.key === S.channel ? " active" : "") + (isUnread(t.key) ? " unread" : ""), title: t.name, onclick: () => openChannel(t.key) },
               h("span", { class: "thread-elbow" }), h("span", { class: "ch-name", text: t.name })))]);
@@ -1565,6 +1598,7 @@
   function channelTitle(c = S.channel) {
     if (isThread(c)) return S.threads.get(c)?.name || "Thread";
     if (c === "friends") return "Friends";
+    if (c === "home") return "Home";
     if (isDm(c)) return nameOf(userOf(dmPartner(c)));
     if (isGroup(c)) return groupOfChannel(c) ? groupName(groupOfChannel(c)) : "Group";
     if (isServerChannel(c)) return serverOfChannel(c)?.channels.find((x) => x.key === c)?.name || "channel";
@@ -1620,7 +1654,8 @@
         menuBtn.onclick = (e) => { e.stopPropagation(); groupMenu(g, menuBtn); };
       }
     } else {
-      fill(icon, ic(c === "friends" ? "users" : isVoiceChannel(c) ? "volume" : isForumChannel(c) ? "message" : "hash"));
+      fill(icon, c === "friends" ? ic("users") : c === "home" ? ic("home") : c === GLOBAL || isServerChannel(c)
+        ? glyphEl(c, isVoiceChannel(c) ? "voice" : isForumChannel(c) ? "forum" : "text") : ic("hash"));
       if (c === GLOBAL) topic = S.channels.find((x) => x.name === GLOBAL)?.topic || "";
       if (isServerChannel(c)) {
         const sv = serverOfChannel(c);
@@ -1647,7 +1682,7 @@
     $("#input").disabled = locked;
     $("#composer").classList.toggle("locked", locked);
     $("#composer").onclick = needsAccept ? () => welcomeScreen(svHere) : null;
-    $("#input").placeholder = needsAccept ? "Accept the server rules to start chatting (tap here)"
+    $("#input").placeholder = needsAccept ? "Accept the hub rules to start chatting (tap here)"
       : timedOut ? `You're timed out until ${timeFmt.format(new Date(timedOut))} ⏳`
       : readOnly ? "You can't send messages in this channel"
       : locked ? `you're not friends with ${channelTitle()} right now`
@@ -1655,12 +1690,12 @@
     renderVoiceButtons();
     renderSlowmode();
     renderScheduledBar();
-    const textChat = c !== "friends" && !isVoiceChannel(c) && validChannel(c);
+    const textChat = c !== "friends" && c !== "home" && !isVoiceChannel(c) && validChannel(c);
     for (const id of ["#search-btn", "#pins-btn", "#mute-chat-btn"]) $(id).classList.toggle("hidden", !textChat);
     fill($("#mute-chat-btn"), ic(isMuted(c) ? "bell-off" : "bell"));
     $("#mute-chat-btn").title = isMuted(c) ? "Unmute" : "Mute";
     renderJumpBar();
-    const prefix = isDm(c) ? "@" : c === "friends" || isGroup(c) ? "" : "#";
+    const prefix = isDm(c) ? "@" : c === "friends" || c === "home" || isGroup(c) ? "" : "#";
     if (!document.hidden) document.title = `${prefix}${channelTitle()} · TMC Chatz`;
   }
 
@@ -1670,7 +1705,9 @@
     updateScrim();
     if (!validChannel(name)) name = "friends";
     if (name === "friends") return openFriends();
+    if (name === "home") return openHome();
     $("#friends-view").classList.add("hidden");
+    $("#home-view").classList.add("hidden");
     $("#forum-view").classList.add("hidden");
     S.lastIn.set(spaceOf(name), name);
     if (isVoiceChannel(name)) {
@@ -1768,7 +1805,7 @@
 
   // ---------- servers ----------
   function addServerDialog() {
-    const name = h("input", { class: "input", maxlength: 50, placeholder: `${nameOf(S.me)}'s server` });
+    const name = h("input", { class: "input", maxlength: 50, placeholder: `${nameOf(S.me)}'s hub` });
     const code = h("input", { class: "input", placeholder: "invite link or code" });
     const create = () => { send({ type: "server_create", name: name.value.trim() || name.placeholder }); close(); };
     const join = () => {
@@ -1777,10 +1814,10 @@
       send({ type: "invite_info", code: m[1] });
       close();
     };
-    const close = modal("Add a Server", [
+    const close = modal("Add a Hub", [
       h("div", { class: "choice-card" }, h("h4", { text: "✨ Create your own" }), h("p", { text: "Your place to hang out with your friends. You'll be the owner." }),
         h("div", { class: "row" }, name, h("button", { class: "btn brand", text: "Create", onclick: create }))),
-      h("div", { class: "choice-card" }, h("h4", { text: "🔗 Join a server" }), h("p", { text: "Got an invite? Paste the link or code here." }),
+      h("div", { class: "choice-card" }, h("h4", { text: "🔗 Join a hub" }), h("p", { text: "Got an invite? Paste the link or code here." }),
         h("div", { class: "row" }, code, h("button", { class: "btn", text: "Join", onclick: join }))),
     ], [{ text: "Close" }]);
     name.addEventListener("keydown", (e) => e.key === "Enter" && create());
@@ -1790,11 +1827,11 @@
 
   function serverMenu(sv, anchor) {
     const items = [{ icon: "user-plus", text: "Invite People", run: () => inviteDialog(sv) },
-      { icon: "🚀", text: sv.boost?.level ? `Server Boost · Level ${sv.boost.level}` : "Server Boost", run: () => boostDialog(sv) },
+      { icon: "🚀", text: sv.boost?.level ? `Hub Boost · Level ${sv.boost.level}` : "Hub Boost", run: () => boostDialog(sv) },
       ...(sv.welcome?.enabled || sv.roles?.some((r) => r.selfAssign) ? [{ icon: "sparkles", text: "Welcome & Roles", run: () => welcomeScreen(sv) }] : []),
       muteActive(`server:${sv.id}`)
-        ? { icon: "bell", text: "Unmute Server", run: () => send({ type: "mute", target: `server:${sv.id}`, minutes: 0 }) }
-        : { icon: "bell-off", text: "Mute Server", run: () => setTimeout(() => muteMenu(`server:${sv.id}`, $("#server-header")), 0) },
+        ? { icon: "bell", text: "Unmute Hub", run: () => send({ type: "mute", target: `server:${sv.id}`, minutes: 0 }) }
+        : { icon: "bell-off", text: "Mute Hub", run: () => setTimeout(() => muteMenu(`server:${sv.id}`, $("#server-header")), 0) },
       { icon: "check", text: "Mark as Read", run: () => {
         const keys = sv.channels.map((c) => c.key);
         send({ type: "read", channels: keys });
@@ -1806,14 +1843,14 @@
       items.push({ icon: "plus-circle", text: "Create Channel", run: () => createChannelDialog(sv) },
         { icon: "grid", text: "Create Category", run: () => newCategoryDialog(sv) },
         { icon: "menu", text: "Arrange Channels", run: () => arrangeDialog(sv) },
-        { icon: "settings", text: "Server Settings", run: () => serverSettingsDialog(sv) }, "-",
-        { icon: "trash", text: "Delete Server", danger: true, run: () => modal(`Delete ${sv.name}?`,
+        { icon: "settings", text: "Hub Settings", run: () => serverSettingsDialog(sv) }, "-",
+        { icon: "trash", text: "Delete Hub", danger: true, run: () => modal(`Delete ${sv.name}?`,
           [h("p", { text: `This deletes ${sv.name}, all its channels and every message in them, for everyone. It can't be undone.` })],
-          [{ text: "Cancel" }, { text: "Delete Server", cls: "danger", run: () => send({ type: "server_delete", id: sv.id }) }]) });
+          [{ text: "Cancel" }, { text: "Delete Hub", cls: "danger", run: () => send({ type: "server_delete", id: sv.id }) }]) });
     } else {
-      items.push("-", { icon: "log-out", text: "Leave Server", danger: true, run: () => modal(`Leave ${sv.name}?`,
+      items.push("-", { icon: "log-out", text: "Leave Hub", danger: true, run: () => modal(`Leave ${sv.name}?`,
         [h("p", { text: "You won't be able to rejoin unless you get invited again." })],
-        [{ text: "Cancel" }, { text: "Leave Server", cls: "danger", run: () => send({ type: "server_leave", id: sv.id }) }]) });
+        [{ text: "Cancel" }, { text: "Leave Hub", cls: "danger", run: () => send({ type: "server_leave", id: sv.id }) }]) });
     }
     showMenu(anchor, items);
   }
@@ -1865,7 +1902,7 @@
       const box = h("input", { type: "checkbox", checked: picked.has(r.id) });
       box.addEventListener("change", () => (box.checked ? picked.add(r.id) : picked.delete(r.id)));
       return h("label", { class: "role-check" }, box, h("span", { class: "role-dot", style: { background: r.color || "var(--muted)" } }), r.name);
-    }), sv.roles?.length ? null : h("p", { class: "hint", text: "Make some roles in Server Settings first. For now only the owner and mods will pass." }));
+    }), sv.roles?.length ? null : h("p", { class: "hint", text: "Make some roles in Hub Settings first. For now only the owner and mods will pass." }));
     on.addEventListener("change", () => list.classList.toggle("hidden", !on.checked));
     const el = h("div", { class: "perm-block" },
       h("label", { class: "toggle-row" }, h("div", {}, h("div", { class: "section-label", text: label }), h("p", { text: sub })), on), list);
@@ -1915,9 +1952,9 @@
     const filterBox = h("textarea", { class: "input", rows: 3, placeholder: "one word or phrase per line" });
     filterBox.value = (sv.wordFilter || []).join("\n");
     send({ type: "server_bans", id: sv.id });
-    modal(owner ? "Server Settings" : `${sv.name}: Moderation`, [
-      owner ? field("Server Name", name) : null,
-      owner ? h("div", { class: "field" }, h("span", { class: "field-label", text: "Server Icon" }),
+    modal(owner ? "Hub Settings" : `${sv.name}: Moderation`, [
+      owner ? field("Hub Name", name) : null,
+      owner ? h("div", { class: "field" }, h("span", { class: "field-label", text: "Hub Icon" }),
         h("div", { class: "btn-row" },
           sv.icon ? h("img", { class: "icon-preview", src: sv.icon, alt: "" }) : h("div", { class: "icon-preview", text: initials(sv.name) }),
           h("button", { class: "btn brand", text: "Change Icon", onclick: () => pickServerIcon(sv) }),
@@ -1951,7 +1988,7 @@
       h("div", { class: "field-label", text: `Members — ${sv.members.length}` }), members,
       h("div", { class: "field-label", style: { marginTop: "14px" }, text: "Bans" }), bans,
     ].filter(Boolean), owner
-      ? [{ text: "Cancel" }, { text: "Save", cls: "brand", run: () => { send({ type: "server_update", id: sv.id, name: name.value, wordFilter: filterBox.value.split(/[\n,]/) }); busyUntil("Saving server settings…", (m) => m.type === "server" && m.server?.id === sv.id); } }]
+      ? [{ text: "Cancel" }, { text: "Save", cls: "brand", run: () => { send({ type: "server_update", id: sv.id, name: name.value, wordFilter: filterBox.value.split(/[\n,]/) }); busyUntil("Saving hub settings…", (m) => m.type === "server" && m.server?.id === sv.id); } }]
       : [{ text: "Done", cls: "brand" }], { wide: true });
   }
 
@@ -1997,7 +2034,7 @@
         items.length < max ? h("button", { class: "btn small-btn brand", onclick: add }, ic("plus"), sticker ? "Add Sticker" : "Add Emoji") : null),
       items.length ? grid : h("p", { class: "hint", text: sticker
         ? "Stickers are big pictures people send on their own, from the Stickers tab in the picker."
-        : "Custom emoji for this server. Members use them here for free; using them in other servers and DMs needs TMC Turbo." }));
+        : "Custom emoji for this hub. Members use them here for free; using them in other hubs and DMs needs TMC Turbo." }));
   }
   /** how long a sound file is, in seconds (NaN if it isn't one) */
   async function soundLength(file, url) {
@@ -2046,7 +2083,7 @@
         h("span", { class: "role-name", text: x.name }),
         h("button", { class: "icon-btn small", title: "Remove", onclick: () => confirmAction(`Remove ${x.name}?`, "It'll disappear from the soundboard.", "Remove",
           async () => { try { await api(`/api/servers/${sv.id}/emoji/${x.id}`, { method: "DELETE" }); setTimeout(() => serverSettingsDialog(S.servers.get(sv.id)), 400); } catch (e) { toast(e.message); } }) }, ic("trash")))))
-        : h("p", { class: "hint", text: "Short sounds (up to 5 seconds) anyone can play in this server's voice calls from the soundboard. Using them in other calls needs TMC Turbo." }));
+        : h("p", { class: "hint", text: "Short sounds (up to 5 seconds) anyone can play in this hub's voice calls from the soundboard. Using them in other calls needs TMC Turbo." }));
   }
   /** shrink a picture to fit in max×max (keeps transparency) */
   async function shrinkImage(file, max) {
@@ -2222,11 +2259,11 @@
   // ---------- Discover: public servers anyone can find ----------
   let discoverTag = null, discoverQuery = "";
   function discoverDialog() {
-    const search = h("input", { class: "input discover-search", placeholder: "search servers", autocomplete: "off", value: discoverQuery });
+    const search = h("input", { class: "input discover-search", placeholder: "search hubs", autocomplete: "off", value: discoverQuery });
     let t;
     search.addEventListener("input", () => { clearTimeout(t); t = setTimeout(() => { discoverQuery = search.value; send({ type: "discover", query: discoverQuery, tag: discoverTag }); }, 250); });
-    modal("🧭 Discover Servers", [
-      h("p", { class: "hint", text: "Public servers you can join. Owners choose to list their servers here." }),
+    modal("🧭 Discover Hubs", [
+      h("p", { class: "hint", text: "Public hubs you can join. Owners choose to list their hubs here." }),
       search,
       h("div", { id: "discover-tags", class: "discover-tags" }),
       h("div", { id: "discover-list", class: "discover-grid" }, h("p", { class: "hint", text: "loading…" })),
@@ -2251,12 +2288,12 @@
           sv.joined ? h("button", { class: "btn small-btn", onclick: () => { $("#modal-backdrop")?.click(); const first = (S.servers.get(sv.id)?.channels || []).find((c) => c.type !== "voice"); if (first) openChannel(first.key); } }, "Open")
             : h("button", { class: "btn brand small-btn", onclick: () => { send({ type: "server_join", code: sv.code }); $("#modal-backdrop")?.click(); } }, ic("plus"), "Join"),
           m.admin ? h("button", { class: "btn small-btn outline-danger", title: "Admins: take it off Discover", onclick: () => { send({ type: "discover_hide", serverId: sv.id, hidden: true }); setTimeout(() => send({ type: "discover", query: discoverQuery, tag: discoverTag }), 200); } }, "Hide") : null)))),
-      m.list.length ? null : h("p", { class: "hint", text: discoverQuery || discoverTag ? "No servers match that." : "No servers are listed yet. Owners can list theirs in Server Settings." }));
+      m.list.length ? null : h("p", { class: "hint", text: discoverQuery || discoverTag ? "No hubs match that." : "No hubs are listed yet. Owners can list theirs in Hub Settings." }));
   }
   function discoverSettings(sv) {
     const d = sv.discover || { on: false, description: "", tags: [] };
     const on = h("input", { type: "checkbox", class: "switch", checked: d.on });
-    const desc = h("textarea", { class: "input", rows: 2, maxlength: 200, placeholder: "What's your server about? (shown in Discover)" });
+    const desc = h("textarea", { class: "input", rows: 2, maxlength: 200, placeholder: "What's your hub about? (shown in Discover)" });
     desc.value = d.description;
     const picked = new Set(d.tags);
     const tags = h("div", { class: "discover-tags" }, ...["gaming", "music", "art", "school", "tech", "anime", "memes", "sport", "chill", "friends", "study", "creative"].map((t) => {
@@ -2268,7 +2305,7 @@
     }));
     return h("div", { class: "field discover-settings" },
       h("label", { class: "toggle-row" }, h("div", {}, h("span", { class: "field-label", text: "List in Discover" }),
-        h("p", { class: "hint", text: d.hidden ? "A TMC Chatz admin has taken this server off Discover." : "Anyone on TMC Chatz can find your server and join it with your main invite link." })), on),
+        h("p", { class: "hint", text: d.hidden ? "A TMC Chatz admin has taken this hub off Discover." : "Anyone on TMC Chatz can find your hub and join it with your main invite link." })), on),
       desc, h("span", { class: "hint", text: "Tags (up to 3)" }), tags,
       h("div", { class: "btn-row" }, h("button", { class: "btn small-btn brand", type: "button", onclick: () => send({ type: "discover_settings", serverId: sv.id, on: on.checked, description: desc.value, tags: [...picked] }) }, "Save Listing")));
   }
@@ -2430,7 +2467,7 @@
       const topMonth = w.monthly.indexOf(Math.max(...w.monthly));
       slides.push({ theme: "c", body: [kicker("Your year"), h("h2", { text: `${new Date(2000, topMonth, 1).toLocaleDateString(undefined, { month: "long" })} was your month` }),
         bars(w.monthly, months, "Messages by month"),
-        sub([w.friendsMade ? `🤝 ${num(w.friendsMade)} new friend${w.friendsMade === 1 ? "" : "s"}` : null, w.serversJoined ? `🏠 ${num(w.serversJoined)} server${w.serversJoined === 1 ? "" : "s"} joined` : null,
+        sub([w.friendsMade ? `🤝 ${num(w.friendsMade)} new friend${w.friendsMade === 1 ? "" : "s"}` : null, w.serversJoined ? `🏠 ${num(w.serversJoined)} hub${w.serversJoined === 1 ? "" : "s"} joined` : null,
           w.reactionsGot ? `⭐ ${num(w.reactionsGot)} reactions on your messages` : null].filter(Boolean).join(" · "))] });
       if (w.first) slides.push({ theme: "b", body: [kicker("Where it started"), h("h2", { text: "Your first message this year" }),
         h("blockquote", { class: "wr-quote" }, h("p", {}, ...formatText(w.first.text, { noEmbeds: true })), h("small", { text: `${w.first.where} · ${new Date(w.first.ts).toLocaleDateString(undefined, { day: "numeric", month: "long" })}` }))] });
@@ -2489,7 +2526,7 @@
     const mb = (n) => `${Math.round(n / 1048576)} MB`;
     const perkList = (p, i) => [
       `${p.emoji} emoji, ${p.stickers} stickers, ${p.sounds} sounds`,
-      p.animatedIcon ? "Animated server icon" : null,
+      p.animatedIcon ? "Animated hub icon" : null,
       p.upload ? `${mb(p.upload)} uploads for everyone` : null,
       p.vanity ? "Custom invite link" : null,
     ].filter(Boolean);
@@ -2502,7 +2539,7 @@
     if (b.mine) buttons.push({ text: "Remove My Boost", cls: "outline-danger", run: () => send({ type: "unboost", serverId: sv.id }) });
     buttons.push(!S.me.turbo
       ? { text: "Get TMC Turbo", cls: "turbo", run: () => openSettings("turbo") }
-      : left ? { text: `Boost This Server (${left} left)`, cls: "brand", run: () => send({ type: "boost", serverId: sv.id }) }
+      : left ? { text: `Boost This Hub (${left} left)`, cls: "brand", run: () => send({ type: "boost", serverId: sv.id }) }
       : { text: "Close", cls: "brand" });
     modal(`🚀 Boost ${sv.name}`, [
       h("div", { class: "boost-hero" },
@@ -2510,7 +2547,7 @@
         h("div", { class: "bh-count", text: `${b.count} boost${b.count === 1 ? "" : "s"}` }),
         h("div", { class: "bh-bar" }, h("i", { style: { width: `${pct}%` } })),
         h("p", { class: "hint", text: next ? `${next - b.count} more for Level ${b.level + 1}` : "Max level reached. Thank you, boosters! 💜" })),
-      h("p", { class: "hint", text: S.me.turbo ? `TMC Turbo gives you ${S.me.boostSlots} boosts to give to any servers you're in. You have ${left} left.` : "Boosts come with TMC Turbo: every subscriber gets 2 to give to servers they love." }),
+      h("p", { class: "hint", text: S.me.turbo ? `TMC Turbo gives you ${S.me.boostSlots} boosts to give to any hubs you're in. You have ${left} left.` : "Boosts come with TMC Turbo: every subscriber gets 2 to give to hubs they love." }),
       h("div", { class: "bl-grid" }, levelCard(1), levelCard(2), levelCard(3)),
       boosters.length ? h("div", { class: "field" }, h("span", { class: "field-label", text: `Boosters — ${boosters.length}` }),
         h("div", { class: "booster-list" }, ...boosters.map((u) => h("span", { class: "booster" }, avatarEl(u, 22, null), nameOf(u))))) : null,
@@ -2555,7 +2592,7 @@
       h("div", { class: "am-text" }, h("b", { text: title }), h("p", { text: desc }), extra ? h("div", { class: "am-extra" }, ...extra) : null),
       Object.assign(sw(`${key}.on`, on), { onchange: (e) => e.target.closest(".am-rule").classList.toggle("on", e.target.checked) }));
     const linkMode = h("select", { class: "input", dataset: { key: "links.mode" } },
-      h("option", { value: "invites", text: "Only invites to other servers", selected: am.links.mode === "invites" }),
+      h("option", { value: "invites", text: "Only invites to other hubs", selected: am.links.mode === "invites" }),
       h("option", { value: "all", text: "All links", selected: am.links.mode === "all" }));
     const allow = h("input", { class: "input", placeholder: "allowed sites, e.g. youtube.com, tenor.com", value: am.links.allow.join(", "), dataset: { key: "links.allow" } });
     const textChannels = (sv.channels || []).filter((c) => (c.type || "text") === "text");
@@ -2571,7 +2608,7 @@
         [h("span", { text: "More than" }), num("spam.count", am.spam.count, 3, 20), h("span", { text: "messages in" }), num("spam.seconds", am.spam.seconds, 3, 60), h("span", { text: "seconds, or the same message" }), num("spam.dupes", am.spam.dupes, 2, 10), h("span", { text: "times" })]),
       rule("mentions", "at", "Mass mentions", "Messages that @mention lots of people at once.", am.mentions.on,
         [h("span", { text: "More than" }), num("mentions.max", am.mentions.max, 2, 50), h("span", { text: "different @mentions" })]),
-      rule("links", "link", "Links", "Stop invites to other servers, or every link (with a list of allowed sites).", am.links.on, [linkMode, allow]),
+      rule("links", "link", "Links", "Stop invites to other hubs, or every link (with a list of allowed sites).", am.links.on, [linkMode, allow]),
       rule("caps", "type", "ALL CAPS", "Messages that are mostly capital letters.", am.caps.on,
         [num("caps.percent", am.caps.percent, 50, 100), h("span", { text: "% capitals, in messages with at least" }), num("caps.min", am.caps.min, 5, 100), h("span", { text: "letters" })]),
       rule("newMembers", "clock", "New member wait", "Brand-new members (and brand-new accounts) wait before they can post. Stops raids.", am.newMembers.on,
@@ -2648,7 +2685,7 @@
     modal(`${sv.name}: Bots`, [
       h("div", { class: "bots-hero" },
         h("div", { class: "bots-hero-ic" }, ic("bot")),
-        h("div", {}, h("b", { text: "Give your server a bot" }),
+        h("div", {}, h("b", { text: "Give your hub a bot" }),
           h("p", { text: "Bots answer commands like !roll, welcome new members, hand out roles, keep chat tidy and count things. Write them in TMC Script (the Insert button writes the common parts for you), or connect a program in any language with the Bot API." }))),
       h("div", { class: "btn-row" },
         h("button", { class: "btn brand", onclick: () => send({ type: "bot_create", serverId: sv.id, name: "Helper Bot", timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }) }, ic("plus"), "New Bot"),
@@ -2731,7 +2768,7 @@
       fields: [["channel", "In channel", "#general", "channel"], ["time", "At (24-hour time)", "09:00"], ["text", "Message", "Good morning everyone ☀️"]],
       code: (f) => `on every day at ${/^\d{1,2}:\d{2}$/.test(String(f.time).trim()) ? String(f.time).trim() : "9:00"} {\n  send #${String(f.channel || "general").replace(/^#/, "")} ${q(f.text)}\n}` },
     { id: "card", icon: "book", label: "Info card", desc: "A command that shows a neat card (rules, links, FAQ)",
-      fields: [["name", "Command", "rules"], ["title", "Title", "Server rules"], ["body", "Text (one line each)", "1. Be kind\n2. No spam\n3. Have fun", "lines"], ["color", "Colour", "#6f7cff"]],
+      fields: [["name", "Command", "rules"], ["title", "Title", "Hub rules"], ["body", "Text (one line each)", "1. Be kind\n2. No spam\n3. Have fun", "lines"], ["color", "Colour", "#6f7cff"]],
       code: (f) => `// Shows the ${String(f.title || "info").replace(/"/g, "")} card\non command ${q(cmdName(f.name))} {\n  reply card ${q(f.title)} ${q(f.body)} color ${q(f.color || "#6f7cff")}\n}` },
     { id: "counter", icon: "plus", label: "Counter", desc: "Count something, remembered forever",
       fields: [["name", "Command", "cookie"], ["thing", "Thing being counted", "cookies"]],
@@ -2788,7 +2825,7 @@
         if (kind === "role?") {
           el = h("select", { class: "input" }, h("option", { value: "", text: "(none)" }), ...roles.map((r) => h("option", { value: r.name, text: `@${r.name}` })));
         } else if (kind === "role") {
-          el = roles.length ? h("select", { class: "input" }, ...roles.map((r) => h("option", { value: r.name, text: `@${r.name}` }))) : h("input", { class: "input", placeholder: "Member (make roles in Server Settings)" });
+          el = roles.length ? h("select", { class: "input" }, ...roles.map((r) => h("option", { value: r.name, text: `@${r.name}` }))) : h("input", { class: "input", placeholder: "Member (make roles in Hub Settings)" });
         } else if (kind === "channel") {
           el = h("select", { class: "input" }, ...textChannels.map((c) => h("option", { value: c.name, text: `#${c.name}` })));
         } else if (kind === "lines") {
@@ -3113,7 +3150,7 @@ def tmc():
     modal("You've been invited! 🎉", [
       h("div", { class: "invite-card" }, sv.icon ? h("img", { class: "server-big", src: sv.icon, alt: "" }) : h("div", { class: "server-big", text: initials(sv.name) }), h("h2", { text: sv.name }),
         h("p", { text: `${sv.members} member${sv.members === 1 ? "" : "s"}` })),
-    ], [{ text: "Not now" }, { text: m.joined ? "Open Server" : "Join Server", cls: "brand", run: () => send({ type: "server_join", code: m.code }) }]);
+    ], [{ text: "Not now" }, { text: m.joined ? "Open Hub" : "Join Hub", cls: "brand", run: () => send({ type: "server_join", code: m.code }) }]);
   }
 
   // ---------- group chats ----------
@@ -3159,6 +3196,7 @@ def tmc():
     $("#messages").classList.add("hidden");
     $(".composer-wrap").classList.add("hidden");
     $("#forum-view").classList.add("hidden");
+    $("#home-view").classList.add("hidden");
     $("#friends-view").classList.remove("hidden");
     $("#call-stage").classList.add("hidden");
     $(".chat-main").classList.remove("with-call");
@@ -3168,6 +3206,140 @@ def tmc():
     renderMembers();
     renderFriends();
     if (S.friendsTab === "add" && innerWidth > 760) $("#add-friend-input")?.focus();
+  }
+
+  // =====================================================================
+  // Home: your widgets
+  // =====================================================================
+  const WIDGETS = {
+    recent: "Jump back in", totals: "TMC Totals", friends: "Friends online", birthdays: "Birthdays coming up",
+    events: "Upcoming events", posts: "Busy forum posts", hubs: "Your hubs",
+  };
+  let homeEditing = false;
+  function homePrefs() {
+    let p = {};
+    try { p = JSON.parse(localStorage.getItem("tmc-home") || "{}"); } catch {}
+    const order = (Array.isArray(p.order) ? p.order : []).filter((k) => WIDGETS[k]);
+    for (const k of Object.keys(WIDGETS)) if (!order.includes(k)) order.push(k);
+    return { order, hidden: (Array.isArray(p.hidden) ? p.hidden : []).filter((k) => WIDGETS[k]) };
+  }
+  function saveHomePrefs(p) {
+    try { localStorage.setItem("tmc-home", JSON.stringify(p)); } catch {}
+    renderHome();
+  }
+  function openHome() {
+    if (isMobile() && !openingQuietly) setMobileView("chat");
+    S.channel = "home";
+    S.lastIn.set("home", "home");
+    S.editing = null;
+    history.replaceState(null, "", "#home");
+    for (const sel of ["#messages", ".composer-wrap", "#friends-view", "#forum-view", "#call-stage"]) $(sel).classList.add("hidden");
+    $(".chat-main").classList.remove("with-call");
+    $("#home-view").classList.remove("hidden");
+    $("#sidebar").classList.remove("open");
+    updateScrim();
+    renderChannels();
+    renderMembers();
+    renderHome();
+  }
+  function daysUntilBirthday(bd, now = new Date()) {
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    let next = new Date(now.getFullYear(), +bd.slice(0, 2) - 1, +bd.slice(3));
+    if (next < today) next = new Date(now.getFullYear() + 1, +bd.slice(0, 2) - 1, +bd.slice(3));
+    return Math.round((next - today) / 86400e3);
+  }
+  function renderHome() {
+    const view = $("#home-view");
+    if (!view || S.channel !== "home" || !S.me) return;
+    const prefs = homePrefs();
+    const hr = new Date().getHours();
+    const greet = hr < 5 ? "Up late" : hr < 12 ? "Good morning" : hr < 18 ? "Good afternoon" : "Good evening";
+    const friends = [...S.friends.entries()].filter(([, f]) => f.status === "friends").map(([id]) => userOf(id)).filter(Boolean);
+    const empty = (t) => h("p", { class: "w-empty", text: t });
+    const build = {
+      recent: () => {
+        const keys = [...S.dms.entries()].sort((a, b) => b[1] - a[1]).map(([k]) => k).filter(validChannel).slice(0, 6);
+        return [keys.length ? h("div", { class: "w-cards" }, ...keys.map((k) => {
+          const u = isDm(k) ? userOf(dmPartner(k)) : null, g = groupOfChannel(k);
+          const n = S.mentions.get(k);
+          return h("button", { class: "w-card", onclick: () => openChannel(k) },
+            h("span", { class: "w-who" }, u ? avatarEl(u, 28, u.presence) : g ? groupAvatar(g, 28) : null, h("b", { text: channelTitle(k) })),
+            h("small", { text: isUnread(k) ? (n ? `${n} new` : "New messages") : `Last message ${sinceShort(S.dms.get(k))}` }));
+        })) : empty(friends.length ? "Start a chat with a friend and it'll show up here." : "Your chats will show up here. Add some friends to get started.")];
+      },
+      totals: () => wrappedYear() ? [
+        h("div", {}, h("span", { class: "w-big", text: String(wrappedYear()) })),
+        h("p", { class: "w-empty", text: "Your year on TMC Chatz: messages, top chats, favourite emoji and more." }),
+        h("button", { class: "btn brand", onclick: () => openWrapped() }, "See your year")]
+        : [empty("Your TMC Totals arrive every December.")],
+      friends: () => {
+        const on = friends.filter((u) => u.presence !== "offline").slice(0, 6);
+        return on.length ? on.map((u) => h("button", { class: "now-row", style: { border: 0, background: "none", font: "inherit", color: "inherit", textAlign: "left" }, onclick: () => openChannel(dmWith(u.id)) },
+          avatarEl(u, 34, u.presence), h("div", {}, h("b", { text: nameOf(u) }), h("small", { text: u.activity ? activityText(u.activity, true) : u.customStatus || STATUS_INFO[u.presence]?.label || "Online" }))))
+          : [empty(friends.length ? "Nobody's online right now." : "No friends yet: open Friends to add some.")];
+      },
+      birthdays: () => {
+        const list = friends.filter((u) => u.birthday).map((u) => ({ u, d: daysUntilBirthday(u.birthday) })).filter((x) => x.d <= 31).sort((a, b) => a.d - b.d).slice(0, 4);
+        return list.length ? list.map(({ u, d }) => h("button", { class: "now-row", style: { border: 0, background: "none", font: "inherit", color: "inherit", textAlign: "left" }, onclick: () => openChannel(dmWith(u.id)) },
+          h("span", { class: "now-date" }, h("small", { text: d === 0 ? "TODAY" : new Date(2000, +u.birthday.slice(0, 2) - 1, 1).toLocaleDateString(undefined, { month: "short" }).toUpperCase() }), h("b", { text: String(+u.birthday.slice(3)) })),
+          h("div", {}, h("b", { text: nameOf(u) }), h("small", { text: d === 0 ? "Today! Say happy birthday 🎂" : d === 1 ? "Tomorrow" : `In ${d} days` }))))
+          : [empty("No friends' birthdays in the next month.")];
+      },
+      events: () => {
+        const list = [...S.servers.values()].flatMap((sv) => (sv.events || []).map((e) => ({ e, sv }))).sort((a, b) => a.e.startsAt - b.e.startsAt).slice(0, 4);
+        return list.length ? list.map(({ e, sv }) => {
+          const d = new Date(e.startsAt);
+          return h("button", { class: "now-row", style: { border: 0, background: "none", font: "inherit", color: "inherit", textAlign: "left" }, onclick: () => eventsDialog(sv) },
+            h("span", { class: "now-date" }, h("small", { text: d.toLocaleDateString(undefined, { weekday: "short" }).toUpperCase() }), h("b", { text: String(d.getDate()) })),
+            h("div", {}, h("b", { text: e.title }), h("small", { text: `${sv.name} · ${timeFmt.format(d)} · ${e.going.length} going` })));
+        }) : [empty("No events coming up in your hubs.")];
+      },
+      posts: () => {
+        const list = [...S.servers.values()].flatMap((sv) => (sv.threads || []).filter((t) => sv.channels.find((c) => c.key === t.channel)?.type === "forum").map((t) => ({ t, sv })))
+          .sort((a, b) => b.t.lastTs - a.t.lastTs).slice(0, 4);
+        return list.length ? list.map(({ t, sv }) => h("button", { class: "now-row", style: { border: 0, background: "none", font: "inherit", color: "inherit", textAlign: "left" }, onclick: () => { S.threads.set(t.key, { ...S.threads.get(t.key), ...t }); openChannel(t.key); } },
+          h("div", {}, h("b", { text: `${t.solved ? "✅ " : ""}${t.name}` }), h("small", { text: `${sv.name} · ${t.count} repl${t.count === 1 ? "y" : "ies"} · ${sinceShort(t.lastTs)}` }))))
+          : [empty("Nothing busy in your hubs' forums this week.")];
+      },
+      hubs: () => {
+        const list = [...S.servers.values()];
+        return list.length ? [h("div", { class: "w-cards" }, ...list.slice(0, 8).map((sv) => {
+          const keys = sv.channels.map((c) => c.key);
+          const online = sv.members.filter((id) => userOf(id)?.presence && userOf(id).presence !== "offline").length;
+          return h("button", { class: "w-card", onclick: () => { const last = S.lastIn.get(sv.id); openChannel(keys.includes(last) ? last : (sv.channels.find((c) => c.type !== "voice") || sv.channels[0])?.key); } },
+            h("span", { class: "w-who" }, h("span", { class: "hub-tile", style: { width: "28px", height: "28px", borderRadius: "9px", display: "grid", placeItems: "center", background: "var(--bg-4)", fontWeight: 800, fontSize: "12px", overflow: "hidden", flex: "none" } },
+              sv.icon ? h("img", { src: sv.icon, alt: "", style: { width: "100%", height: "100%", objectFit: "cover" } }) : initials(sv.name)), h("b", { text: sv.name })),
+            h("small", { text: keys.some(isUnread) ? "New messages" : `${online} online` }));
+        }))] : [empty("You're not in any hubs yet."), h("button", { class: "btn", onclick: () => addServerDialog() }, "Create or Join a Hub")];
+      },
+    };
+    const shown = prefs.order.filter((k) => !prefs.hidden.includes(k) && (k !== "totals" || wrappedYear()));
+    const move = (k, by) => {
+      const order = [...prefs.order];
+      const i = order.indexOf(k), j = i + by;
+      if (j < 0 || j >= order.length) return;
+      [order[i], order[j]] = [order[j], order[i]];
+      saveHomePrefs({ ...prefs, order });
+    };
+    const widget = (k) => h("section", { class: "widget" + (k === "recent" || k === "hubs" ? " wide" : "") + (homeEditing ? " editing" : ""), "data-widget": k },
+      h("h2", {}, WIDGETS[k] === "TMC Totals" ? `Your ${wrappedYear() || ""} TMC Totals` : WIDGETS[k],
+        homeEditing ? h("span", { class: "w-tools" },
+          h("button", { class: "icon-btn", title: "Move up", "aria-label": `Move ${WIDGETS[k]} up`, onclick: () => move(k, -1) }, ic("chevron-left")),
+          h("button", { class: "icon-btn", title: "Move down", "aria-label": `Move ${WIDGETS[k]} down`, onclick: () => move(k, 1) }, ic("chevron-right")),
+          h("button", { class: "icon-btn", title: "Hide", "aria-label": `Hide ${WIDGETS[k]}`, onclick: () => saveHomePrefs({ ...prefs, hidden: [...prefs.hidden, k] }) }, ic("x"))) : null),
+      ...build[k]());
+    const hiddenOnes = prefs.hidden.filter((k) => k !== "totals" || wrappedYear());
+    fill(view,
+      h("div", { class: "hv-head" },
+        h("div", {}, h("div", { class: "hv-date", text: new Date().toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" }) }),
+          h("h1", { text: `${greet}, ${nameOf(S.me)}` })),
+        h("div", { class: "hv-tools" },
+          h("button", { class: "btn", onclick: () => { homeEditing = !homeEditing; renderHome(); } }, ic(homeEditing ? "check" : "pencil"), homeEditing ? "Done" : "Edit widgets"),
+          h("button", { class: "btn brand", onclick: () => openFriends("add") }, ic("user-plus"), "Add Friend"))),
+      h("div", { class: "hv-grid" }, ...shown.map(widget),
+        homeEditing || hiddenOnes.length ? h("section", { class: "widget wide" },
+          h("div", { class: "w-add" }, h("p", { text: hiddenOnes.length ? "Add a widget back to your home:" : "Every widget is on your home. Use the arrows to rearrange them." }),
+            ...hiddenOnes.map((k) => h("button", { class: "btn", onclick: () => saveHomePrefs({ ...prefs, hidden: prefs.hidden.filter((x) => x !== k) }) }, ic("plus"), WIDGETS[k])))) : null));
   }
 
   function renderFriends() {
@@ -3399,7 +3571,7 @@ def tmc():
         sv.icon ? h("img", { class: "server-big", src: sv.icon, alt: "" }) : h("div", { class: "server-big", text: initials(sv.name) }),
         h("h2", { text: `Welcome to ${sv.name}!` }),
         w.message ? h("p", {}, ...formatText(w.message, { noEmbeds: true })) : null),
-      w.rules?.length ? h("div", { class: "welcome-rules" }, h("div", { class: "field-label", text: "Server Rules" }),
+      w.rules?.length ? h("div", { class: "welcome-rules" }, h("div", { class: "field-label", text: "Hub Rules" }),
         h("ol", {}, ...w.rules.map((r) => h("li", {}, ...formatText(r, { noEmbeds: true }))))) : null,
       pickable.length ? h("div", { class: "welcome-roles" }, h("div", { class: "field-label", text: "Pick your roles" }),
         h("div", { class: "role-checks" }, ...pickable.map((r) => {
@@ -3417,7 +3589,7 @@ def tmc():
   function welcomeSettings(sv) {
     const w = sv.welcome || {};
     const on = h("input", { type: "checkbox", class: "switch", checked: !!w.enabled });
-    const msg = h("textarea", { class: "input", rows: 3, maxlength: 600, placeholder: "Say hi to new members! What's this server about?" });
+    const msg = h("textarea", { class: "input", rows: 3, maxlength: 600, placeholder: "Say hi to new members! What's this hub about?" });
     msg.value = w.message || "";
     const rules = h("textarea", { class: "input", rows: 4, placeholder: "one rule per line, e.g. Be nice" });
     rules.value = (w.rules || []).join("\n");
@@ -3483,11 +3655,11 @@ def tmc():
     role_create: "created a role", role_update: "edited a role", role_delete: "deleted a role",
     channel_create: "created a channel", channel_update: "edited a channel", channel_delete: "deleted a channel",
     category_create: "created a category", category_update: "renamed a category", category_delete: "deleted a category",
-    layout: "rearranged the channels", server_rename: "renamed the server", invite_reset: "reset the invite link", word_filter: "changed the word filter",
+    layout: "rearranged the channels", server_rename: "renamed the hub", invite_reset: "reset the invite link", word_filter: "changed the word filter",
     message_delete: "deleted a message from", emoji_add: "added an emoji", emoji_remove: "removed an emoji", sticker_add: "added a sticker",
     sticker_remove: "removed a sticker", sound_add: "added a sound", sound_remove: "removed a sound",
     announce_on: "turned update announcements on", announce_off: "turned update announcements off", announce_post: "posted an update announcement:",
-    discover_on: "listed the server in Discover", discover_off: "took the server off Discover", discover_hide: "hid a server from Discover:", discover_unhide: "put a server back in Discover:",
+    discover_on: "listed the hub in Discover", discover_off: "took the hub off Discover", discover_hide: "hid a hub from Discover:", discover_unhide: "put a hub back in Discover:",
     automod: "was stopped by AutoMod:", automod_update: "changed AutoMod", invite_create: "made an invite", invite_delete: "deleted an invite",
     bot_create: "added a bot", bot_update: "changed a bot's script", bot_delete: "removed a bot", bot_token: "made a new Bot API token for",
     webhook_create: "made a webhook", webhook_update: "edited a webhook", webhook_reset: "reset a webhook's URL", webhook_delete: "deleted a webhook",
@@ -3538,7 +3710,7 @@ def tmc():
     const note = h("textarea", { class: "input", rows: 2, maxlength: 500, placeholder: "anything else we should know? (optional)" });
     modal("Report Message", [
       h("div", { class: "report-quote" }, h("b", { text: nameOf(userOf(m.userId)) }), h("span", { text: plainEmoji(m.text).slice(0, 200) || (m.attachments?.length ? "🖼️ image" : m.sticker ? "sticker" : "") })),
-      h("p", { class: "hint", text: isServerChannel(m.channel) ? "This goes to the server's owner and mods, and TMC Chatz admins. They won't be told who reported it." : "This goes to the TMC Chatz admins. They won't tell anyone who reported it." }),
+      h("p", { class: "hint", text: isServerChannel(m.channel) ? "This goes to the hub's owner and mods, and TMC Chatz admins. They won't be told who reported it." : "This goes to the TMC Chatz admins. They won't tell anyone who reported it." }),
       h("div", { class: "field-label", text: "What's wrong with it?" }), list, note,
     ], [{ text: "Cancel" }, { text: "Report", cls: "danger", run: () => {
       if (!reason) { toast("pick a reason"); return false; }
@@ -3564,7 +3736,7 @@ def tmc():
     renderReportsTab();
     const box = $("#reports-list");
     if (!box) return;
-    const where = (r) => (r.channel === GLOBAL ? "#globals" : isServerChannel(r.channel) ? `#${channelTitle(r.channel)} in ${serverOfChannel(r.channel)?.name || "a server"}`
+    const where = (r) => (r.channel === GLOBAL ? "#globals" : isServerChannel(r.channel) ? `#${channelTitle(r.channel)} in ${serverOfChannel(r.channel)?.name || "a hub"}`
       : isGroup(r.channel) ? channelTitle(r.channel) : isThread(r.channel) ? `a thread` : "a chat");
     const card = (r) => {
       const author = userOf(r.authorId);
@@ -3592,7 +3764,7 @@ def tmc():
       done.length ? h("h3", { text: "Handled" }) : null, ...done.slice(0, 30).map(card));
   }
 
-  function banDialog(u, run, text, purgeLabel = "Also delete their messages in this server") {
+  function banDialog(u, run, text, purgeLabel = "Also delete their messages in this hub") {
     const reason = h("input", { class: "input", maxlength: 200, placeholder: "reason (optional)" });
     const purge = h("input", { type: "checkbox" });
     modal(`Ban ${nameOf(u)}?`, [h("p", { text }), field("Reason", reason),
@@ -3622,6 +3794,12 @@ def tmc():
 
   function renderMessages(keepScroll = false) {
     const el = box();
+    // profile themes: a Turbo member's banner colour tints your DMs with them
+    const partner = isDm(S.channel) ? userOf(dmPartner(S.channel)) : null;
+    const tint = partner?.turbo && /^#[0-9a-f]{6}$/i.test(partner.bannerColor || "") ? partner.bannerColor : null;
+    el.classList.toggle("themed", !!tint);
+    if (tint) el.style.setProperty("--tint", tint);
+    else el.style.removeProperty("--tint");
     const top = el.scrollTop;
     const atBottom = isNearBottom();
     const list = S.msgs.get(S.channel) || [];
@@ -3633,7 +3811,8 @@ def tmc():
         nodes.push(h("div", { class: "chan-welcome" },
           avatarEl(u, 80),
           h("h1", { text: nameOf(u) }),
-          h("p", { text: `This is the beginning of your direct message history with @${u.username}. Only you two can see it.` })));
+          h("p", { text: `This is the beginning of your chat with @${u.username}. Only you two can see it.` }),
+          u.turbo && u.bannerColor ? h("p", { class: "themed-note", text: `✨ Tinted with ${nameOf(u)}'s profile theme` }) : null));
       } else if (isGroup(S.channel)) {
         const g = groupOfChannel(S.channel);
         nodes.push(h("div", { class: "chan-welcome" },
@@ -3649,12 +3828,12 @@ def tmc():
           Object.assign(messageEl(st, false), { className: "msg starter-msg" })));
       } else if (isServerChannel(S.channel)) {
         nodes.push(h("div", { class: "chan-welcome" },
-          h("div", { class: "big-hash", text: "#" }),
+          h("div", { class: "big-hash" }, glyphEl(S.channel, isForumChannel(S.channel) ? "forum" : "text")),
           h("h1", { text: `Welcome to #${channelTitle()}!` }),
-          h("p", { text: `This is the start of the #${channelTitle()} channel in ${serverOfChannel(S.channel)?.name || "this server"}.` })));
+          h("p", { text: `This is the start of the #${channelTitle()} channel in ${serverOfChannel(S.channel)?.name || "this hub"}.` })));
       } else {
         nodes.push(h("div", { class: "chan-welcome" },
-          h("div", { class: "big-hash", text: "#" }),
+          h("div", { class: "big-hash" }, glyphEl(S.channel, isForumChannel(S.channel) ? "forum" : "text")),
           h("h1", { text: `Welcome to #${S.channel}!` }),
           h("p", { text: `This is the start of #${S.channel}, the one chat everyone's in. 🌍 Add friends to DM them.` })));
       }
@@ -3662,7 +3841,7 @@ def tmc():
     let prev = null;
     for (const m of list) {
       if (!prev || new Date(prev.ts).toDateString() !== new Date(m.ts).toDateString()) {
-        nodes.push(h("div", { class: "day-divider" }, h("span", { text: dateFmt.format(new Date(m.ts)) })));
+        nodes.push(h("div", { class: "day-divider" }, h("span", { text: dayPill(m.ts) })));
         prev = null;
       }
       nodes.push(messageEl(m, isGrouped(prev, m)));
@@ -3688,6 +3867,12 @@ def tmc():
     if (nearBottom) scrollToBottom();
   }
 
+  /** "Today", "Yesterday", or the date */
+  function dayPill(ts) {
+    const d = new Date(ts), now = new Date();
+    const days = Math.round((new Date(now.getFullYear(), now.getMonth(), now.getDate()) - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 86400e3);
+    return days === 0 ? "Today" : days === 1 ? "Yesterday" : dateFmt.format(d);
+  }
   const isGrouped = (prev, m) =>
     prev && !m.replyTo && prev.userId === m.userId && prev.webhook?.name === m.webhook?.name && m.kind === "text" && prev.kind === "text" && m.ts - prev.ts < GROUP_WINDOW;
 
@@ -3696,7 +3881,7 @@ def tmc():
     const prev = list[list.length - 2];
     const el = box();
     if (!prev || new Date(prev.ts).toDateString() !== new Date(m.ts).toDateString()) {
-      el.append(h("div", { class: "day-divider" }, h("span", { text: dateFmt.format(new Date(m.ts)) })));
+      el.append(h("div", { class: "day-divider" }, h("span", { text: dayPill(m.ts) })));
       el.append(messageEl(m, false));
     } else {
       el.append(messageEl(m, isGrouped(prev, m)));
@@ -3721,7 +3906,7 @@ def tmc():
         h("div", { class: "msg-content" }, "Blocked message · ", h("a", { text: "show", onclick: () => { revealed.add(m.id); rerenderMessage(m.id); } })));
     }
     const row = h("div", {
-      class: ["msg", grouped && "grouped", m.kind === "action" && "action", !mine && mentionsMe(m.text, m.channel, m.userId) && "mentioned"].filter(Boolean).join(" "),
+      class: ["msg", grouped && "grouped", mine && !m.webhook && "mine", m.kind === "action" && "action", !mine && mentionsMe(m.text, m.channel, m.userId) && "mentioned"].filter(Boolean).join(" "),
       dataset: { id: m.id, user: m.userId },
     });
 
@@ -3739,8 +3924,9 @@ def tmc():
     if (!grouped) {
       content.append(h("div", { class: "msg-head" },
         Object.assign(styledName(u, nameIn(u, m.channel), "msg-author", roleColor(u, m.channel)), { onclick: (e) => !m.webhook && showProfile(u.id, e.currentTarget) }),
-        m.webhook ? h("span", { class: "bot-tag", title: m.webhook.bot ? "A bot in this server" : "Posted by a webhook (another app)", text: "BOT" }) : null,
+        m.webhook ? h("span", { class: "bot-tag", title: m.webhook.bot ? "A bot in this hub" : "Posted by a webhook (another app)", text: "BOT" }) : null,
         !m.webhook && u.admin && baseKey(m.channel) === GLOBAL ? adminTag() : null,
+        mine && !m.webhook ? h("span", { class: "you-tag", text: "YOU" }) : null,
         u.turbo ? h("span", { class: "turbo-mini", title: "TMC Turbo", text: "⚡" }) : null,
         !m.webhook && isBirthdayToday(u) ? h("span", { class: "bday-mini", title: "It's their birthday today!", text: "🎂" }) : null,
         h("span", { class: "msg-time", text: stamp(m.ts) }),
@@ -4238,6 +4424,7 @@ def tmc():
         ids.push(res.id);
       }
       send({ type: "send", channel, text, attachments: ids, replyTo: S.replyTo?.id });
+      tmcSound("send");
       clearReply();
       for (const p of S.pending) URL.revokeObjectURL(p.url);
       S.pending = [];
@@ -4517,7 +4704,7 @@ def tmc():
   }
   $("#voice-btn").addEventListener("click", startRecording);
 
-  /** ":party:" -> that server emoji (this server's first; your other servers' with Turbo) */
+  /** ":party:" -> that server emoji (this server's first; your other hubs' with Turbo) */
   function withCustomEmoji(text) {
     const sets = customSets("emoji").filter((x) => !x.locked);
     if (!sets.length) return text;
@@ -4591,7 +4778,7 @@ def tmc():
     pickerDone = null;
     p.dataset.mode = "sounds";
     const btn = (label, emoji, key, locked) => h("button", { type: "button", class: "sb-sound" + (locked ? " locked" : ""), onclick: () => {
-      if (locked) { closeEmojiPicker(); return turboUpsell("Sounds from other servers need TMC Turbo"); }
+      if (locked) { closeEmojiPicker(); return turboUpsell("Sounds from other hubs need TMC Turbo"); }
       send({ type: "sound", sound: key });
     } }, h("span", { class: "sb-emoji", text: emoji }), h("span", { text: label }));
     const here = isServerChannel(S.call.room) ? serverOfChannel(S.call.room) : null;
@@ -4937,7 +5124,7 @@ def tmc():
   // emoji picker (used by composer and reactions)
   let pickerDone = null;
   /** emoji grid, plus a GIF search tab (when onGif is given and GIF search is set up) */
-  /** custom emoji/stickers you can pick: this server's first, then your other servers' (those need Turbo outside their server) */
+  /** custom emoji/stickers you can pick: this server's first, then your other hubs' (those need Turbo outside their server) */
   function customSets(kind) {
     const here = isServerChannel(S.channel) ? serverOfChannel(S.channel) : null;
     const servers = [...S.servers.values()].sort((a, b) => (a === here ? -1 : b === here ? 1 : 0));
@@ -4945,12 +5132,12 @@ def tmc():
   }
   function customGrid(kind, pick) {
     const sets = customSets(kind);
-    if (!sets.length) return h("p", { class: "hint picker-empty", text: kind === "stickers" ? "No stickers yet. Server owners and mods can add them in Server Settings." : "No server emoji yet. Server owners and mods can add them in Server Settings." });
+    if (!sets.length) return h("p", { class: "hint picker-empty", text: kind === "stickers" ? "No stickers yet. Hub owners and mods can add them in Hub Settings." : "No hub emoji yet. Hub owners and mods can add them in Hub Settings." });
     return h("div", { class: "custom-sets" }, ...sets.map(({ sv, items, locked }) => h("div", { class: "custom-set" },
       h("div", { class: "custom-set-title" }, sv.name, locked ? h("span", { class: "xt-badge" }, ic("zap"), "TURBO") : null),
       h("div", { class: kind === "stickers" ? "sticker-grid" : "emoji-grid" }, ...items.map((e) => h("button", {
         type: "button", class: locked ? "locked" : "", title: `:${e.name}:`,
-        onclick: () => { closeEmojiPicker(); if (locked) return turboUpsell(kind === "stickers" ? "Stickers from other servers need TMC Turbo" : "Emoji from other servers need TMC Turbo"); pick(e); },
+        onclick: () => { closeEmojiPicker(); if (locked) return turboUpsell(kind === "stickers" ? "Stickers from other hubs need TMC Turbo" : "Emoji from other hubs need TMC Turbo"); pick(e); },
       }, h("img", { src: `/api/media/${e.id}`, alt: e.name, loading: "lazy" })))))));
   }
   function openEmojiPicker(anchor, onPick, onClose, onGif, onSticker) {
@@ -4960,7 +5147,7 @@ def tmc():
     pickerDone = onClose || null;
     const emojiGrid = () => h("div", { class: "emoji-grid" }, ...EMOJIS.map((em) => h("button", { type: "button", text: em, onclick: () => { onPick(em); closeEmojiPicker(); } })));
     const tabsList = [["😀 Emoji", emojiGrid]];
-    if ([...S.servers.values()].some((sv) => sv.emoji?.length)) tabsList.push(["Server", () => customGrid("emoji", (e) => onPick(`<:${e.name}:${e.id}>`))]);
+    if ([...S.servers.values()].some((sv) => sv.emoji?.length)) tabsList.push(["Hub", () => customGrid("emoji", (e) => onPick(`<:${e.name}:${e.id}>`))]);
     if (onSticker && [...S.servers.values()].some((sv) => sv.stickers?.length)) tabsList.push(["Stickers", () => customGrid("stickers", onSticker)]);
     if (onGif && S.gifSearch) tabsList.push(["GIFs", () => gifPanel(onGif)]);
     if (tabsList.length > 1) {
@@ -5040,7 +5227,7 @@ def tmc():
   function roleBadge(userId) {
     const sv = isServerChannel(S.channel) ? serverOfChannel(S.channel) : null;
     const r = roleIn(sv, userId);
-    if (r === "owner") return h("span", { class: "turbo-mini", title: "Server owner", text: "👑" });
+    if (r === "owner") return h("span", { class: "turbo-mini", title: "Hub owner", text: "👑" });
     if (r === "mod") return h("span", { class: "turbo-mini", title: "Moderator", text: "🔨" });
     return userOf(userId).admin && S.channel === GLOBAL ? adminTag() : null;
   }
@@ -5084,11 +5271,54 @@ def tmc():
       }
       rest = rest.filter((u) => !top(u));
     }
-    fill($("#members"), ...groups,
+    fill($("#members"), ...nowCards(sv), h("div", { class: "now-title", text: sv ? "Who's here" : "People" }), ...groups,
       rest.length || !groups.length ? h("div", { class: "group-title", text: `Online — ${rest.length}` }) : null, ...rest.map(row),
       offline.length ? h("div", { class: "group-title", text: `Offline — ${offline.length}` }) : null, ...offline.map(row),
     );
   }
+
+  /** the top of the Now panel in a hub: who's in voice, what's next, busy posts, birthdays */
+  function nowCards(sv) {
+    if (!sv) return [];
+    const cards = [];
+    const rowBtn = (onclick, ...kids) => h("button", { class: "now-row", style: { width: "100%", border: 0, background: "none", font: "inherit", color: "inherit", textAlign: "left" }, onclick }, ...kids);
+    const voice = sv.channels.filter((c) => c.type === "voice" && participantsOf(c.key).length);
+    if (voice.length) {
+      cards.push(h("div", { class: "now-card" }, h("div", { class: "now-label", text: "In voice" }),
+        ...voice.slice(0, 3).map((c) => h("div", {},
+          rowBtn(() => joinCall(c.key), glyphEl(c.key, "voice"), h("div", {}, h("b", { text: c.name }), h("small", { text: `${participantsOf(c.key).length} in voice` })),
+            h("span", { class: "now-stack", style: { marginLeft: "auto" } }, ...participantsOf(c.key).slice(0, 4).map((p) => avatarEl(userOf(p.userId), 26, null))))))));
+    }
+    const next = (sv.events || []).slice().sort((a, b) => a.startsAt - b.startsAt)[0];
+    if (next) {
+      const d = new Date(next.startsAt);
+      cards.push(h("div", { class: "now-card" }, h("div", { class: "now-label", text: next.startsAt <= Date.now() ? "Happening now" : "Up next" }),
+        rowBtn(() => eventsDialog(sv), h("span", { class: "now-date" }, h("small", { text: d.toLocaleDateString(undefined, { weekday: "short" }).toUpperCase() }), h("b", { text: String(d.getDate()) })),
+          h("div", {}, h("b", { text: next.title }), h("small", { text: `${timeFmt.format(d)} · ${next.going.length} going` })))));
+    }
+    const posts = (sv.threads || []).filter((t) => sv.channels.find((c) => c.key === t.channel)?.type === "forum").sort((a, b) => b.lastTs - a.lastTs).slice(0, 3);
+    if (posts.length) {
+      cards.push(h("div", { class: "now-card" }, h("div", { class: "now-label", text: "Busy in the forums" }),
+        ...posts.map((t) => rowBtn(() => { S.threads.set(t.key, { ...S.threads.get(t.key), ...t }); openChannel(t.key); },
+          h("div", {}, h("b", { text: `${t.solved ? "✅ " : ""}${t.name}` }), h("small", { text: `${t.count} repl${t.count === 1 ? "y" : "ies"} · ${sinceShort(t.lastTs)}` }))))));
+    }
+    const bdays = sv.members.map(userOf).filter((u) => u && isBirthdayToday(u));
+    if (bdays.length) {
+      cards.push(h("div", { class: "now-card" }, h("div", { class: "now-label", text: "Birthdays today" }),
+        ...bdays.slice(0, 3).map((u) => rowBtn((e) => showProfile(u.id, e.currentTarget), avatarEl(u, 30, u.presence), h("div", {}, h("b", { text: nameOf(u) }), h("small", { text: "Say happy birthday 🎂" }))))));
+    }
+    return cards.length ? [h("div", { class: "now-title", text: "Now" }), ...cards] : [];
+  }
+
+  // desktop: your status, mic and settings live in a pill in the chat's top bar; phones keep the You tab
+  function placeUserPanel() {
+    const up = $(".user-panel");
+    if (!up) return;
+    const want = isMobile() ? $("#sidebar") : $(".chat-header");
+    if (up.parentElement !== want) want.append(up);
+  }
+  matchMedia("(max-width: 760px)").addEventListener?.("change", placeUserPanel);
+  setTimeout(placeUserPanel, 0);
 
   function renderUserPanel() {
     const me = S.me;
@@ -5248,9 +5478,9 @@ def tmc():
       h("span", { class: "btab-label", text: label }));
     fill($("#bottom-tabs"),
       tab("home", "home", "Home", c.home, c.homeUnread),
-      tab("servers", "grid", "Servers", c.servers, c.serversUnread),
+      tab("servers", "grid", "Hubs", c.servers, c.serversUnread),
       tab("globals", "globe", "Globals", c.globals, false),
-      tab("you", "user", "You", 0, false));
+      tab("you", "user", "Me", 0, false));
   }
   /** the You tab: your profile, status and shortcuts into settings */
   // the You tab, laid out like Discord's: profile up top, Main / Activity tabs, and a floating bar for Turbo & Settings
@@ -5449,12 +5679,12 @@ def tmc():
             h("button", { class: "btn brand", text: "Create Recovery Key", onclick: () => makeRecoveryKey(false) })),
       h("div", { class: "section-box" },
         h("div", {}, h("div", { class: "section-label", text: "Download Your Data" }),
-          h("p", { text: "Get a ZIP with your profile, friends, servers, every message you've sent and the files you've uploaded." })),
+          h("p", { text: "Get a ZIP with your profile, friends, hubs, every message you've sent and the files you've uploaded." })),
         h("button", { class: "btn", onclick: downloadMyData }, ic("download"), "Download")),
       h("h3", { class: "danger-title", text: "Danger Zone" }),
       h("div", { class: "section-box" },
         h("div", {}, h("div", { class: "section-label", text: "Delete Account" }),
-          h("p", { text: "Permanently delete your account. Servers you own are handed to their longest-standing member." })),
+          h("p", { text: "Permanently delete your account. Hubs you own are handed to their longest-standing member." })),
         h("button", { class: "btn danger", text: "Delete Account", onclick: deleteAccountDialog })),
     ];
   }
@@ -5658,7 +5888,7 @@ def tmc():
     const blocked = (S.me.blocked || []).map(userOf);
     const muted = Object.keys(S.mutes).filter(muteActive);
     const mutedName = (k) => {
-      if (k.startsWith("server:")) return S.servers.get(k.slice(7))?.name || "a server";
+      if (k.startsWith("server:")) return S.servers.get(k.slice(7))?.name || "a hub";
       return isDm(k) ? `@${channelTitle(k)}` : isGroup(k) ? channelTitle(k) : `#${channelTitle(k)}`;
     };
     const until = (k) => (S.mutes[k] === null ? "Until you turn it back on" : `Until ${stamp(new Date(S.mutes[k]))}`);
@@ -5780,7 +6010,7 @@ def tmc():
       h("h3", { text: "💾 Backups" }),
       h("div", { class: "section-box" },
         h("div", {}, h("div", { class: "section-label", text: "Download a backup" }),
-          h("p", { text: "Everything (accounts, messages, servers, pictures) in one file. Keep it private: it includes password hashes." })),
+          h("p", { text: "Everything (accounts, messages, hubs, pictures) in one file. Keep it private: it includes password hashes." })),
         h("a", { class: "btn brand", href: "/api/admin/backup", download: "", text: "⬇️ Download" })),
       h("div", { class: "pc-sep" }),
       h("div", { class: "section-box" },
@@ -5811,7 +6041,7 @@ def tmc():
       const confirmBox = h("input", { class: "input", placeholder: "type RESTORE" });
       const err = h("p", { class: "form-error" });
       modal("Restore this backup?", [
-        h("p", { text: `${file.name} (${fmtSize(file.size)}). This replaces every account, message, server and picture with what's in the file. It can't be undone, so download a backup of the current data first.` }),
+        h("p", { text: `${file.name} (${fmtSize(file.size)}). This replaces every account, message, hub and picture with what's in the file. It can't be undone, so download a backup of the current data first.` }),
         field("Type RESTORE to confirm", confirmBox), err,
       ], [{ text: "Cancel" }, { text: "Restore", cls: "danger", run: async () => {
         if (confirmBox.value !== "RESTORE") { err.textContent = "type RESTORE (in capitals) to confirm"; return false; }
@@ -6177,7 +6407,7 @@ def tmc():
     extras: normExtras(S.me.turbo ? S.me.savedExtras || {} : {}),
     birthday: S.me.birthday || "",
   });
-  const birthdayHint = "Only the day and month. Friends see a 🎂 on your birthday, and servers with Birthdays on will wish you happy birthday.";
+  const birthdayHint = "Only the day and month. Friends see a 🎂 on your birthday, and hubs with Birthdays on will wish you happy birthday.";
   const isDirty = () => draft && PROFILE_FIELDS.some((k) => !sameVal(draft[k], currentProfile()[k]));
 
   function profileTabs(mainLabel) {
@@ -6186,7 +6416,7 @@ def tmc():
       const go = () => { profileSub = id; draft = null; $(".save-bar")?.remove(); showTab("profile"); };
       draft && isDirty() ? flashSaveBar(go) : go();
     } }, label);
-    return h("div", { class: "pe-tabs" + (isMobile() ? " mp-tabs" : "") }, tab("main", mainLabel), tab("server", "Per-server Profiles"));
+    return h("div", { class: "pe-tabs" + (isMobile() ? " mp-tabs" : "") }, tab("main", mainLabel), tab("server", "Per-hub Profiles"));
   }
   function profileTab() {
     if (profileSub === "server") { draft = null; return serverProfilesTab(); }
@@ -6491,7 +6721,7 @@ def tmc():
 
   function turboUpsell(title) {
     modal(title, [
-      h("p", { text: "Get TMC Turbo to keep name styles, avatar decorations, profile effects, nameplates, per-server profiles and more." }),
+      h("p", { text: "Get TMC Turbo to keep name styles, avatar decorations, profile effects, nameplates, per-hub profiles and more." }),
     ], [{ text: "Not now" }, { text: "See TMC Turbo", cls: "turbo", run: () => setTimeout(() => showTab("turbo"), 0) }]);
   }
 
@@ -6500,16 +6730,16 @@ def tmc():
   function serverProfilesTab() {
     const servers = [...S.servers.values()];
     const head = [isMobile() ? null : h("h2", { text: "Profiles" }), profileTabs(isMobile() ? "Main Profile" : "User Profile")];
-    if (!servers.length) return [...head, h("p", { class: "hint", text: "Join or create a server to give yourself a different name, pronouns and bio there." })];
+    if (!servers.length) return [...head, h("p", { class: "hint", text: "Join or create a hub to give yourself a different name, pronouns and bio there." })];
     if (!S.servers.has(serverProfileId)) serverProfileId = servers[0].id;
     const sv = S.servers.get(serverProfileId);
     const mine = sv.profiles?.[S.me.id] || {};
     const locked = !S.me.turbo;
-    const pick = h("select", { class: "input", "aria-label": "Server" }, ...servers.map((x) => h("option", { value: x.id, text: x.name, selected: x.id === sv.id })));
+    const pick = h("select", { class: "input", "aria-label": "Hub" }, ...servers.map((x) => h("option", { value: x.id, text: x.name, selected: x.id === sv.id })));
     pick.addEventListener("change", () => { serverProfileId = pick.value; showTab("profile"); });
     const nick = h("input", { class: "input", maxlength: 32, placeholder: nameOf(S.me), value: mine.nick || "", disabled: locked });
     const pronouns = h("input", { class: "input", maxlength: 40, placeholder: S.me.pronouns || "Add your pronouns", value: mine.pronouns || "", disabled: locked });
-    const bio = h("textarea", { class: "input", maxlength: 190, rows: 4, placeholder: S.me.bio || "Your bio in this server", disabled: locked });
+    const bio = h("textarea", { class: "input", maxlength: 190, rows: 4, placeholder: S.me.bio || "Your bio in this hub", disabled: locked });
     bio.value = mine.bio || "";
     const save = (clear) => {
       if (clear) { nick.value = pronouns.value = bio.value = ""; }
@@ -6517,11 +6747,11 @@ def tmc():
       toast(clear ? "server profile reset" : `saved your profile in ${sv.name} ✨`);
     };
     return [...head,
-      h("p", { class: "hint xt-intro", text: "Show up differently in each server. Leave a box empty to use your main profile." }),
-      locked ? h("div", { class: "locked-box" }, h("p", {}, "Per-server profiles are part of ", h("b", { text: "TMC Turbo" }), "."),
+      h("p", { class: "hint xt-intro", text: "Show up differently in each hub. Leave a box empty to use your main profile." }),
+      locked ? h("div", { class: "locked-box" }, h("p", {}, "Per-hub profiles are part of ", h("b", { text: "TMC Turbo" }), "."),
         h("button", { class: "btn turbo", onclick: () => showTab("turbo") }, ic("zap"), "Get Turbo")) : null,
-      h("div", { class: "field" }, h("span", { class: "field-label", text: "Server" }), pick),
-      h("div", { class: "field" }, h("span", { class: "field-label", text: "Server Nickname" }), nick),
+      h("div", { class: "field" }, h("span", { class: "field-label", text: "Hub" }), pick),
+      h("div", { class: "field" }, h("span", { class: "field-label", text: "Hub Nickname" }), nick),
       h("div", { class: "field" }, h("span", { class: "field-label", text: "Pronouns" }), pronouns),
       h("div", { class: "field" }, h("span", { class: "field-label", text: "Bio" }), bio),
       h("div", { class: "btn-row" },
@@ -6597,7 +6827,7 @@ def tmc():
   // =====================================================================
   const CROP = {
     avatar: { title: "Edit Avatar", w: 256, h: 256, round: true },
-    icon: { title: "Edit Server Icon", w: 256, h: 256, round: true },
+    icon: { title: "Edit Hub Icon", w: 256, h: 256, round: true },
     banner: { title: "Edit Banner", w: 960, h: 384, round: false },
   };
 
@@ -6784,21 +7014,22 @@ def tmc():
       ["Avatar decorations", "Neon, rainbow, crowns, halos, sparkles and more around your profile picture, everywhere it shows.", decoDemo],
       ["Profile effects", "Confetti, snow, hearts, stars, bubbles or sakura petals floating across your profile card.", fxDemo],
       ["Nameplates", "A colourful background behind your name in member lists and DMs.", plateDemo],
-      ["Per-server profiles", "A different nickname, pronouns and bio in every server you're in.", serverDemo],
+      ["Per-hub profiles", "A different nickname, pronouns and bio in every hub you're in.", serverDemo],
     ];
     const small = [
       ["🎨", "Custom banner colour", "Any colour for your profile banner."],
+      ["💬", "Profile theme", "Your banner colour tints your chats with friends, so they look like you."],
       ["🎞️", "Animated avatar & banner", "Upload GIFs that actually move."],
       ["⚡", "Turbo badge", "A shiny ⚡ by your name and a glowing profile card."],
       ["📝", "Longer messages", "Up to 4,000 characters instead of 2,000."],
       ["🖼️", "Bigger uploads", "Send pictures, videos and files up to 50 MB instead of 8 MB."],
-      ["🚀", "2 Server Boosts", "Boost your favourite servers to unlock more emoji, bigger uploads and a custom invite link for everyone there."],
+      ["🚀", "2 Hub Boosts", "Boost your favourite hubs to unlock more emoji, bigger uploads and a custom invite link for everyone there."],
     ];
     const rows = [
       ["Display name styles", false, true], ["Avatar decorations", false, true], ["Profile effects", false, true], ["Nameplates", false, true],
-      ["Per-server profiles", false, true], ["Custom banner colour", false, true], ["Animated avatar & banner", false, true],
-      ["Message length", "2,000", "4,000"], ["Upload size", "8 MB", "50 MB"], ["Turbo badge", false, true], ["Server Boosts", false, "2"],
-      ["Chats, servers, calls & screen share", true, true],
+      ["Per-hub profiles", false, true], ["Custom banner colour", false, true], ["Animated avatar & banner", false, true],
+      ["Message length", "2,000", "4,000"], ["Upload size", "8 MB", "50 MB"], ["Turbo badge", false, true], ["Hub Boosts", false, "2"],
+      ["Chats, hubs, calls & screen share", true, true],
     ];
     const cell = (v) => h("td", {}, v === true ? h("span", { class: "tb-yes" }, ic("check")) : v === false ? h("span", { class: "tb-no" }, ic("x")) : h("b", { text: v }));
     return [
@@ -6925,7 +7156,7 @@ def tmc():
 
   function cancelTurboDialog() {
     modal("Cancel TMC Turbo?", [
-      h("p", { text: "You'll lose your name style, avatar decoration, profile effect, nameplate, per-server profiles, custom banner colour, the ⚡ badge and longer messages. Your choices are remembered if you come back." }),
+      h("p", { text: "You'll lose your name style, avatar decoration, profile effect, nameplate, per-hub profiles, custom banner colour, the ⚡ badge and longer messages. Your choices are remembered if you come back." }),
     ], [
       { text: "Keep Turbo", cls: "brand" },
       {
@@ -6951,6 +7182,35 @@ def tmc():
   let awayPings = 0; // notifications since you last looked (they count on the taskbar dot too)
   for (const ev of ["focus", "tmc-looking"]) window.addEventListener(ev, () => { if (awayPings) { awayPings = 0; renderRail(); } });
   const appLooking = () => safe(() => TMCApp.isLooking(), !document.hidden && document.hasFocus());
+  // ---------- TMC sounds: our own, made with Web Audio (no files) ----------
+  const soundsOn = () => localStorage.getItem("tmc-sounds") !== "off";
+  let soundCtx = null, lastSound = 0;
+  function tmcSound(kind) {
+    if (!soundsOn() || (kind !== "send" && myStatus() === "dnd")) return;
+    const nowMs = Date.now();
+    if (nowMs - lastSound < 700) return;
+    lastSound = nowMs;
+    try {
+      soundCtx ||= new (window.AudioContext || window.webkitAudioContext)();
+      soundCtx.resume?.();
+      const t0 = soundCtx.currentTime;
+      const note = (f, at, len, vol, type = "sine", glideTo) => {
+        const o = soundCtx.createOscillator(), g = soundCtx.createGain();
+        o.type = type;
+        o.frequency.setValueAtTime(f, t0 + at);
+        if (glideTo) o.frequency.exponentialRampToValueAtTime(glideTo, t0 + at + len * 0.8);
+        g.gain.setValueAtTime(0.0001, t0 + at);
+        g.gain.exponentialRampToValueAtTime(vol, t0 + at + 0.012);
+        g.gain.exponentialRampToValueAtTime(0.0001, t0 + at + len);
+        o.connect(g).connect(soundCtx.destination);
+        o.start(t0 + at);
+        o.stop(t0 + at + len + 0.02);
+      };
+      if (kind === "send") note(620, 0, 0.09, 0.05, "sine", 940); // a quick rising tick
+      else if (kind === "mention") { note(784, 0, 0.16, 0.08, "triangle"); note(1047, 0.09, 0.16, 0.08, "triangle"); note(1319, 0.18, 0.28, 0.07, "triangle"); }
+      else { note(880, 0, 0.14, 0.07, "triangle"); note(1175, 0.08, 0.26, 0.06, "triangle"); } // the TMC "bloop"
+    } catch { /* no Web Audio */ }
+  }
   function desktopNotify(title, body, hash, always = false) {
     if (!inDesktopApp || (!always && appLooking())) return;
     if (!always && myStatus() === "dnd") return;
@@ -7043,11 +7303,20 @@ def tmc():
     document.body.append(card);
   }
 
+  function soundsToggle() {
+    return h("label", { class: "toggle-row", style: { margin: "12px 0 16px" } },
+      h("div", {}, h("div", { class: "section-label", text: "TMC sounds" }),
+        h("p", { text: "A soft bloop for new messages, a chime when you're mentioned and a tick when you send. Quiet while you're on Do Not Disturb." })),
+      Object.assign(h("input", { type: "checkbox", class: "switch", checked: soundsOn() }), {
+        onchange: (e) => { localStorage.setItem("tmc-sounds", e.target.checked ? "on" : "off"); if (e.target.checked) { lastSound = 0; tmcSound("message"); } },
+      }));
+  }
   function notificationsTab() {
     const on = pushPref() === "on";
-    if (inDesktopApp) return [h("h2", { text: "Notifications" }), ...desktopSection(), ...mutedNote()];
+    if (inDesktopApp) return [h("h2", { text: "Notifications" }), soundsToggle(), ...desktopSection(), ...mutedNote()];
     return [
       h("h2", { text: "Notifications" }),
+      soundsToggle(),
       h("div", { class: "section-box" },
         h("div", {},
           h("div", { class: "section-label" }, "Notifications on this device ", on ? h("span", { class: "ok-pill", text: "✓ ON" }) : null),
@@ -7070,7 +7339,7 @@ def tmc():
       h("div", { class: "section-box" },
         h("div", {},
           h("div", { class: "section-label", text: "Muted chats" }),
-          h("p", { text: "Muted chats and servers don't notify you unless someone @mentions you. Mute a chat from the bell at the top of it; see your muted chats in Privacy & Safety." })),
+          h("p", { text: "Muted chats and hubs don't notify you unless someone @mentions you. Mute a chat from the bell at the top of it; see your muted chats in Privacy & Safety." })),
         h("button", { class: "btn", onclick: () => showTab("privacy") }, ic("bell-off"), "Muted Chats")),
     ];
   }
@@ -7530,7 +7799,7 @@ def tmc():
       try {
         audioCtx ||= new (window.AudioContext || window.webkitAudioContext)();
         const now = audioCtx.currentTime;
-        for (const [f, t] of [[523, 0], [659, 0.18]]) {
+        for (const [f, t] of [[880, 0], [1175, 0.12], [1397, 0.24], [1175, 0.5], [1397, 0.62]]) {
           const o = audioCtx.createOscillator(), g = audioCtx.createGain();
           o.frequency.value = f;
           g.gain.setValueAtTime(0.0001, now + t);
@@ -7806,7 +8075,7 @@ def tmc():
     const people = participantsOf(c.key);
     return h("li", { class: "voice-row" },
       h("div", { class: "voice-ch" + (c.key === S.channel ? " active" : ""), title: `Join ${c.name}`, onclick: () => (S.call?.room === c.key ? openChannel(c.key) : joinCall(c.key)) },
-        h("span", { class: "ch-hash" }, ic("volume")), h("span", { class: "ch-name", text: c.name }),
+        h("span", { class: "ch-hash" }, glyphEl(c.key, "voice")), h("span", { class: "ch-name", text: c.name }),
         owns(sv) ? h("button", { class: "ch-gear", title: "Edit Channel", onclick: (e) => { e.stopPropagation(); channelEditDialog(sv, c); } }, ic("settings")) : null),
       people.length ? h("ul", { class: "voice-people" }, ...people.map((p) => {
         const u = userOf(p.userId);
@@ -7866,7 +8135,7 @@ def tmc():
   $("#mute-chat-btn").addEventListener("click", (e) => {
     e.stopPropagation();
     if (isMuted(S.channel) && muteActive(S.channel)) send({ type: "mute", target: S.channel, minutes: 0 });
-    else if (isMuted(S.channel)) toast("the whole server is muted: unmute it from the server menu");
+    else if (isMuted(S.channel)) toast("the whole hub is muted: unmute it from the hub menu");
     else muteMenu(S.channel, e.currentTarget);
   });
   $("#deaf-btn").addEventListener("click", toggleDeafen);

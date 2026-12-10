@@ -7,14 +7,14 @@
 <!-- shown straight away while TMC Chatz loads, and while an update downloads (same look as the website's loading screen) -->
 <style>
   html, body { height: 100%; margin: 0; }
-  body { display: grid; place-items: center; text-align: center; color: #949ba4; font: 14px "Segoe UI", system-ui, sans-serif;
-    background: radial-gradient(55% 45% at 18% 12%, rgba(111, 124, 255, .28), transparent 70%), radial-gradient(50% 45% at 85% 88%, rgba(194, 94, 224, .22), transparent 70%), #15161c; }
+  body { display: grid; place-items: center; text-align: center; color: #aaa3c9; font: 14px "Segoe UI", system-ui, sans-serif;
+    background: radial-gradient(55% 45% at 18% 12%, rgba(95, 108, 255, .28), transparent 70%), radial-gradient(50% 45% at 85% 88%, rgba(247, 95, 168, .2), transparent 70%), #0e0b1f; }
   .mark { position: relative; width: 112px; height: 112px; display: grid; place-items: center; margin: 0 auto 18px; }
-  .mark img { width: 84px; height: 84px; border-radius: 24px; box-shadow: 0 18px 44px -14px rgba(111, 124, 255, .75); animation: breathe 2.4s ease-in-out infinite; }
-  .ring { position: absolute; inset: 0; border-radius: 50%; border: 3px solid rgba(255, 255, 255, .08); border-top-color: #8f7cff; border-right-color: #c25ee0; animation: spin 1s linear infinite; }
-  h1 { margin: 0 0 6px; color: #f2f3f5; font-size: 18px; font-weight: 700; }
+  .mark img { width: 84px; height: 84px; border-radius: 24px; box-shadow: 0 18px 44px -14px rgba(95, 108, 255, .75); animation: breathe 2.4s ease-in-out infinite; }
+  .ring { position: absolute; inset: 0; border-radius: 50%; border: 3px solid rgba(255, 255, 255, .08); border-top-color: #f75fa8; border-right-color: #8f62f5; animation: spin 1s linear infinite; }
+  h1 { margin: 0 0 6px; color: #f6f4ff; font-size: 18px; font-weight: 700; }
   .bar { width: 220px; height: 6px; margin: 14px auto 0; border-radius: 3px; background: rgba(255, 255, 255, .08); overflow: hidden; display: none; }
-  .bar i { display: block; height: 100%; width: 0; border-radius: 3px; background: linear-gradient(90deg, #6f7cff, #c25ee0); transition: width .3s; }
+  .bar i { display: block; height: 100%; width: 0; border-radius: 3px; background: linear-gradient(90deg, #5f6cff, #8f62f5 55%, #f75fa8); transition: width .3s; }
   @keyframes spin { to { transform: rotate(360deg); } }
   @keyframes breathe { 50% { transform: scale(.96); } }
 </style>

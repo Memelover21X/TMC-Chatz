@@ -16,7 +16,7 @@
       root.style.setProperty("--chat-font", SIZES[this.size] || SIZES.normal);
       root.dataset.glass = this.glass === "off" ? "off" : "on";
       const meta = document.querySelector('meta[name="theme-color"]');
-      if (meta) meta.content = theme === "light" ? "#e9eaf0" : "#16171c";
+      if (meta) meta.content = theme === "light" ? "#efeaf9" : "#0e0b1f";
       try { window.TMCApp?.setTheme?.(theme); } catch {}
     },
     set(key, value) {

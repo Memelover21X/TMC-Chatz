@@ -64,7 +64,7 @@ function createWindow() {
     minWidth: 400, minHeight: 500,
     title: "TMC Chatz",
     icon: asset("icon.png"),
-    backgroundColor: nativeTheme.shouldUseDarkColors ? "#313338" : "#ffffff",
+    backgroundColor: nativeTheme.shouldUseDarkColors ? "#0e0b1f" : "#efeaf9",
     autoHideMenuBar: true,
     show: false,
     webPreferences: {
@@ -230,7 +230,7 @@ function setUpBridge() {
     if (!trusted(e)) return;
     // matches the Windows title bar to the app's theme
     nativeTheme.themeSource = theme === "light" ? "light" : "dark";
-    win?.setBackgroundColor(theme === "light" ? "#ffffff" : "#313338");
+    win?.setBackgroundColor(theme === "light" ? "#efeaf9" : "#0e0b1f");
   });
   ipcMain.on("tmc:notify-enabled", (e, on) => {
     if (typeof on === "boolean") { if (trusted(e)) { settings.notify = on; saveSettings(); } return; }
