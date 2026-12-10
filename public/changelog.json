@@ -1,6 +1,14 @@
 {
   "releases": [
     {
+      "id": "2026-12-10-date-fix",
+      "name": "Date Fix",
+      "date": "10 December 2026",
+      "items": [
+        "Fix: the date tags at the top of a chat no longer pile up on top of each other. One date pill now floats at the top showing the day you're looking at, and fades away when you stop scrolling"
+      ]
+    },
+    {
       "id": "2026-12-10-offline-ready",
       "name": "Offline Ready",
       "date": "10 December 2026",

@@ -5268,6 +5268,28 @@ def tmc():
   // keyboard opening shrinks the screen: stay pinned to the newest message
   let wasAtBottom = true;
   $("#messages").addEventListener("scroll", () => (wasAtBottom = isNearBottom()), { passive: true });
+  // one floating date pill at the top of the chat, showing the day you're looking at
+  // (the day dividers themselves scroll with the messages, so they never pile up)
+  const dayFloat = h("div", { class: "day-float hidden", "aria-hidden": "true" });
+  $(".chat-main").append(dayFloat);
+  let dayFloatTimer = 0;
+  function updateDayFloat() {
+    const box = $("#messages");
+    if (box.classList.contains("hidden")) return dayFloat.classList.add("hidden");
+    const boxTop = box.getBoundingClientRect().top;
+    let current = null;
+    for (const d of box.querySelectorAll(".day-divider")) {
+      if (d.getBoundingClientRect().top - boxTop <= 4) current = d; else break;
+    }
+    // hide it at the very top, or when no day has scrolled past yet
+    if (!current || box.scrollTop < 30) return dayFloat.classList.add("hidden");
+    dayFloat.textContent = current.textContent;
+    dayFloat.style.top = `${boxTop - $(".chat-main").getBoundingClientRect().top + 10}px`;
+    dayFloat.classList.remove("hidden", "fading");
+    clearTimeout(dayFloatTimer);
+    dayFloatTimer = setTimeout(() => dayFloat.classList.add("fading"), 1600);
+  }
+  $("#messages").addEventListener("scroll", updateDayFloat, { passive: true });
   (window.visualViewport || window).addEventListener("resize", () => wasAtBottom && scrollToBottom());
   input.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey && !isTouch) {
