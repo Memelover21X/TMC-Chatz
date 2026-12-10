@@ -2877,6 +2877,9 @@
     { id: "filter", icon: "flag", label: "Word guard", desc: "Delete messages with a word, and warn them",
       fields: [["word", "Word", "spoiler"], ["warn", "Warning", "{user.mention} please don't post that here 🙏"], ["minutes", "Time out for (minutes, 0 = no)", "0"]],
       code: (f) => `on message contains ${q(f.word)} {\n  if not user.isStaff {\n    delete\n    reply ${q(f.warn)}${Number(f.minutes) > 0 ? `\n    timeout ${Math.round(Number(f.minutes))} minutes` : ""}\n  }\n}` },
+    { id: "timeoutcmd", icon: "clock", label: "Timeout command", desc: "Owners and mods type !timeout @name 10 to time someone out",
+      fields: [["name", "Command", "timeout"], ["minutes", "Minutes if they don't say (like !timeout @name)", "10"]],
+      code: (f) => `// !${cmdName(f.name)} @name 10   (only the owner and mods can use it)\non command ${q(cmdName(f.name))} {\n  set mins = number(arg2)\n  if mins < 1 { set mins = ${Math.max(1, Math.round(Number(f.minutes) || 10))} }\n  timeout mention mins minutes\n  reply "⏳ {mention.name} is timed out for {mins} minutes"\n}` },
     { id: "react", icon: "smile", label: "Auto-react", desc: "React with an emoji to a word",
       fields: [["word", "When a message contains", "pizza"], ["emoji", "React with", "🍕"]],
       code: (f) => `on message contains ${q(f.word)} {\n  react ${q(f.emoji)}\n}` },
@@ -3093,7 +3096,7 @@
     const say = { reply: (a) => ["message", `Replies: “${a.text}”${extra(a)}`], send: (a) => ["send", `Posts in #${a.channel}: “${a.text}”${extra(a)}`], react: (a) => ["smile", `Reacts ${a.emoji}`],
       tell: (a) => ["lock", `Tells just them: “${a.text}”`],
       delete: () => ["trash", "Deletes the message"], give_role: (a) => ["shield", `Gives the role @${a.role}`], take_role: (a) => ["shield", `Takes the role @${a.role}`],
-      timeout: (a) => ["clock", `Times them out for ${a.minutes} min`] };
+      timeout: (a) => ["clock", a.userId ? `Times out ${nameOf(userOf(a.userId))} for ${a.minutes} min` : `Times them out for ${a.minutes} min`] };
     fill(out, ...m.actions.map((a) => { const [icon, text] = (say[a.type] || (() => ["bot", a.type]))(a); return h("div", { class: "bot-act" }, ic(icon), h("span", { text })); }),
       !m.actions.length && !m.error ? h("p", { class: "hint", text: "The bot wouldn't do anything for that (no block matched)." }) : null,
       m.error ? h("div", { class: "bot-act bad" }, ic("flag"), h("span", { text: m.error })) : null);
@@ -3163,7 +3166,9 @@ reply "Pick one" buttons "Yes", "No"         add up to 5 buttons (use on button 
 react "😀"              react to the message
 delete                  delete the message (not staff's)
 give role "Name"        /  take role "Name"
-timeout 10 minutes      time the person out
+timeout 10 minutes      time out whoever set the bot off
+timeout mention 10 minutes   time out the first person they @mentioned
+                        (owner and mods only: anyone else gets "only admins or the owner can use this command")
 set x = 5               a value for this run
 save x = 5              a value remembered forever (read it as saved.x)
 if … { } else { }       choose
@@ -3174,6 +3179,7 @@ stop                    stop here`),
 user.isStaff   user.has.rolename (true if they have that role)
 message.text   message.length   channel.name
 hub.name    hub.members         (server.name works too)
+mention.name  mention.username  mention.mention   the first person @mentioned in the message
 hub.created   when the hub was made, like 10 December 2026 (hub.createdAt works too)
 hub.age       how many days old the hub is
 command   args (everything after the command)   arg1 … arg9   args.count

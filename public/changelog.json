@@ -1,6 +1,16 @@
 {
   "releases": [
     {
+      "id": "2026-12-10-mod-timeout",
+      "name": "Mod Timeout",
+      "date": "10 December 2026",
+      "items": [
+        "Bots can time out someone else: timeout mention 10 minutes times out the first person @mentioned, like !timeout @name 10",
+        "Only the owner and mods can use it: anyone else gets \"only admins or the owner can use this command\", and the owner and mods can't be timed out by it",
+        "New Timeout command block in the bot editor's Insert menu, and {mention.name} / {mention.username} to say who was mentioned"
+      ]
+    },
+    {
       "id": "2026-12-10-date-fix",
       "name": "Date Fix",
       "date": "10 December 2026",

@@ -189,9 +189,12 @@ export function parse(src) {
       return s({ k: "role", give, value: expr() });
     }
     if (accept("kw", "timeout")) {
+      // timeout 10 minutes          -> whoever set the bot off
+      // timeout mention 10 minutes  -> the first person they @mentioned (owner and mods only)
+      const mention = !!acceptWord("mention");
       const value = expr();
       accept("kw", "minutes") || accept("kw", "minute");
-      return s({ k: "timeout", value });
+      return s({ k: "timeout", value, mention });
     }
     if (accept("kw", "set") || accept("kw", "save")) {
       const save = tok.value === "save";
@@ -431,6 +434,7 @@ function editDistance(a, b) {
 }
 
 class Stop {}
+const NOT_STAFF = "only admins or the owner can use this command";
 
 /**
  * Run the handlers that match an event.
@@ -518,7 +522,17 @@ export function run(handlers, event, store) {
           case "react": act({ type: "react", emoji: str(evalE(s.value)).trim() }, s.line); break;
           case "delete": act({ type: "delete" }, s.line); break;
           case "role": act({ type: s.give ? "give_role" : "take_role", role: str(evalE(s.value)) }, s.line); break;
-          case "timeout": act({ type: "timeout", minutes: Math.max(1, Math.min(10080, Math.round(num(evalE(s.value))))) }, s.line); break;
+          case "timeout": {
+            const minutes = Math.max(1, Math.min(10080, Math.round(num(evalE(s.value)) || 10)));
+            if (!s.mention) { act({ type: "timeout", minutes }, s.line); break; }
+            // timing someone else out is for the hub's owner and mods
+            if (!event.user?.staff) { act({ type: "reply", text: NOT_STAFF }, s.line); throw new Stop(); }
+            const who = event.mentioned;
+            if (!who) { act({ type: "reply", text: "Mention who to time out, like !timeout @name 10" }, s.line); throw new Stop(); }
+            if (who.staff) { act({ type: "reply", text: `${who.name} is the owner or a mod, so they can't be timed out` }, s.line); throw new Stop(); }
+            act({ type: "timeout", minutes, userId: who.id }, s.line);
+            break;
+          }
           case "set": { const v = evalE(s.value); vars.set(s.name.toLowerCase(), typeof v === "string" && isNumeric(v) && v.trim() !== "" ? num(v) : v); break; }
           case "save": {
             const key = s.name.toLowerCase();
@@ -575,6 +589,11 @@ function builtins(ev, name) {
     case "hub.age": case "server.age": return ev.server?.created ? Math.max(0, Math.floor((Date.now() - ev.server.created) / 86400e3)) : 0;
     case "command": return ev.command || "";
     case "button": return ev.button || "";
+    // the first person @mentioned in the message
+    case "mention": case "mention.name": return ev.mentioned?.name || "";
+    case "mention.username": return ev.mentioned?.username || "";
+    case "mention.mention": return ev.mentioned ? `@${ev.mentioned.username}` : "";
+    case "mention.id": return ev.mentioned?.id || "";
     case "emoji": return ev.emoji || "";
     case "args": return (ev.args || []).join(" ");
     case "args.count": return (ev.args || []).length;
@@ -597,7 +616,7 @@ export function check(src) {
 
 const KNOWN = new Set(["user", "user.name", "user.username", "user.id", "user.mention", "user.roles", "user.isstaff", "message", "message.text", "message.length",
   "channel", "channel.name", "server", "server.name", "server.members", "hub", "hub.name", "hub.members",
-  "hub.created", "hub.createdat", "hub.age", "server.created", "server.createdat", "server.age", "command", "button", "emoji", "args", "args.count", "count"]);
+  "hub.created", "hub.createdat", "hub.age", "mention", "mention.name", "mention.username", "mention.mention", "mention.id", "server.created", "server.createdat", "server.age", "command", "button", "emoji", "args", "args.count", "count"]);
 /** names a script reads but never sets (probably a typo): [{ line, text }] */
 export function warningsFor(handlers) {
   const out = [];

@@ -3096,11 +3096,15 @@ export class Hub extends DurableObject {
         if (a.type === "give_role") this.sql.exec("INSERT OR IGNORE INTO member_roles (server_id, user_id, role_id) VALUES (?, ?, ?)", b.server_id, ev.userId, r.id);
         else this.sql.exec("DELETE FROM member_roles WHERE server_id = ? AND user_id = ? AND role_id = ?", b.server_id, ev.userId, r.id);
         changedServer = true;
-      } else if (a.type === "timeout" && ev.userId && this.serverRole(b.server_id, ev.userId) === "member") {
+      } else if (a.type === "timeout") {
+        // someone else (timeout mention): only when an owner or mod asked for it, and never on staff
+        const target = a.userId || ev.userId;
+        if (a.userId && !(ev.userId && this.isServerStaff(b.server_id, ev.userId))) continue;
+        if (!target || this.serverRole(b.server_id, target) !== "member") continue;
         const minutes = Math.max(1, Math.min(10080, Math.round(Number(a.minutes) || 5)));
-        this.sql.exec("UPDATE server_members SET timeout_until = ? WHERE server_id = ? AND user_id = ?", Date.now() + minutes * 60_000, b.server_id, ev.userId);
-        this.audit(b.server_id, b.created_by, "timeout", ev.userId, { minutes, bot: b.name });
-        this.notify(ev.userId, { type: "error", text: `${b.name} timed you out for ${minutes} min ⏳` });
+        this.sql.exec("UPDATE server_members SET timeout_until = ? WHERE server_id = ? AND user_id = ?", Date.now() + minutes * 60_000, b.server_id, target);
+        this.audit(b.server_id, a.userId ? ev.userId : b.created_by, "timeout", target, { minutes, bot: b.name });
+        this.notify(target, { type: "error", text: `${b.name} timed you out for ${minutes} min ⏳` });
         changedServer = true;
       }
     }
@@ -3118,6 +3122,11 @@ export class Hub extends DurableObject {
         roles: this.all("SELECT r.name FROM member_roles m JOIN server_roles r ON r.id = m.role_id WHERE m.server_id = ? AND m.user_id = ?", serverId, u.id).map((r) => r.name) } : null,
       server: { id: serverId, name: s?.name || "", members: this.one("SELECT COUNT(*) AS n FROM server_members WHERE server_id = ?", serverId).n, created: s?.created || null },
     };
+    // the first person @mentioned (who's in this hub), for "timeout mention" and {mention.name}
+    const at = ev.text.match(/@([a-z0-9_.]{2,32})/i);
+    const target = at && this.one(
+      "SELECT u.id, u.username, u.display_name FROM users u JOIN server_members m ON m.user_id = u.id WHERE m.server_id = ? AND lower(u.username) = ?", serverId, at[1].toLowerCase());
+    if (target) ev.mentioned = { id: target.id, username: target.username, name: target.display_name || target.username, staff: this.isServerStaff(serverId, target.id) };
     if (e.type === "message" && b.prefix && ev.text.startsWith(b.prefix)) {
       const words = ev.text.slice(b.prefix.length).trim().split(/\s+/).filter(Boolean);
       if (words.length) { ev.command = words[0].toLowerCase(); ev.args = words.slice(1); }
