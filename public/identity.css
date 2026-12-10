@@ -339,3 +339,21 @@ svg.ic { stroke-width: 2.3; stroke-linecap: round; stroke-linejoin: round; }
 .bot-status.warn { color: #f0b232; }
 :root[data-theme="light"] .bot-status.warn { color: #9a6700; }
 .menu.over-modal { z-index: 95 !important; max-height: min(70vh, 520px); overflow-y: auto; }
+
+/* ===== Offline & fast start ===== */
+.offline-pill {
+  position: fixed; top: calc(10px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); z-index: 240;
+  display: flex; align-items: center; gap: 8px; padding: 7px 14px; border-radius: 999px; font-size: 13px; font-weight: 600;
+  background: var(--glass-tint-strong); color: var(--text-strong); box-shadow: 0 0 0 1px var(--line), 0 10px 26px -12px rgba(0, 0, 0, .7);
+  -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); pointer-events: none; animation: offlineIn .35s var(--spring, ease);
+}
+.offline-pill .ic { width: 16px; height: 16px; color: var(--hot-pink); }
+@keyframes offlineIn { from { opacity: 0; transform: translate(-50%, -8px); } }
+@media (max-width: 760px) { .offline-pill { top: calc(62px + env(safe-area-inset-top)); max-width: calc(100vw - 32px); } }
+.msg.pending > .msg-content > .msg-text { opacity: .6; border-style: dashed; }
+.msg.pending .msg-actions { display: none !important; }
+.pending-note { display: flex; align-items: center; gap: 5px; margin-top: 4px; font-size: 12px; color: var(--muted); }
+.pending-note .ic { width: 13px; height: 13px; }
+.offline-empty { margin: auto; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 40px 20px; text-align: center; color: var(--muted); }
+.offline-empty .ic { width: 34px; height: 34px; color: var(--hot-pink); margin-bottom: 4px; }
+.offline-empty b { color: var(--text-strong); font-size: 16px; }

@@ -1,8 +1,8 @@
 {
   "name": "tmc-chatz-desktop",
   "productName": "TMC Chatz",
-  "version": "2.0.0",
-  "codename": "Own Look",
+  "version": "2.1.0",
+  "codename": "Offline Ready",
   "description": "TMC Chatz for Windows",
   "main": "main.js",
   "private": true,

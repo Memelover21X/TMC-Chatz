@@ -5,7 +5,7 @@
 // and updating itself from GitHub Releases.
 const {
   app, BrowserWindow, Tray, Menu, Notification, shell, ipcMain, session,
-  desktopCapturer, dialog, nativeImage, nativeTheme, net, globalShortcut,
+  desktopCapturer, dialog, nativeImage, nativeTheme, net, globalShortcut, powerMonitor,
 } = require("electron");
 const path = require("path");
 const fs = require("fs");
@@ -132,14 +132,21 @@ function createWindow() {
     if (isWebLink(url)) shell.openExternal(url);
   });
 
-  // offline: show a friendly page and keep retrying
+  // offline: show a friendly page and try again as soon as the PC is back online
+  // (2.1.0: once TMC Chatz has opened here before, the site keeps a copy of itself and your chats,
+  //  so this page only shows the very first time, or if that copy was cleared)
   let retryTimer;
   win.webContents.on("did-fail-load", (_e, code, _desc, url, isMainFrame) => {
     if (!isMainFrame || code === -3 /* aborted */) return;
     if (url && url.startsWith("file:")) return;
     win.loadFile(path.join(__dirname, "offline.html"));
     clearTimeout(retryTimer);
-    retryTimer = setTimeout(() => win && win.loadURL(CHAT_URL), 8000);
+    const tryAgain = () => {
+      if (!win) return;
+      if (net.isOnline()) win.loadURL(CHAT_URL);
+      else retryTimer = setTimeout(tryAgain, 3000);
+    };
+    retryTimer = setTimeout(tryAgain, 3000);
   });
   win.webContents.on("did-navigate", (_e, url) => { if (fromChat(url)) clearTimeout(retryTimer); });
   // "Try Again" on the offline page
@@ -453,7 +460,12 @@ app.on("window-all-closed", () => {}); // stay in the tray
 app.whenReady().then(() => {
   setUpPermissions();
   setUpBridge();
+  // start the connection to the chat while the loading screen is still showing (faster start)
+  try { session.defaultSession.preconnect({ url: CHAT_URL, numSockets: 2 }); } catch { /* older Electron: fine without */ }
   createWindow();
+  // waking from sleep: the chat's connection is probably stale, so reconnect straight away
+  powerMonitor.on("resume", () => win?.webContents.executeJavaScript("window.tmcNetwork && window.tmcNetwork(true)").catch(() => {}));
+  powerMonitor.on("unlock-screen", () => win?.webContents.executeJavaScript("window.tmcNetwork && window.tmcNetwork(true)").catch(() => {}));
   createTray();
   // mute / unmute yourself in a call from anywhere (even while gaming)
   globalShortcut.register("CommandOrControl+Shift+M", () => win?.webContents.send("tmc:toggle-mute"));

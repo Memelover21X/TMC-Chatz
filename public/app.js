@@ -578,6 +578,11 @@
   // =====================================================================
   let ticket = null;
   function showAuth(which = "login") {
+    S.live = false;
+    S.everShown = false;
+    setOffline("");
+    offlineDB.clear();
+    try { localStorage.removeItem("tmc-uid"); for (const k of Object.keys(localStorage)) if (k.startsWith("tmc-outbox:")) localStorage.removeItem(k); } catch {}
     // logged out: the login page protects things now, so the App Lock steps aside
     if (typeof dlock !== "undefined" && dlock.locked) {
       dlock.locked = false;
@@ -757,6 +762,106 @@
   // =====================================================================
   // Connection
   // =====================================================================
+  // =====================================================================
+  // Offline & fast start: your chats are kept on this device (IndexedDB), so the app opens
+  // straight away from them, works offline for reading, and anything you send while offline
+  // waits in an outbox until you're back.
+  // =====================================================================
+  const offlineDB = (() => {
+    let dbp = null;
+    const open = () => (dbp ||= new Promise((res, rej) => {
+      const r = indexedDB.open("tmc-offline", 1);
+      r.onupgradeneeded = () => r.result.createObjectStore("kv");
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error);
+    }));
+    const tx = async (mode, fn) => {
+      const db = await open();
+      return new Promise((res, rej) => {
+        const t = db.transaction("kv", mode);
+        const req = fn(t.objectStore("kv"));
+        t.oncomplete = () => res(req?.result);
+        t.onerror = () => rej(t.error);
+      });
+    };
+    return {
+      get: (k) => tx("readonly", (st) => st.get(k)).catch(() => null),
+      set: (k, v) => tx("readwrite", (st) => st.put(v, k)).catch(() => {}),
+      clear: () => tx("readwrite", (st) => st.clear()).catch(() => {}),
+    };
+  })();
+  S.live = false; // connected and up to date (not just showing saved chats)
+  S.everShown = false; // something's on screen (so a lost connection shows a banner, not the loading screen)
+  S.outbox = [];
+  const isLive = () => S.live && S.ws?.readyState === 1;
+  let saveTimer = 0;
+  function saveOffline() {
+    if (!S.me || !S.live) return;
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => {
+      const uid = S.me.id;
+      const snap = {
+        me: S.me, users: [...S.users.values()], channels: S.channels, friends: [...S.friends.values()],
+        dms: [...S.dms].map(([channel, last]) => ({ channel, last })), servers: [...S.servers.values()], groups: [...S.groups.values()],
+        mutes: S.mutes, unread: Object.fromEntries([...S.unread].map((k) => [k, { mentions: S.mentions.get(k) || 0 }])),
+        quickReactions: S.quick, channel: S.channel, savedAt: Date.now(),
+      };
+      // recent messages: the chat you're in first, then the rest, up to 30 chats
+      const keys = [...S.msgs.keys()].filter((k) => k !== S.channel).slice(-29);
+      if (S.msgs.has(S.channel)) keys.unshift(S.channel);
+      const msgs = Object.fromEntries(keys.map((k) => [k, (S.msgs.get(k) || []).slice(-60)]));
+      offlineDB.set(`snap:${uid}`, snap);
+      offlineDB.set(`msgs:${uid}`, msgs);
+      try { localStorage.setItem("tmc-uid", uid); } catch {}
+    }, 2500);
+  }
+  const outboxKey = () => `tmc-outbox:${S.me?.id || ""}`;
+  function loadOutbox() {
+    try { S.outbox = JSON.parse(localStorage.getItem(outboxKey()) || "[]"); } catch { S.outbox = []; }
+  }
+  function saveOutbox() {
+    try { S.outbox.length ? localStorage.setItem(outboxKey(), JSON.stringify(S.outbox)) : localStorage.removeItem(outboxKey()); } catch {}
+  }
+  function queueMessage(item) {
+    S.outbox.push({ id: `q${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, ts: Date.now(), ...item });
+    saveOutbox();
+    if (item.channel === S.channel) { renderMessages(true); scrollToBottom(); }
+    toast("📡 you're offline: it'll send when you're back");
+  }
+  /** back online: send what was waiting, one at a time (so slow-down limits aren't hit) */
+  function flushOutbox() {
+    loadOutbox();
+    const list = S.outbox.splice(0);
+    saveOutbox();
+    list.forEach((m, i) => setTimeout(() => send({ type: "send", channel: m.channel, text: m.text, replyTo: m.replyTo || undefined }), i * 450));
+    if (list.some((m) => m.channel === S.channel) && S.msgs.has(S.channel)) renderMessages(true);
+    if (list.length) toast(`sent ${list.length} message${list.length === 1 ? "" : "s"} that were waiting ✓`);
+  }
+  // the "offline" banner along the top
+  const offlinePill = h("div", { id: "offline-pill", class: "offline-pill hidden", role: "status" });
+  document.body.append(offlinePill);
+  function setOffline(text) {
+    offlinePill.classList.toggle("hidden", !text);
+    if (text) fill(offlinePill, ic("wifi-off"), h("span", { text }));
+  }
+  function bootFromCache(snap, msgs) {
+    S.me = snap.me;
+    S.users.set(snap.me.id, snap.me);
+    loadOutbox();
+    $("#auth").classList.add("hidden");
+    $("#app").classList.remove("hidden");
+    renderUserPanel();
+    // who's online is only known live: everyone shows as offline until then
+    const users = (snap.users || []).map((u) => (u.id === snap.me.id ? u : { ...u, presence: "offline", activity: null }));
+    handle({ type: "ready", ...snap, users, cached: true, msgs: msgs || {} });
+    setOffline(navigator.onLine === false ? "Offline · showing your saved chats" : "Connecting… · showing your saved chats");
+  }
+  window.addEventListener("online", () => { if (S.me && !isLive()) { S.retry = 0; connect(); } });
+  window.addEventListener("offline", () => { if (S.me && S.everShown) setOffline("Offline · showing your saved chats"); });
+  document.addEventListener("visibilitychange", () => { if (document.hidden) saveOffline(); });
+  // the apps tell us when the phone / PC gets its connection back
+  window.tmcNetwork = (up) => { if (up) window.dispatchEvent(new Event("online")); else window.dispatchEvent(new Event("offline")); };
+
   function enterApp(me) {
     S.me = me;
     S.users.set(me.id, me);
@@ -787,8 +892,14 @@
         return;
       }
       setConn("reconnecting…");
-      // lost the connection: if it isn't back in a few seconds, say so
-      loading.show("conn", "Reconnecting…", { delay: 4000, sub: "Your messages are safe, hang on a moment", retry: true, slowAfter: 20000 });
+      S.live = false;
+      if (S.everShown) {
+        // you can keep reading (and writing: it waits in the outbox) while we reconnect
+        setOffline(navigator.onLine === false ? "Offline · showing your saved chats" : "Reconnecting… · messages you send will wait");
+      } else {
+        // lost the connection: if it isn't back in a few seconds, say so
+        loading.show("conn", "Reconnecting…", { delay: 4000, sub: "Your messages are safe, hang on a moment", retry: true, slowAfter: 20000 });
+      }
       // the socket might have failed because we're logged out
       try {
         await api("/api/me");
@@ -799,6 +910,7 @@
     };
   }
   const send = (obj) => S.ws && S.ws.readyState === 1 && S.ws.send(JSON.stringify(obj));
+  // (a few things are safe to keep for later; everything else needs a connection)
   // connecting / reconnecting: a thin loading bar along the top (the full loading screen takes over if it goes on)
   const setConn = (t) => {
     const bar = $("#conn-bar");
@@ -812,6 +924,7 @@
     S.threads.set(t.key, t);
   }
   function handle(m) {
+    if (S.live && m.type !== "typing" && m.type !== "presence") saveOffline();
     for (const w of [...busyWaits]) if (m.type === "error" || w.match(m)) w.done();
     for (const msg of m.messages || []) noteThread(msg.thread);
     noteThread(m.message?.thread);
@@ -820,8 +933,16 @@
     for (const sv of m.servers || []) (sv.threads || []).forEach(noteThread);
     switch (m.type) {
       case "ready": {
-        setTimeout(() => { loading.hide("boot"); loading.hide("conn"); }, 150);
-        checkForSiteUpdate();
+        setTimeout(() => { loading.hide("boot"); loading.hide("conn"); }, m.cached ? 0 : 150);
+        S.everShown = true;
+        if (!m.cached) {
+          S.live = true;
+          setOffline("");
+          checkForSiteUpdate();
+          loadOutbox();
+          setTimeout(flushOutbox, 400);
+          setTimeout(saveOffline, 1500);
+        }
         S.openReports = m.openReports || 0;
         S.scheduled = m.scheduled || [];
         setTimeout(renderReportsTab, 0);
@@ -837,26 +958,32 @@
         S.voice = new Map(Object.entries(m.voice || {}));
         // unread badges saved on the server (so they survive restarts and sync across devices)
         S.unread = new Set(Object.keys(m.unread || {}));
-        setTimeout(() => window.tmcShareReady?.(), 600);
+        if (!m.cached) setTimeout(() => window.tmcShareReady?.(), 600);
         S.mutes = m.mutes || {};
         S.detached.clear();
         S.mentions = new Map(Object.entries(m.unread || {}).filter(([, v]) => v.mentions > 0).map(([k, v]) => [k, v.mentions]));
         // reconnected mid-call: rejoin (everyone reconnects to us with fresh connections)
-        if (S.call) {
+        if (S.call && !m.cached) {
           for (const id of [...S.call.peers.keys()]) closePeer(id);
           send({ type: "voice_join", room: S.call.room, video: !!S.call.camTrack, muted: S.selfMute, deaf: S.selfDeaf });
         }
         S.quick = m.quickReactions || S.quick;
+        // keep what's on screen while the fresh copy loads (no flash of "loading…")
+        const showing = !m.cached && S.msgs.get(S.channel);
         S.msgs.clear();
         S.hasMore.clear();
-        if (!validChannel(S.channel)) S.channel = GLOBAL;
+        if (m.cached) for (const [k, list] of Object.entries(m.msgs || {})) { S.msgs.set(k, list); S.hasMore.set(k, list.length >= 50); }
+        if (!validChannel(S.channel)) S.channel = m.cached && validChannel(m.channel) && !startInChat ? m.channel : GLOBAL;
+        if (showing && validChannel(S.channel)) S.msgs.set(S.channel, showing);
         renderChannels();
         renderMembers();
         renderUserPanel();
         openingQuietly = mView !== null || !startInChat;
         openChannel(S.channel, true);
         openingQuietly = false;
+        if (showing) send({ type: "history", channel: S.channel });
         if (isMobile() && mView === null) startInChat ? setMobileView("chat") : mobileTab("home");
+        if (m.cached) break; // the rest needs the connection: it runs when the live copy arrives
         if (pendingInvite) { send({ type: "invite_info", code: pendingInvite }); pendingInvite = null; }
         if (pendingGift) { const code = pendingGift; pendingGift = null; setTimeout(() => showGift(code), 300); }
         reportFocus();
@@ -1758,6 +1885,9 @@
     if (S.msgs.has(name)) {
       renderMessages();
       scrollToBottom();
+    } else if (!isLive()) {
+      $("#messages").replaceChildren(h("div", { class: "offline-empty" }, ic("wifi-off"),
+        h("b", { text: "This chat isn't saved on this device yet" }), h("span", { text: "It'll load as soon as you're back online." })));
     } else {
       $("#messages").replaceChildren(h("div", { class: "load-more", text: "loading…" }));
       send({ type: "history", channel: name });
@@ -3920,6 +4050,12 @@ def tmc():
       nodes.push(messageEl(m, isGrouped(prev, m)));
       prev = m;
     }
+    for (const q of S.outbox.filter((x) => x.channel === S.channel)) {
+      const row = messageEl({ id: q.id, channel: q.channel, userId: S.me.id, kind: "text", text: q.text, ts: q.ts, edited: null, reactions: {}, attachments: [], replyTo: null, pinned: false }, false);
+      row.classList.add("pending");
+      row.querySelector(".msg-content")?.append(h("div", { class: "pending-note" }, ic("clock"), "Waiting to send"));
+      nodes.push(row);
+    }
     el.replaceChildren(...nodes);
     renderSeen();
     if (keepScroll) el.scrollTop = atBottom ? el.scrollHeight : top;
@@ -4481,6 +4617,7 @@ def tmc():
   }
 
   async function sendWithAttachments(text) {
+    if (!isLive()) return toast("📡 files need a connection: they'll wait here until you're back");
     const channel = S.channel;
     uploading = true;
     renderTray();
@@ -5118,7 +5255,8 @@ def tmc():
     }
     const cmd = text.split(/\s/)[0].toLowerCase();
     if (SLASH[cmd]) text = (text.slice(cmd.length).trim() + " " + SLASH[cmd]).trim();
-    send({ type: "send", channel: S.channel, text: withCustomEmoji(text), replyTo: S.replyTo?.id });
+    if (!isLive()) queueMessage({ channel: S.channel, text: withCustomEmoji(text), replyTo: S.replyTo?.id || null });
+    else { send({ type: "send", channel: S.channel, text: withCustomEmoji(text), replyTo: S.replyTo?.id }); tmcSound("send"); }
     clearReply();
     input.value = "";
     autosize();
@@ -6244,8 +6382,22 @@ def tmc():
     const ae = document.activeElement;
     const typing = !!$("#input")?.value.trim() || (ae?.matches?.("input, textarea") && ae.id !== "input" && !!ae.value);
     if (typing || S.call || !$("#modal-backdrop")?.classList.contains("hidden") || loading.busy) return;
-    loading.show("update", "Updating TMC Chatz…", { sub: `Getting the newest version (${updateWaiting})`, slowAfter: 15000, retry: true });
-    setTimeout(() => location.reload(), 700);
+    loading.show("update", "Updating TMC Chatz…", { sub: typeof updateWaiting === "number" ? `Getting the newest version (${updateWaiting})` : "Getting the newest version", slowAfter: 15000, retry: true });
+    saveOffline();
+    freshShell().then(() => location.reload());
+  }
+  /** ask the service worker to fetch the newest app files (so the reload isn't the old copy) */
+  async function freshShell() {
+    try {
+      const reg = await navigator.serviceWorker?.getRegistration();
+      if (!reg?.active) return;
+      await new Promise((res) => {
+        const t = setTimeout(res, 6000);
+        const on = (e) => { if (e.data?.type === "shell-refreshed") { clearTimeout(t); navigator.serviceWorker.removeEventListener("message", on); res(); } };
+        navigator.serviceWorker.addEventListener("message", on);
+        reg.active.postMessage({ type: "refresh-shell" });
+      });
+    } catch { /* no service worker: a plain reload gets the new files anyway */ }
   }
   setInterval(checkForSiteUpdate, 5 * 60_000);
   setInterval(applySiteUpdate, 20_000);
@@ -7418,7 +7570,10 @@ def tmc():
   }
 
   // tapping a notification while a tab is open: go to that chat
+  // the service worker keeps a copy of the app (fast start, works offline) and tells us when there's a newer one
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
   navigator.serviceWorker?.addEventListener("message", (e) => {
+    if (e.data?.type === "shell-updated") { updateWaiting ||= "files"; applySiteUpdate(); }
     if (e.data?.type === "open") {
       const hash = new URL(e.data.url).hash;
       if (hash) location.hash = hash;
@@ -8330,7 +8485,14 @@ def tmc():
     const inv = decodeURIComponent(location.hash.slice(1)).match(/^invite\/([a-z0-9-]{3,24})$/i);
     if (inv) pendingInvite = inv[1];
     if (inAndroidApp || inDesktopApp) $$(".android-link").forEach((e) => e.classList.add("hidden"));
+    let fromCache = false;
     try {
+      // saved chats first (instant start), then the live ones
+      try {
+        const uid = localStorage.getItem("tmc-uid");
+        const snap = uid && (await offlineDB.get(`snap:${uid}`));
+        if (snap?.me?.id === uid) { bootFromCache(snap, await offlineDB.get(`msgs:${uid}`)); fromCache = true; }
+      } catch { /* nothing saved */ }
       const cfg = await api("/api/config");
       featureVersion = cfg.featureVersion || null;
       S.gifSearch = !!cfg.gifSearch;
@@ -8342,9 +8504,13 @@ def tmc():
       $("#register-form [name=invite]").required = !!cfg.inviteRequired;
     } catch { /* ignore */ }
     try {
-      enterApp(await api("/api/me"));
-    } catch {
-      showAuth("login");
+      const me = await api("/api/me");
+      if (fromCache && me.id === S.me?.id) { S.me = { ...S.me, ...me }; connect(); }
+      else enterApp(me);
+    } catch (e) {
+      // offline with saved chats: keep showing them and keep trying (connect retries by itself)
+      if (fromCache && !e.status) connect();
+      else showAuth("login");
     }
   })();
 })();

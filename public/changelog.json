@@ -1,6 +1,23 @@
 {
   "releases": [
     {
+      "id": "2026-12-10-offline-ready",
+      "name": "Offline Ready",
+      "date": "10 December 2026",
+      "items": [
+        "Opens instantly: TMC Chatz keeps a copy of itself and your recent chats on your device, so they're on screen straight away while it connects",
+        "Works offline: read your saved chats (and pictures you've already seen) with no connection, with an Offline banner at the top",
+        "Messages you send while offline (or while reconnecting) wait with a \"Waiting to send\" mark and go out by themselves when you're back",
+        "Reconnects the moment your connection returns, and after your PC wakes from sleep, instead of waiting",
+        "Updates still arrive straight away: when there's a new version, TMC Chatz fetches it before reloading",
+        "Android 5.1.0: reconnects as soon as your phone's network is back, and the offline screen retries by itself",
+        "Windows 2.1.0: connects while the loading screen is showing, retries the moment the PC is back online, and reconnects after sleep",
+        "Logging out clears the chats saved on that device"
+      ],
+      "android": "5.1.0",
+      "windows": "2.1.0"
+    },
+    {
       "id": "2026-12-10-hub-birthday",
       "name": "Hub Birthday",
       "date": "10 December 2026",

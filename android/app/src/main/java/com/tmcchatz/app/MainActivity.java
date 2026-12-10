@@ -24,6 +24,8 @@ import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.os.Build;
+import android.net.ConnectivityManager;
+import android.net.Network;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Environment;
@@ -97,6 +99,9 @@ public class MainActivity extends Activity {
     private SharedPreferences prefs;
     private String baseUrl;
     private AlertDialog errorDialog;
+    // 5.1.0: offline & fast start: the page keeps your chats; we tell it when the connection comes and goes
+    private ConnectivityManager.NetworkCallback netCallback;
+    private boolean offlineShown;
     private FrameLayout rootView;
 
     // App Lock: ask for face / fingerprint / screen lock when the app is opened
@@ -130,6 +135,7 @@ public class MainActivity extends Activity {
         keepClearOfSystemBars(root);
         showLoading("Starting TMC Chatz…", "");
         setupWebView();
+        watchNetwork();
 
         if (android.os.Build.VERSION.SDK_INT >= 33) {
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
@@ -615,6 +621,8 @@ public class MainActivity extends Activity {
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
+        // the site keeps a copy of itself and your chats (service worker + IndexedDB): use the normal cache rules
+        s.setCacheMode(WebSettings.LOAD_DEFAULT);
         s.setMediaPlaybackRequiresUserGesture(false);
         s.setAllowFileAccess(false);
         s.setAllowContentAccess(true);
@@ -882,19 +890,52 @@ public class MainActivity extends Activity {
         loadingView.animate().alpha(0f).setDuration(220).withEndAction(() -> loadingView.setVisibility(View.GONE)).start();
     }
 
+    /** connection back: reload the offline page, or tell the open page so it reconnects straight away */
+    private void watchNetwork() {
+        ConnectivityManager cm = getSystemService(ConnectivityManager.class);
+        if (cm == null) return;
+        netCallback = new ConnectivityManager.NetworkCallback() {
+            @Override
+            public void onAvailable(Network network) {
+                runOnUiThread(() -> {
+                    if (web == null) return;
+                    if (offlineShown && baseUrl != null && !baseUrl.isEmpty()) {
+                        offlineShown = false;
+                        if (errorDialog != null && errorDialog.isShowing()) errorDialog.dismiss();
+                        showLoading("Reconnecting…", "You're back online");
+                        web.loadUrl(baseUrl);
+                    } else {
+                        web.evaluateJavascript("window.tmcNetwork && window.tmcNetwork(true)", null);
+                    }
+                });
+            }
+
+            @Override
+            public void onLost(Network network) {
+                runOnUiThread(() -> { if (web != null) web.evaluateJavascript("window.tmcNetwork && window.tmcNetwork(false)", null); });
+            }
+        };
+        try {
+            cm.registerDefaultNetworkCallback(netCallback);
+        } catch (RuntimeException e) {
+            netCallback = null; // too many callbacks registered (very rare): the page still notices by itself
+        }
+    }
+
     private void showOffline() {
+        offlineShown = true;
         hideLoading();
         web.loadData(
                 "<html><body style='background:#0e0b1f;color:#aaa3c9;font-family:sans-serif;" +
                         "display:flex;align-items:center;justify-content:center;height:100vh;margin:0;text-align:center'>" +
                         "<div><div style='font-size:56px'>📡</div><h2 style='color:#f6f4ff'>Can't reach TMC Chatz</h2>" +
-                        "<p>Check your connection.</p></div></body></html>",
+                        "<p>Check your connection. TMC Chatz reconnects by itself when you're back online.</p></div></body></html>",
                 "text/html; charset=utf-8", "utf-8");
         if (errorDialog != null && errorDialog.isShowing()) return;
         errorDialog = new AlertDialog.Builder(this)
                 .setTitle("Can't connect")
-                .setMessage("TMC Chatz couldn't load. Check your internet, or change the server address.")
-                .setPositiveButton("Retry", (d, w) -> web.loadUrl(baseUrl))
+                .setMessage("TMC Chatz couldn't load. Check your internet, or change the server address. It'll reconnect by itself as soon as you're back online.")
+                .setPositiveButton("Retry", (d, w) -> { offlineShown = false; web.loadUrl(baseUrl); })
                 .setNeutralButton("Change address", (d, w) -> askForAddress(true))
                 .setCancelable(false)
                 .show();
@@ -1095,6 +1136,10 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (netCallback != null) {
+            try { getSystemService(ConnectivityManager.class).unregisterNetworkCallback(netCallback); } catch (RuntimeException ignored) { }
+            netCallback = null;
+        }
         if (inCall) endCallMode();
         if (web != null) {
             ((ViewGroup) web.getParent()).removeView(web);
