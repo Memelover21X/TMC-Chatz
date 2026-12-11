@@ -1,8 +1,8 @@
 {
   "name": "tmc-chatz-desktop",
   "productName": "TMC Chatz",
-  "version": "2.1.0",
-  "codename": "Offline Ready",
+  "version": "2.2.0",
+  "codename": "Tunes",
   "description": "TMC Chatz for Windows",
   "main": "main.js",
   "private": true,

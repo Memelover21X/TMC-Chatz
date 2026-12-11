@@ -33,12 +33,17 @@ contextBridge.exposeInMainWorld("TMCApp", {
   focusWindow: () => ipcRenderer.invoke("tmc:focus"),
   /** {visible, minimized, focused} for App Lock */
   windowState: () => ipcRenderer.sendSync("tmc:window-state"),
+  /** Tunes: what's playing, for the tray menu (Play / Pause, Next, Stop) */
+  musicState: (playing, title) => ipcRenderer.send("tmc:music", { playing: !!playing, title: String(title || "") }),
   /** the answer to an update offer the app asked the page to show: "update" | "later" | "skip" */
   updateChoice: (id, choice) => ipcRenderer.send("tmc:update-choice", String(id), String(choice)),
 });
 
 // the game you're playing changed (game detection)
 ipcRenderer.on("tmc:activity", (_e, activity) => window.dispatchEvent(new CustomEvent("tmc-activity", { detail: JSON.stringify(activity) })));
+
+// Tunes controls from the tray menu
+ipcRenderer.on("tmc:music-command", (_e, cmd) => window.dispatchEvent(new CustomEvent("tmc-music", { detail: String(cmd) })));
 
 // the global mute shortcut (Ctrl+Shift+M)
 ipcRenderer.on("tmc:toggle-mute", () => window.dispatchEvent(new Event("tmc-toggle-mute")));

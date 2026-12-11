@@ -48,6 +48,9 @@ let quitting = false;
 let unread = 0;
 
 const fromChat = (url) => { try { return new URL(url).origin === CHAT_ORIGIN; } catch { return false; } };
+const isSpotify = (url) => { try { const u = new URL(url); return u.protocol === "https:" && (u.hostname === "spotify.com" || u.hostname.endsWith(".spotify.com")); } catch { return false; } };
+// Tunes: what's playing (for the tray menu)
+let music = { playing: false, title: "" };
 const isWebLink = (url) => /^https?:\/\//i.test(url) || /^mailto:/i.test(url);
 
 function showWindow() {
@@ -128,6 +131,8 @@ function createWindow() {
   });
   win.webContents.on("will-navigate", (e, url) => {
     if (fromChat(url)) return;
+    // connecting Spotify in Tunes: its sign-in pages open in the window, then come back to the chat
+    if (isSpotify(url)) return;
     e.preventDefault();
     if (isWebLink(url)) shell.openExternal(url);
   });
@@ -233,6 +238,11 @@ function setUpBridge() {
     win.focus(); // (not "always on top": that can hide Windows Hello's own prompt behind the app)
     return true;
   });
+  ipcMain.on("tmc:music", (e, state) => {
+    if (!trusted(e) || !state || typeof state !== "object") return;
+    music = { playing: !!state.playing, title: String(state.title || "").slice(0, 120) };
+    buildTrayMenu();
+  });
   ipcMain.on("tmc:theme", (e, theme) => {
     if (!trusted(e)) return;
     // matches the Windows title bar to the app's theme
@@ -321,9 +331,18 @@ function setAutostart(on) {
 
 function buildTrayMenu() {
   if (!tray) return;
+  const musicCmd = (cmd) => win?.webContents.send("tmc:music-command", cmd);
+  tray.setToolTip(music.title ? `TMC Chatz · ${music.playing ? "Playing" : "Paused"}: ${music.title}` : "TMC Chatz");
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: "Open TMC Chatz", click: showWindow },
     { type: "separator" },
+    ...(music.title ? [
+      { label: `🎵 ${music.title.length > 40 ? music.title.slice(0, 39) + "…" : music.title}`, enabled: false },
+      { label: music.playing ? "Pause" : "Play", click: () => musicCmd("toggle") },
+      { label: "Next Track", click: () => musicCmd("next") },
+      { label: "Stop", click: () => musicCmd("stop") },
+      { type: "separator" },
+    ] : []),
     { label: "Notifications", type: "checkbox", checked: settings.notify, click: (i) => { settings.notify = i.checked; saveSettings(); } },
     { label: "Start with Windows", type: "checkbox", checked: app.getLoginItemSettings().openAtLogin, click: (i) => setAutostart(i.checked) },
     { label: "Check for Updates", click: () => checkForUpdates(true) },

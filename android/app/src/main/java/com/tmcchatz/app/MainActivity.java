@@ -93,6 +93,8 @@ public class MainActivity extends Activity {
     private static final int UNLOCK_REQUEST = 45;
     private PermissionRequest pendingMedia; // the page asked for camera/mic while Android asks the user
     private boolean inCall = false;
+    // 5.2.0: Tunes is playing, so keep the page (and its music) running in the background
+    private boolean musicPlaying = false;
 
     private WebView web;
     private ValueCallback<Uri[]> fileCallback;
@@ -259,6 +261,26 @@ public class MainActivity extends Activity {
                     } catch (Exception ignored) {
                         // the call still works while the app is open
                     }
+                }
+            });
+        }
+
+        /** Tunes started or stopped playing: keep going in the background, with a notification */
+        @JavascriptInterface
+        public void musicState(boolean playing, String title) {
+            runOnUiThread(() -> {
+                musicPlaying = playing;
+                try {
+                    if (playing) {
+                        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                            requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, NOTIFY_REQUEST);
+                        }
+                        startForegroundService(new Intent(MainActivity.this, MusicService.class).putExtra("title", title == null ? "" : title));
+                    } else {
+                        stopService(new Intent(MainActivity.this, MusicService.class));
+                    }
+                } catch (Exception ignored) {
+                    // the music still plays while the app is open
                 }
             });
         }
@@ -670,6 +692,9 @@ public class MainActivity extends Activity {
                 Uri url = req.getUrl();
                 Uri base = Uri.parse(baseUrl == null ? "" : baseUrl);
                 if (url.getHost() != null && url.getHost().equalsIgnoreCase(base.getHost())) return false;
+                // connecting Spotify in Tunes: its sign-in pages open here, then come back to the chat
+                String host = url.getHost() == null ? "" : url.getHost().toLowerCase();
+                if (host.equals("spotify.com") || host.endsWith(".spotify.com")) return false;
                 // links to other sites open in the normal browser
                 try {
                     startActivity(new Intent(Intent.ACTION_VIEW, url));
@@ -1123,7 +1148,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         // during a call the page keeps running in the background (audio keeps flowing)
-        if (!inCall) web.onPause();
+        if (!inCall && !musicPlaying) web.onPause();
         CookieManager.getInstance().flush();
         super.onPause();
     }
@@ -1136,6 +1161,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (musicPlaying) stopService(new Intent(this, MusicService.class));
         if (netCallback != null) {
             try { getSystemService(ConnectivityManager.class).unregisterNetworkCallback(netCallback); } catch (RuntimeException ignored) { }
             netCallback = null;

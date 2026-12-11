@@ -1,6 +1,23 @@
 {
   "releases": [
     {
+      "id": "2026-12-11-tunes",
+      "name": "Tunes",
+      "date": "11 December 2026",
+      "items": [
+        "New: Tunes, a music player that keeps playing while you chat. Find it in the dock (🎵) on computers, and in the Me tab's bar on phones (where Alerts was)",
+        "Add music files from your device: they're kept in TMC Chatz on that device, so they're there next time (even offline)",
+        "Paste a link to play it: an MP3 or radio stream, a YouTube video, or a Spotify song (in Spotify's own player)",
+        "Connect Spotify to see what's playing on any of your devices, play, pause, skip, and search for songs to play (controlling needs Spotify Premium)",
+        "Shuffle, repeat, volume, a mini player in the sidebar, and media keys",
+        "Your status shows \"Listening to …\" while you play something (turn it off in Tunes)",
+        "Android 5.2.0: music keeps playing when you switch apps or lock your phone, with a notification, and Spotify's sign-in opens inside the app",
+        "Windows 2.2.0: Play / Pause, Next and Stop in the tray menu, and Spotify's sign-in opens in the app"
+      ],
+      "android": "5.2.0",
+      "windows": "2.2.0"
+    },
+    {
       "id": "2026-12-11-timeout-over",
       "name": "Timeout Over",
       "date": "11 December 2026",

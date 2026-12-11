@@ -2190,6 +2190,8 @@ export class Hub extends DurableObject {
         inviteRequired: !!this.env.INVITE_CODE, featureVersion: this.featureVersion(), gifSearch: !!this.env.GIPHY_API_KEY,
         turboPaid: this.stripeReady(), turboPrice: this.env.TURBO_PRICE_LABEL || null,
         turboGift: this.giftReady(), turboGiftPrice: this.env.TURBO_GIFT_PRICE_LABEL || null,
+        // Tunes: connecting Spotify needs a Spotify app's client ID (public, not a secret; see README)
+        spotifyClientId: /^[0-9a-f]{32}$/i.test(this.env.SPOTIFY_CLIENT_ID || "") ? this.env.SPOTIFY_CLIENT_ID : null,
       });
     }
     if (path === "/api/register" && method === "POST") return this.register(await readJson(req));

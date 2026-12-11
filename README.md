@@ -290,6 +290,28 @@ curl -X POST -H "content-type: application/json" -d '{"content": "Build passed �
 
 The URL is shown once, when it's made. If it leaks, press **New URL** and the old one stops working. Each webhook can post 30 messages a minute. Add `?wait=true` to get the posted message back as JSON.
 
+## Tunes and Spotify (optional)
+
+Tunes (the music player) works with no setup: people add music files from their device (kept on that
+device), or paste links to MP3s / radio streams, YouTube videos or Spotify songs (Spotify links play in
+Spotify's own player: 30-second previews unless you're signed in to Spotify there).
+
+To let people **connect their Spotify account** (see what's playing, play / pause / skip, search and play
+songs; controlling needs Spotify Premium):
+
+1. Go to [developer.spotify.com/dashboard](https://developer.spotify.com/dashboard) → **Create app**.
+2. **Redirect URI**: your chat's address with a slash at the end, exactly, e.g. `https://chats.example.com/`.
+   Tick **Web API**, then save.
+3. Copy the app's **Client ID** (32 letters and numbers; it isn't a secret).
+4. Cloudflare dashboard → your Worker → **Settings → Variables and Secrets** → add `SPOTIFY_CLIENT_ID`
+   with that value, then deploy.
+5. While the Spotify app is in "Development mode", add each person who'll connect under
+   **User Management** in the Spotify dashboard (Spotify's rule, up to 25 people), or ask Spotify for an
+   extension to open it to everyone.
+
+Signing in to Spotify with Google or Facebook doesn't work inside the Android app (Google blocks sign-in
+inside apps): use your Spotify email and password there.
+
 ## GIF search (optional)
 
 The GIF tab in the emoji picker uses GIPHY (Google shut down Tenor's API in June 2026). Get a free key:

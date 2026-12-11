@@ -267,7 +267,7 @@
     if (isServerChannel(channel)) return isStaff(serverOfChannel(channel)) || amAdmin();
     return isDm(channel) || isGroup(channel);
   }
-  const validChannel = (c) => c === GLOBAL || c === "friends" || c === "home" || (isDm(c) && c.split(":").includes(S.me?.id)) ||
+  const validChannel = (c) => c === GLOBAL || c === "friends" || c === "home" || c === "tunes" || (isDm(c) && c.split(":").includes(S.me?.id)) ||
     (typeof c === "string" && ((c.startsWith("g:") && S.groups.has(c.slice(2))) || (c.startsWith("ch:") && !!serverOfChannel(c)) ||
       (c.startsWith("t:") && S.threads.has(c) && validChannel(threadBase(c)))));
 
@@ -790,6 +790,10 @@
       clear: () => tx("readwrite", (st) => st.clear()).catch(() => {}),
     };
   })();
+  // a page from an older copy (mid-update) may be missing newer screens: add them so nothing breaks
+  for (const [id, cls] of [["forum-view", "forum-view"], ["home-view", "home-view"], ["tunes-view", "tunes-view"]]) {
+    if (!document.getElementById(id)) $("#messages")?.after(h("div", { id, class: `${cls} hidden` }));
+  }
   S.live = false; // connected and up to date (not just showing saved chats)
   S.everShown = false; // something's on screen (so a lost connection shows a banner, not the loading screen)
   S.outbox = [];
@@ -1400,7 +1404,7 @@
   /** tell the server you've read a chat (at most every 2s per chat) */
   const readTimers = new Map();
   function markRead(channel) {
-    if (!channel || channel === "friends" || channel === "home" || readTimers.has(channel)) return;
+    if (!channel || channel === "friends" || channel === "home" || channel === "tunes" || readTimers.has(channel)) return;
     send({ type: "read", channel });
     readTimers.set(channel, setTimeout(() => readTimers.delete(channel), 2000));
   }
@@ -1413,7 +1417,7 @@
   }
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) {
-      if (S.me && S.channel !== "friends" && S.channel !== "home" && !isVoiceChannel(S.channel)) markRead(S.channel);
+      if (S.me && S.channel !== "friends" && S.channel !== "home" && S.channel !== "tunes" && !isVoiceChannel(S.channel)) markRead(S.channel);
       away = 0;
       document.title = `#${S.channel} · TMC Chatz`;
     }
@@ -1554,6 +1558,9 @@
         h("ul", { class: "channel-list home-list" },
           h("li", { class: S.channel === "home" ? "active" : "", onclick: () => openChannel("home") },
             h("span", { class: "ch-hash" }, ic("home")), h("span", { class: "ch-name", text: "Home" })),
+          h("li", { class: S.channel === "tunes" ? "active" : "", onclick: () => openChannel("tunes") },
+            h("span", { class: "ch-hash" }, ic("music")), h("span", { class: "ch-name", text: "Tunes" }),
+            T.current && T.playing ? h("span", { class: "tn-eq", "aria-hidden": "true" }, h("i"), h("i"), h("i")) : null),
           h("li", { class: S.channel === "friends" ? "active" : "", onclick: () => openFriends() },
             h("span", { class: "ch-hash" }, ic("users")), h("span", { class: "ch-name", text: "Friends" }),
             incoming ? h("span", { class: "badge", text: incoming }) : null),
@@ -1726,6 +1733,7 @@
     if (isThread(c)) return S.threads.get(c)?.name || "Thread";
     if (c === "friends") return "Friends";
     if (c === "home") return "Home";
+    if (c === "tunes") return "Tunes";
     if (isDm(c)) return nameOf(userOf(dmPartner(c)));
     if (isGroup(c)) return groupOfChannel(c) ? groupName(groupOfChannel(c)) : "Group";
     if (isServerChannel(c)) return serverOfChannel(c)?.channels.find((x) => x.key === c)?.name || "channel";
@@ -1781,7 +1789,7 @@
         menuBtn.onclick = (e) => { e.stopPropagation(); groupMenu(g, menuBtn); };
       }
     } else {
-      fill(icon, c === "friends" ? ic("users") : c === "home" ? ic("home") : c === GLOBAL || isServerChannel(c)
+      fill(icon, c === "friends" ? ic("users") : c === "home" ? ic("home") : c === "tunes" ? ic("music") : c === GLOBAL || isServerChannel(c)
         ? glyphEl(c, isVoiceChannel(c) ? "voice" : isForumChannel(c) ? "forum" : "text") : ic("hash"));
       if (c === GLOBAL) topic = S.channels.find((x) => x.name === GLOBAL)?.topic || "";
       if (isServerChannel(c)) {
@@ -1817,12 +1825,12 @@
     renderVoiceButtons();
     renderSlowmode();
     renderScheduledBar();
-    const textChat = c !== "friends" && c !== "home" && !isVoiceChannel(c) && validChannel(c);
+    const textChat = c !== "friends" && c !== "home" && c !== "tunes" && !isVoiceChannel(c) && validChannel(c);
     for (const id of ["#search-btn", "#pins-btn", "#mute-chat-btn"]) $(id).classList.toggle("hidden", !textChat);
     fill($("#mute-chat-btn"), ic(isMuted(c) ? "bell-off" : "bell"));
     $("#mute-chat-btn").title = isMuted(c) ? "Unmute" : "Mute";
     renderJumpBar();
-    const prefix = isDm(c) ? "@" : c === "friends" || c === "home" || isGroup(c) ? "" : "#";
+    const prefix = isDm(c) ? "@" : c === "friends" || c === "home" || c === "tunes" || isGroup(c) ? "" : "#";
     if (!document.hidden) document.title = `${prefix}${channelTitle()} · TMC Chatz`;
   }
 
@@ -1833,8 +1841,10 @@
     if (!validChannel(name)) name = "friends";
     if (name === "friends") return openFriends();
     if (name === "home") return openHome();
+    if (name === "tunes") return openTunes();
     $("#friends-view").classList.add("hidden");
     $("#home-view").classList.add("hidden");
+    $("#tunes-view").classList.add("hidden");
     $("#forum-view").classList.add("hidden");
     S.lastIn.set(spaceOf(name), name);
     if (isVoiceChannel(name)) {
@@ -2647,6 +2657,426 @@
     show(0);
   }
 
+  // =====================================================================
+  // Tunes: a music player that keeps playing while you chat.
+  //  - your own files (kept on this device, in IndexedDB)
+  //  - links: audio files / streams, YouTube, Spotify (Spotify's own player)
+  //  - Spotify: connect your account to see what's playing and control it
+  // =====================================================================
+  const tunesDB = (() => {
+    let dbp = null;
+    const open = () => (dbp ||= new Promise((res, rej) => {
+      const r = indexedDB.open("tmc-tunes", 1);
+      r.onupgradeneeded = () => r.result.createObjectStore("tracks", { keyPath: "id" });
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error);
+    }));
+    const tx = async (mode, fn) => {
+      const db = await open();
+      return new Promise((res, rej) => {
+        const t = db.transaction("tracks", mode);
+        const req = fn(t.objectStore("tracks"));
+        t.oncomplete = () => res(req?.result);
+        t.onerror = () => rej(t.error);
+      });
+    };
+    return {
+      all: () => tx("readonly", (st) => st.getAll()).catch(() => []),
+      put: (v) => tx("readwrite", (st) => st.put(v)),
+      del: (id) => tx("readwrite", (st) => st.delete(id)).catch(() => {}),
+    };
+  })();
+  const AUDIO_EXT = /\.(mp3|m4a|aac|ogg|oga|opus|wav|flac|webm|weba)$/i;
+  const T = {
+    tracks: [], loaded: false, current: null, playing: false, mode: null, tab: "library",
+    shuffle: localStorage.getItem("tmc-tunes-shuffle") === "on", repeat: localStorage.getItem("tmc-tunes-repeat") || "off",
+    objectUrl: null, embed: null, sp: null, spTimer: 0, spSearch: [], spError: "",
+  };
+  const tunesAudio = new Audio();
+  tunesAudio.preload = "metadata";
+  tunesAudio.volume = Math.min(1, Math.max(0, Number(localStorage.getItem("tmc-tunes-volume") ?? 0.8)));
+  const shareListening = () => localStorage.getItem("tmc-tunes-status") !== "off";
+  const tunesUid = () => `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
+  const fmtTime = (s) => (Number.isFinite(s) && s >= 0 ? `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}` : "0:00");
+
+  async function loadTunes() {
+    if (T.loaded) return;
+    T.tracks = (await tunesDB.all()).sort((a, b) => (a.order ?? a.added) - (b.order ?? b.added));
+    T.loaded = true;
+  }
+  function spotifyLink(url) {
+    const m = String(url).match(/open\.spotify\.com\/(?:intl-[a-z]+\/)?(track|album|playlist|episode|show|artist)\/([A-Za-z0-9]{10,40})/);
+    return m ? { type: m[1], id: m[2] } : null;
+  }
+  async function addTuneFiles(files) {
+    const list = [...files].filter((f) => /^audio\//.test(f.type) || AUDIO_EXT.test(f.name));
+    if (!list.length) return toast("those aren't music files (try MP3, M4A, OGG, WAV or FLAC)");
+    let added = 0;
+    for (const f of list) {
+      const t = { id: tunesUid(), kind: "file", title: f.name.replace(/\.[^.]+$/, "").replace(/[_]+/g, " ").trim() || "Untitled", source: "On this device", blob: f, size: f.size, type: f.type || "audio/mpeg", added: Date.now() };
+      try { await tunesDB.put(t); T.tracks.push(t); added++; }
+      catch { toast("there's no more room on this device for music"); break; }
+    }
+    if (added) toast(`added ${added} track${added === 1 ? "" : "s"} 🎵`);
+    renderTunes();
+  }
+  async function addTuneLink(raw) {
+    const url = String(raw || "").trim();
+    if (!/^https:\/\/\S+$/i.test(url)) return toast("paste a link that starts with https://");
+    let host = "";
+    try { host = new URL(url).hostname.replace(/^www\./, ""); } catch { return toast("that isn't a link"); }
+    // only real YouTube / Spotify addresses (an MP3 at …/live/… isn't a YouTube live stream)
+    const yt = /(^|\.)(youtube\.com|youtu\.be|youtube-nocookie\.com)$/i.test(host) ? youtubeId(url) : null;
+    const sp = /(^|\.)spotify\.com$/i.test(host) ? spotifyLink(url) : null;
+    const name = decodeURIComponent(url.split(/[?#]/)[0].split("/").pop() || "").replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim();
+    const t = yt ? { kind: "youtube", ytId: yt, title: "YouTube video", source: "YouTube" }
+      : sp ? { kind: "spotify", sp, title: `Spotify ${sp.type}`, source: "Spotify" }
+      : { kind: "url", title: name || host, source: host };
+    Object.assign(t, { id: tunesUid(), url, added: Date.now() });
+    await tunesDB.put(t);
+    T.tracks.push(t);
+    toast("added to your Tunes 🎵");
+    playTune(t);
+  }
+  async function removeTune(t) {
+    if (T.current?.id === t.id) stopTunes();
+    T.tracks = T.tracks.filter((x) => x.id !== t.id);
+    await tunesDB.del(t.id);
+    renderTunes();
+  }
+
+  // ---------- playing ----------
+  function setListening(on) {
+    if (!shareListening() || !S.me) return;
+    const manual = S.me.activity && !S.me.activity.auto && S.me.activity.type !== "listening";
+    if (manual) return; // don't replace a status you set yourself
+    if (on && T.current) send({ type: "set_activity", activity: { type: "listening", name: T.current.title.slice(0, 60), details: T.current.source === "On this device" ? "on TMC Tunes" : T.current.source, auto: true }, auto: true });
+    else send({ type: "set_activity", activity: null, auto: true });
+  }
+  function tunesChanged() {
+    renderTunesMini();
+    if (S.channel === "tunes") renderTunes();
+    // phone / keyboard media keys, and the lock screen where the browser supports it
+    if ("mediaSession" in navigator) {
+      try {
+        navigator.mediaSession.metadata = T.current ? new MediaMetadata({ title: T.current.title, artist: T.current.artist || T.current.source || "TMC Tunes", album: "TMC Tunes",
+          artwork: [{ src: "/icons/icon-192.png", sizes: "192x192", type: "image/png" }] }) : null;
+        navigator.mediaSession.playbackState = T.current ? (T.playing ? "playing" : "paused") : "none";
+      } catch { /* not supported */ }
+    }
+    safe(() => window.TMCApp?.musicState?.(!!(T.current && T.playing), T.current ? T.current.title : ""));
+  }
+  function stopEmbed() {
+    T.embed = null;
+    $$(".tunes-embed iframe").forEach((f) => f.remove());
+  }
+  function playTune(t) {
+    if (!t) return;
+    tunesAudio.pause();
+    stopEmbed();
+    if (T.objectUrl) { URL.revokeObjectURL(T.objectUrl); T.objectUrl = null; }
+    T.current = t;
+    if (t.kind === "file" || t.kind === "url") {
+      T.mode = "audio";
+      if (t.kind === "file") T.objectUrl = URL.createObjectURL(t.blob);
+      tunesAudio.src = t.kind === "file" ? T.objectUrl : t.url;
+      tunesAudio.play().then(() => { T.playing = true; setListening(true); tunesChanged(); })
+        .catch((e) => { T.playing = false; tunesChanged(); if (e?.name !== "AbortError") toast(t.kind === "url" ? "that link can't be played here (it needs to be a direct link to an audio file or stream)" : "that file can't be played on this device"); });
+    } else {
+      // YouTube and Spotify play in their own player, shown in Tunes
+      T.mode = t.kind;
+      T.embed = t.kind === "youtube"
+        ? `https://www.youtube-nocookie.com/embed/${t.ytId}?autoplay=1&enablejsapi=1&playsinline=1&origin=${encodeURIComponent(location.origin)}`
+        : `https://open.spotify.com/embed/${t.sp.type}/${t.sp.id}?utm_source=tmc`;
+      T.playing = true;
+      setListening(true);
+      if (S.channel !== "tunes") openChannel("tunes");
+    }
+    tunesChanged();
+  }
+  function toggleTunes() {
+    if (!T.current) return T.tracks.length ? playTune(T.shuffle ? T.tracks[Math.floor(Math.random() * T.tracks.length)] : T.tracks[0]) : openChannel("tunes");
+    if (T.mode === "youtube") return tunesYt(T.playing ? "pauseVideo" : "playVideo");
+    if (T.mode !== "audio") return openChannel("tunes"); // Spotify's player has its own buttons
+    if (tunesAudio.paused) tunesAudio.play().catch(() => {}); else tunesAudio.pause();
+  }
+  function stepTunes(dir) {
+    if (!T.tracks.length) return;
+    if (dir < 0 && T.mode === "audio" && tunesAudio.currentTime > 3) { tunesAudio.currentTime = 0; return; }
+    const i = T.tracks.findIndex((x) => x.id === T.current?.id);
+    let j = T.shuffle && T.tracks.length > 1 ? (() => { let r; do r = Math.floor(Math.random() * T.tracks.length); while (r === i); return r; })() : i + dir;
+    if (j >= T.tracks.length) { if (T.repeat === "all") j = 0; else return stopTunes(); }
+    if (j < 0) j = T.tracks.length - 1;
+    playTune(T.tracks[j]);
+  }
+  function stopTunes() {
+    tunesAudio.pause();
+    tunesAudio.removeAttribute("src");
+    stopEmbed();
+    if (T.objectUrl) { URL.revokeObjectURL(T.objectUrl); T.objectUrl = null; }
+    T.current = null;
+    T.playing = false;
+    T.mode = null;
+    setListening(false);
+    tunesChanged();
+  }
+  tunesAudio.addEventListener("play", () => { T.playing = true; setListening(true); tunesChanged(); });
+  tunesAudio.addEventListener("pause", () => { T.playing = false; tunesChanged(); });
+  tunesAudio.addEventListener("ended", () => (T.repeat === "one" ? (tunesAudio.currentTime = 0, tunesAudio.play().catch(() => {})) : stepTunes(1)));
+  tunesAudio.addEventListener("timeupdate", () => {
+    const bar = $("#tunes-seek");
+    if (bar && !bar.matches(":active")) { bar.max = tunesAudio.duration || 0; bar.value = tunesAudio.currentTime; }
+    const a = $("#tunes-time-a"), z = $("#tunes-time-z");
+    if (a) a.textContent = fmtTime(tunesAudio.currentTime);
+    if (z) z.textContent = fmtTime(tunesAudio.duration);
+    const mini = $("#tunes-mini .tm-progress i");
+    if (mini) mini.style.width = `${tunesAudio.duration ? (tunesAudio.currentTime / tunesAudio.duration) * 100 : 0}%`;
+  });
+  // YouTube's player tells us when a video ends (so the next track starts)
+  function tunesYt(func) {
+    const f = $(".tunes-embed iframe[data-kind=youtube]");
+    f?.contentWindow?.postMessage(JSON.stringify({ event: "command", func, args: [] }), "https://www.youtube-nocookie.com");
+  }
+  window.addEventListener("message", (e) => {
+    if (e.origin !== "https://www.youtube-nocookie.com" || T.mode !== "youtube") return;
+    let d;
+    try { d = typeof e.data === "string" ? JSON.parse(e.data) : e.data; } catch { return; }
+    const st = d?.info?.playerState;
+    if (d?.info?.videoData?.title && T.current?.kind === "youtube" && T.current.title === "YouTube video") {
+      T.current.title = d.info.videoData.title.slice(0, 120);
+      if (d.info.videoData.author) T.current.artist = d.info.videoData.author;
+      tunesDB.put(T.current).catch(() => {});
+      setListening(true);
+      tunesChanged();
+    }
+    if (st === 0) T.repeat === "one" ? tunesYt("playVideo") : stepTunes(1);
+    else if (st === 1 && !T.playing) { T.playing = true; tunesChanged(); }
+    else if (st === 2 && T.playing) { T.playing = false; tunesChanged(); }
+  });
+  if ("mediaSession" in navigator) {
+    for (const [action, fn] of [["play", () => toggleTunes()], ["pause", () => toggleTunes()], ["nexttrack", () => stepTunes(1)], ["previoustrack", () => stepTunes(-1)], ["stop", () => stopTunes()]]) {
+      try { navigator.mediaSession.setActionHandler(action, fn); } catch { /* not supported */ }
+    }
+  }
+  // the apps' own controls (Windows tray menu)
+  window.addEventListener("tmc-music", (e) => {
+    const cmd = e.detail;
+    if (cmd === "toggle") toggleTunes(); else if (cmd === "next") stepTunes(1); else if (cmd === "prev") stepTunes(-1); else if (cmd === "stop") stopTunes();
+  });
+
+  // ---------- Spotify: connect your account (PKCE: no secret needed), then see and control what's playing ----------
+  const spStore = () => { try { return JSON.parse(localStorage.getItem("tmc-spotify") || "null"); } catch { return null; } };
+  const spSave = (v) => (v ? localStorage.setItem("tmc-spotify", JSON.stringify(v)) : localStorage.removeItem("tmc-spotify"));
+  const b64url = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  async function spotifyConnect() {
+    if (!S.spotifyClientId) return toast("Spotify isn't set up on this TMC Chatz yet: ask the admin");
+    const verifier = b64url(crypto.getRandomValues(new Uint8Array(48)));
+    const challenge = b64url(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)));
+    const state = `tmc-spotify-${b64url(crypto.getRandomValues(new Uint8Array(9)))}`;
+    localStorage.setItem("tmc-spotify-pkce", JSON.stringify({ verifier, state }));
+    const q = new URLSearchParams({ client_id: S.spotifyClientId, response_type: "code", redirect_uri: `${location.origin}/`, code_challenge_method: "S256", code_challenge: challenge, state,
+      scope: "user-read-playback-state user-modify-playback-state user-read-currently-playing" });
+    location.href = `https://accounts.spotify.com/authorize?${q}`;
+  }
+  async function spotifyToken(body) {
+    const r = await fetch("https://accounts.spotify.com/api/token", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ client_id: S.spotifyClientId, ...body }) });
+    if (!r.ok) throw new Error("Spotify said no");
+    const t = await r.json();
+    const old = spStore();
+    spSave({ access: t.access_token, refresh: t.refresh_token || old?.refresh, expires: Date.now() + (t.expires_in - 60) * 1000 });
+  }
+  /** back from Spotify's sign-in page: finish connecting */
+  async function spotifyCallback() {
+    const q = new URLSearchParams(location.search);
+    const pk = (() => { try { return JSON.parse(localStorage.getItem("tmc-spotify-pkce") || "null"); } catch { return null; } })();
+    if (!q.get("state")?.startsWith("tmc-spotify")) return false;
+    history.replaceState(null, "", `${location.pathname}#tunes`);
+    localStorage.removeItem("tmc-spotify-pkce");
+    if (q.get("error") || !pk || pk.state !== q.get("state")) { setTimeout(() => toast("Spotify wasn't connected"), 1200); return true; }
+    try {
+      await spotifyToken({ grant_type: "authorization_code", code: q.get("code"), redirect_uri: `${location.origin}/`, code_verifier: pk.verifier });
+      T.tab = "spotify";
+      setTimeout(() => toast("Spotify connected 🎧"), 1200);
+    } catch { setTimeout(() => toast("Spotify wasn't connected, try again"), 1200); }
+    return true;
+  }
+  async function spApi(path, opts = {}) {
+    let a = spStore();
+    if (!a) return null;
+    if (Date.now() > a.expires) {
+      try { await spotifyToken({ grant_type: "refresh_token", refresh_token: a.refresh }); a = spStore(); }
+      catch { spSave(null); T.sp = null; renderTunes(); return null; }
+    }
+    const r = await fetch(`https://api.spotify.com/v1${path}`, { ...opts, headers: { authorization: `Bearer ${a.access}`, ...(opts.body ? { "content-type": "application/json" } : {}) } });
+    if (r.status === 401) { spSave({ ...a, expires: 0 }); return null; }
+    if (r.status === 403) { T.spError = "Controlling Spotify from here needs Spotify Premium. You can still see what's playing."; renderTunes(); return null; }
+    if (r.status === 404) { T.spError = "Open Spotify on one of your devices first, then try again."; renderTunes(); return null; }
+    T.spError = "";
+    return r.status === 204 || !r.headers.get("content-type")?.includes("json") ? {} : r.json();
+  }
+  async function spotifyPoll() {
+    clearTimeout(T.spTimer);
+    if (!spStore() || S.channel !== "tunes" || document.hidden) return;
+    const st = await spApi("/me/player?additional_types=episode").catch(() => null);
+    T.sp = st && st.item ? st : st ? { idle: true } : T.sp;
+    if (T.tab === "spotify") renderTunes();
+    // "Listening to … on Spotify" while Tunes is open
+    if (st?.is_playing && st.item && shareListening() && !(T.current && T.playing) && !(S.me?.activity && !S.me.activity.auto && S.me.activity.type !== "listening")) {
+      send({ type: "set_activity", activity: { type: "listening", name: st.item.name.slice(0, 60), details: `${(st.item.artists || []).map((x) => x.name).join(", ")} · Spotify`.slice(0, 100), auto: true }, auto: true });
+    }
+    T.spTimer = setTimeout(spotifyPoll, 5000);
+  }
+  const spDo = async (path, method = "POST", body) => { await spApi(path, { method, ...(body ? { body: JSON.stringify(body) } : {}) }); setTimeout(spotifyPoll, 400); };
+
+  // ---------- the Tunes page ----------
+  function openTunes() {
+    if (isMobile() && !openingQuietly) setMobileView("chat");
+    S.channel = "tunes";
+    S.lastIn.set("home", "tunes");
+    S.editing = null;
+    history.replaceState(null, "", "#tunes");
+    for (const sel of ["#messages", ".composer-wrap", "#friends-view", "#forum-view", "#home-view", "#call-stage"]) $(sel)?.classList.add("hidden");
+    $(".chat-main").classList.remove("with-call");
+    $("#tunes-view").classList.remove("hidden");
+    $("#sidebar").classList.remove("open");
+    updateScrim();
+    renderChannels();
+    renderMembers();
+    loadTunes().then(renderTunes);
+    spotifyPoll();
+  }
+  const tBtn = (icon, label, onclick, extra = "") => h("button", { class: `tn-btn ${extra}`, title: label, "aria-label": label, onclick }, ic(icon));
+  function tunesArt(t, size = "big") {
+    return h("div", { class: `tn-art ${size} k-${t?.kind || "none"}` }, ic(t?.kind === "youtube" ? "play" : t?.kind === "url" ? "link" : "music"));
+  }
+  function renderTunes() {
+    const view = $("#tunes-view");
+    if (!view || S.channel !== "tunes") return;
+    const t = T.current;
+    const pickFiles = () => {
+      $("#file-pick")?.remove();
+      const inp = h("input", { type: "file", id: "file-pick", class: "hidden", multiple: true, accept: "audio/*,.mp3,.m4a,.aac,.ogg,.opus,.wav,.flac,.webm" });
+      document.body.append(inp);
+      inp.addEventListener("change", () => { addTuneFiles(inp.files); inp.remove(); });
+      inp.click();
+    };
+    const linkIn = h("input", { class: "input", placeholder: "Paste a link: an MP3 or stream, YouTube or Spotify", "aria-label": "Music link" });
+    linkIn.addEventListener("keydown", (e) => { if (e.key === "Enter") { addTuneLink(linkIn.value); linkIn.value = ""; } });
+    // now playing
+    const embedBox = T.embed ? h("div", { class: `tunes-embed k-${T.mode}` }) : null;
+    if (embedBox) {
+      const f = h("iframe", { src: T.embed, title: t?.title || "Player", allow: "autoplay; encrypted-media; clipboard-write; fullscreen; picture-in-picture", loading: "eager", "data-kind": T.mode });
+      if (T.mode === "youtube") f.addEventListener("load", () => f.contentWindow?.postMessage(JSON.stringify({ event: "listening", id: 1 }), "https://www.youtube-nocookie.com"));
+      embedBox.append(f);
+    }
+    const seek = h("input", { type: "range", id: "tunes-seek", class: "tn-seek", min: 0, max: tunesAudio.duration || 0, step: "0.1", value: tunesAudio.currentTime || 0, "aria-label": "Position" });
+    seek.addEventListener("input", () => { tunesAudio.currentTime = Number(seek.value); });
+    const vol = h("input", { type: "range", class: "tn-vol", min: 0, max: 1, step: "0.01", value: tunesAudio.volume, "aria-label": "Volume" });
+    vol.addEventListener("input", () => { tunesAudio.volume = Number(vol.value); localStorage.setItem("tmc-tunes-volume", vol.value); });
+    const hero = h("section", { class: "tn-hero" + (t ? "" : " empty") },
+      embedBox || tunesArt(t),
+      h("div", { class: "tn-now" },
+        h("div", { class: "tn-kicker", text: t ? (T.playing ? "Now playing" : "Paused") : "Nothing playing" }),
+        h("h2", { class: "tn-title", text: t ? t.title : "Pick something to play" }),
+        h("div", { class: "tn-sub", text: t ? (t.artist ? `${t.artist} · ${t.source}` : t.source) : "Add music from your device, paste a link, or connect Spotify" }),
+        T.mode === "audio" || !t ? h("div", { class: "tn-seek-row" }, h("span", { id: "tunes-time-a", text: fmtTime(tunesAudio.currentTime) }), seek, h("span", { id: "tunes-time-z", text: fmtTime(tunesAudio.duration) })) : null,
+        h("div", { class: "tn-controls" },
+          tBtn("shuffle", T.shuffle ? "Shuffle: on" : "Shuffle: off", () => { T.shuffle = !T.shuffle; localStorage.setItem("tmc-tunes-shuffle", T.shuffle ? "on" : "off"); renderTunes(); }, T.shuffle ? "on" : ""),
+          tBtn("skip-back", "Previous", () => stepTunes(-1)),
+          h("button", { class: "tn-play", "aria-label": T.playing ? "Pause" : "Play", onclick: toggleTunes }, ic(T.playing ? "pause" : "play")),
+          tBtn("skip-forward", "Next", () => stepTunes(1)),
+          h("button", { class: `tn-btn tn-repeat ${T.repeat !== "off" ? "on" : ""}`, title: `Repeat: ${T.repeat === "one" ? "this track" : T.repeat === "all" ? "everything" : "off"}`, "aria-label": "Repeat",
+            onclick: () => { T.repeat = T.repeat === "off" ? "all" : T.repeat === "all" ? "one" : "off"; localStorage.setItem("tmc-tunes-repeat", T.repeat); renderTunes(); } },
+            ic("repeat"), T.repeat === "one" ? h("small", { text: "1" }) : null),
+          t ? tBtn("x", "Stop", stopTunes) : null),
+        T.mode === "audio" ? h("label", { class: "tn-vol-row" }, ic("volume"), vol) : null));
+    const tabs = h("div", { class: "segmented tn-tabs", role: "tablist" },
+      ...[["library", "Library"], ["spotify", "Spotify"]].map(([id, label]) => h("button", { role: "tab", class: T.tab === id ? "active" : "", "aria-selected": String(T.tab === id), onclick: () => { T.tab = id; renderTunes(); if (id === "spotify") spotifyPoll(); } }, label)));
+    let body;
+    if (T.tab === "library") {
+      body = h("section", { class: "tn-lib" },
+        h("div", { class: "tn-add" },
+          h("button", { class: "btn brand", onclick: pickFiles }, ic("plus"), "Add music from this device"),
+          h("div", { class: "tn-link" }, linkIn, h("button", { class: "btn", onclick: () => { addTuneLink(linkIn.value); linkIn.value = ""; } }, ic("play"), "Play link"))),
+        T.tracks.length
+          ? h("ol", { class: "tn-list" }, ...T.tracks.map((x) => h("li", { class: "tn-row" + (x.id === t?.id ? " current" : "") },
+            h("button", { class: "tn-row-main", onclick: () => playTune(x), "aria-label": `Play ${x.title}` },
+              tunesArt(x, "small"),
+              h("span", { class: "tn-row-text" }, h("b", { text: x.title }), h("small", { text: x.kind === "file" ? `On this device · ${fmtSize(x.size || 0)}` : x.source }))),
+            x.id === t?.id && T.playing ? h("span", { class: "tn-eq", "aria-hidden": "true" }, h("i"), h("i"), h("i")) : null,
+            tBtn("trash", `Remove ${x.title}`, () => removeTune(x), "tn-remove"))))
+          : h("div", { class: "tn-empty" }, ic("music"), h("b", { text: "Your Tunes are empty" }),
+            h("span", { text: "Add music files from this device (they stay here, even offline), or paste a link to an MP3, a radio stream, a YouTube video or a Spotify song." })),
+        h("label", { class: "toggle-row tn-share" },
+          h("div", {}, h("div", { class: "section-label", text: "Show what I'm listening to" }), h("p", { text: "Your status says \"Listening to …\" while something plays (not if you've set your own status)." })),
+          Object.assign(h("input", { type: "checkbox", class: "switch", checked: shareListening() }), { onchange: (e) => { localStorage.setItem("tmc-tunes-status", e.target.checked ? "on" : "off"); if (!e.target.checked) setListening(false); else if (T.playing) setListening(true); } })));
+    } else {
+      body = spotifyPanel();
+    }
+    fill(view,
+      h("div", { class: "hv-head" }, h("div", {}, h("div", { class: "hv-date", text: "TMC Tunes" }), h("h1", { text: "Tunes" })),
+        h("p", { class: "hint tn-intro", text: "Keeps playing while you chat. Media keys work too." })),
+      hero, tabs, body);
+  }
+  function spotifyPanel() {
+    const a = spStore();
+    if (!S.spotifyClientId || !a) {
+      return h("section", { class: "tn-spotify" },
+        h("div", { class: "tn-sp-card" }, h("div", { class: "tn-sp-logo", "aria-hidden": "true" }, ic("music")),
+          h("div", {}, h("b", { text: "Connect Spotify" }),
+            h("p", { text: S.spotifyClientId
+              ? "See what's playing on your Spotify and control it from here: play, pause, skip and search for songs. Controlling it needs Spotify Premium; seeing what's playing works on any account."
+              : "Connecting a Spotify account isn't set up on this TMC Chatz yet (the admin adds a Spotify app ID). You can still paste Spotify links in Library to play them in Spotify's own player." }),
+            S.spotifyClientId ? h("button", { class: "btn brand", onclick: spotifyConnect }, "Connect Spotify") : null)));
+    }
+    const st = T.sp;
+    const item = st?.item;
+    const art = item?.album?.images?.[1]?.url || item?.album?.images?.[0]?.url || item?.images?.[0]?.url;
+    const q = h("input", { class: "input", placeholder: "Search Spotify for a song", "aria-label": "Search Spotify" });
+    const search = async () => {
+      if (!q.value.trim()) return;
+      const r = await spApi(`/search?type=track&limit=8&q=${encodeURIComponent(q.value.trim())}`);
+      T.spSearch = r?.tracks?.items || [];
+      renderTunes();
+    };
+    q.addEventListener("keydown", (e) => e.key === "Enter" && search());
+    return h("section", { class: "tn-spotify" },
+      T.spError ? h("div", { class: "info-box" }, ic("info"), h("p", { text: T.spError })) : null,
+      h("div", { class: "tn-sp-now" },
+        art ? h("img", { class: "tn-sp-art", src: art, alt: "" }) : h("div", { class: "tn-art big k-spotify" }, ic("music")),
+        h("div", { class: "tn-now" },
+          h("div", { class: "tn-kicker", text: item ? (st.is_playing ? `Playing on ${st.device?.name || "Spotify"}` : "Paused on Spotify") : "Nothing playing on Spotify" }),
+          h("h2", { class: "tn-title", text: item ? item.name : "Play something in Spotify" }),
+          h("div", { class: "tn-sub", text: item ? (item.artists || []).map((x) => x.name).join(", ") || item.show?.name || "" : "Open Spotify on your phone, computer or speaker and it shows here" }),
+          item ? h("div", { class: "tn-sp-bar" }, h("i", { style: { width: `${Math.min(100, ((st.progress_ms || 0) / (item.duration_ms || 1)) * 100)}%` } })) : null,
+          h("div", { class: "tn-controls" },
+            tBtn("skip-back", "Previous", () => spDo("/me/player/previous")),
+            h("button", { class: "tn-play", "aria-label": st?.is_playing ? "Pause" : "Play", onclick: () => spDo(st?.is_playing ? "/me/player/pause" : "/me/player/play", "PUT") }, ic(st?.is_playing ? "pause" : "play")),
+            tBtn("skip-forward", "Next", () => spDo("/me/player/next")),
+            item?.external_urls?.spotify ? h("a", { class: "btn small-btn", href: item.external_urls.spotify, target: "_blank", rel: "noopener noreferrer" }, "Open in Spotify") : null))),
+      h("div", { class: "tn-link" }, q, h("button", { class: "btn", onclick: search }, ic("search"), "Search")),
+      T.spSearch.length ? h("ol", { class: "tn-list" }, ...T.spSearch.map((x) => h("li", { class: "tn-row" },
+        h("button", { class: "tn-row-main", onclick: () => spDo("/me/player/play", "PUT", { uris: [x.uri] }), "aria-label": `Play ${x.name} on Spotify` },
+          x.album?.images?.length ? h("img", { class: "tn-art small", src: x.album.images[x.album.images.length - 1].url, alt: "" }) : tunesArt(null, "small"),
+          h("span", { class: "tn-row-text" }, h("b", { text: x.name }), h("small", { text: (x.artists || []).map((y) => y.name).join(", ") }))),
+        h("a", { class: "tn-btn", href: x.external_urls?.spotify, target: "_blank", rel: "noopener noreferrer", title: "Open in Spotify", "aria-label": `Open ${x.name} in Spotify` }, ic("link"))))) : null,
+      h("button", { class: "btn link tn-disconnect", onclick: () => { spSave(null); T.sp = null; T.spSearch = []; renderTunes(); toast("Spotify disconnected"); } }, "Disconnect Spotify"));
+  }
+  // ---------- the mini player (bottom of the sidebar; above the tabs on phones) ----------
+  const tunesMini = h("div", { id: "tunes-mini", class: "tunes-mini hidden" });
+  $("#voice-panel")?.before(tunesMini);
+  function renderTunesMini() {
+    const t = T.current;
+    tunesMini.classList.toggle("hidden", !t);
+    if (!t) return;
+    fill(tunesMini,
+      h("div", { class: "tm-progress", "aria-hidden": "true" }, h("i")),
+      h("button", { class: "tm-open", onclick: () => openChannel("tunes"), "aria-label": `Open Tunes: ${t.title}` },
+        tunesArt(t, "small"), h("span", { class: "tm-text" }, h("b", { text: t.title }), h("small", { text: T.playing ? (t.artist || t.source) : "Paused" }))),
+      h("button", { class: "tn-btn", "aria-label": T.playing ? "Pause" : "Play", onclick: toggleTunes }, ic(T.playing ? "pause" : "play")),
+      h("button", { class: "tn-btn", "aria-label": "Next", onclick: () => stepTunes(1) }, ic("skip-forward")));
+  }
+
   // ---------- Server Boosts ----------
   function boostDialog(sv) {
     sv = S.servers.get(sv.id) || sv;
@@ -3408,6 +3838,7 @@ def tmc():
     $(".composer-wrap").classList.add("hidden");
     $("#forum-view").classList.add("hidden");
     $("#home-view").classList.add("hidden");
+    $("#tunes-view").classList.add("hidden");
     $("#friends-view").classList.remove("hidden");
     $("#call-stage").classList.add("hidden");
     $(".chat-main").classList.remove("with-call");
@@ -3444,7 +3875,7 @@ def tmc():
     S.lastIn.set("home", "home");
     S.editing = null;
     history.replaceState(null, "", "#home");
-    for (const sel of ["#messages", ".composer-wrap", "#friends-view", "#forum-view", "#call-stage"]) $(sel).classList.add("hidden");
+    for (const sel of ["#messages", ".composer-wrap", "#friends-view", "#forum-view", "#tunes-view", "#call-stage"]) $(sel).classList.add("hidden");
     $(".chat-main").classList.remove("with-call");
     $("#home-view").classList.remove("hidden");
     $("#sidebar").classList.remove("open");
@@ -5774,7 +6205,7 @@ def tmc():
       // the floating bar: like Discord's Quests / Shop / Nitro / Settings
       h("nav", { class: "you-dock", "aria-label": "More" },
         h("button", { class: "you-dock-btn turbo", onclick: () => openSettings("turbo") }, ic("zap"), h("span", { text: "Turbo" })),
-        h("button", { class: "you-dock-btn", onclick: () => openSettings("notifications") }, ic("bell"), h("span", { text: "Alerts" })),
+        h("button", { class: "you-dock-btn", onclick: () => openChannel("tunes") }, ic("music"), h("span", { text: "Tunes" })),
         h("button", { class: "you-dock-btn", onclick: () => openSettings("whatsnew") }, ic("sparkles"), h("span", { text: "What's New" })),
         h("button", { class: "you-dock-btn", onclick: () => openSettings() }, ic("settings"), h("span", { text: "Settings" }))));
   }
@@ -8408,6 +8839,7 @@ def tmc():
   $("#rail-turbo").addEventListener("click", () => openSettings("turbo"));
   $("#rail-add").addEventListener("click", addServerDialog);
   $("#rail-discover").addEventListener("click", () => discoverDialog());
+  $("#rail-tunes")?.addEventListener("click", () => openChannel("tunes"));
   $("#me-button").addEventListener("click", (e) => { e.stopPropagation(); openStatusMenu($("#me-button")); });
   $("#header-me").addEventListener("click", (e) => { e.stopPropagation(); openStatusMenu($("#header-me")); });
   $("#menu-btn").addEventListener("click", () => backToList());
@@ -8530,6 +8962,8 @@ def tmc():
       S.turboPrice = cfg.turboPrice;
       S.turboGift = !!cfg.turboGift;
       S.turboGiftPrice = cfg.turboGiftPrice;
+      S.spotifyClientId = cfg.spotifyClientId || null;
+      if (await spotifyCallback()) setTimeout(() => S.me && openChannel("tunes"), 1600);
       $("#register-form .invite").classList.toggle("hidden", !cfg.inviteRequired);
       $("#register-form [name=invite]").required = !!cfg.inviteRequired;
     } catch { /* ignore */ }
