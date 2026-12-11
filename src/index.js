@@ -313,6 +313,14 @@ const SCHEMA = [
      created_at INTEGER NOT NULL,
      last_error TEXT,
      last_error_at INTEGER)`,
+  `CREATE TABLE IF NOT EXISTS bot_timeout_ends (
+     bot_id TEXT NOT NULL,
+     server_id TEXT NOT NULL,
+     user_id TEXT NOT NULL,
+     channel TEXT,
+     ends_at INTEGER NOT NULL,
+     mention INTEGER NOT NULL DEFAULT 0,
+     PRIMARY KEY (bot_id, user_id))`,
   `CREATE TABLE IF NOT EXISTS bot_timers (
      bot_id TEXT NOT NULL,
      idx INTEGER NOT NULL,
@@ -1266,7 +1274,8 @@ export class Hub extends DurableObject {
     const more = this.nextScheduled ? this.nextScheduled() : null;
     const timers = this.one("SELECT MIN(next_at) AS t FROM bot_timers")?.t ?? null;
     const bdays = this.nextBirthdayRun();
-    const when = [next, more, timers, bdays].filter((t) => t != null).sort((a, b) => a - b)[0];
+    const timeoutEnds = this.one("SELECT MIN(ends_at) AS t FROM bot_timeout_ends")?.t ?? null;
+    const when = [next, more, timers, bdays, timeoutEnds].filter((t) => t != null).sort((a, b) => a - b)[0];
     if (when == null) return;
     const current = await this.ctx.storage.getAlarm();
     if (!current || current > when) await this.ctx.storage.setAlarm(Math.max(Date.now() + 1000, when));
@@ -1284,7 +1293,30 @@ export class Hub extends DurableObject {
     if (this.runScheduled) await this.runScheduled(now);
     await this.runBotTimers(now).catch((e) => console.error("bot timers", e));
     await this.runBirthdays(now).catch((e) => console.error("birthdays", e));
+    await this.runTimeoutEnds(now).catch((e) => console.error("timeout ends", e));
     await this.scheduleAlarm();
+  }
+  /** a timeout a bot gave out has ended: tell them (in the channel it happened in) */
+  async runTimeoutEnds(now) {
+    for (const r of this.all("SELECT * FROM bot_timeout_ends WHERE ends_at <= ? LIMIT 50", now + 2_000)) {
+      // a mod made it longer since: wait for the new end
+      const until = this.one("SELECT timeout_until FROM server_members WHERE server_id = ? AND user_id = ?", r.server_id, r.user_id);
+      if (until?.timeout_until && until.timeout_until > now + 5_000) {
+        this.sql.exec("UPDATE bot_timeout_ends SET ends_at = ? WHERE bot_id = ? AND user_id = ?", until.timeout_until, r.bot_id, r.user_id);
+        continue;
+      }
+      this.sql.exec("DELETE FROM bot_timeout_ends WHERE bot_id = ? AND user_id = ?", r.bot_id, r.user_id);
+      const b = this.one("SELECT * FROM bots WHERE id = ? AND enabled = 1", r.bot_id);
+      const u = this.user(r.user_id);
+      if (!b || !u || !until) continue; // bot gone or off, or they left the hub
+      const channel = r.channel && this.channelServer(r.channel) === r.server_id ? r.channel : null;
+      const custom = this.botHandlers(b).some((h) => h.event === "timeoutover");
+      if (custom) {
+        await this.runOneBot(b, r.server_id, { type: "timeoutover", user: u, channel, mentionedId: u.id }).catch((e) => console.error("bots", e));
+      } else if (r.mention && channel) {
+        this.botPost(b, channel, `${u.display_name || u.username} your timeout is over`);
+      }
+    }
   }
   timedOutUntil(serverId, userId) {
     const t = this.one("SELECT timeout_until FROM server_members WHERE server_id = ? AND user_id = ?", serverId, userId)?.timeout_until;
@@ -3105,6 +3137,12 @@ export class Hub extends DurableObject {
         this.sql.exec("UPDATE server_members SET timeout_until = ? WHERE server_id = ? AND user_id = ?", Date.now() + minutes * 60_000, b.server_id, target);
         this.audit(b.server_id, a.userId ? ev.userId : b.created_by, "timeout", target, { minutes, bot: b.name });
         this.notify(target, { type: "error", text: `${b.name} timed you out for ${minutes} min ⏳` });
+        // when it ends: "<name> your timeout is over" (or the bot's own "on timeout over" block)
+        this.sql.exec(
+          `INSERT INTO bot_timeout_ends (bot_id, server_id, user_id, channel, ends_at, mention) VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT (bot_id, user_id) DO UPDATE SET channel = excluded.channel, ends_at = excluded.ends_at, mention = excluded.mention`,
+          b.id, b.server_id, target, ev.channel || null, Date.now() + minutes * 60_000, a.userId ? 1 : 0);
+        this.ctx.waitUntil(this.scheduleAlarm());
         changedServer = true;
       }
     }
@@ -3127,6 +3165,10 @@ export class Hub extends DurableObject {
     const target = at && this.one(
       "SELECT u.id, u.username, u.display_name FROM users u JOIN server_members m ON m.user_id = u.id WHERE m.server_id = ? AND lower(u.username) = ?", serverId, at[1].toLowerCase());
     if (target) ev.mentioned = { id: target.id, username: target.username, name: target.display_name || target.username, staff: this.isServerStaff(serverId, target.id) };
+    if (e.mentionedId) {
+      const m = this.user(e.mentionedId);
+      if (m) ev.mentioned = { id: m.id, username: m.username, name: m.display_name || m.username, staff: this.isServerStaff(serverId, m.id) };
+    }
     if (e.type === "message" && b.prefix && ev.text.startsWith(b.prefix)) {
       const words = ev.text.slice(b.prefix.length).trim().split(/\s+/).filter(Boolean);
       if (words.length) { ev.command = words[0].toLowerCase(); ev.args = words.slice(1); }

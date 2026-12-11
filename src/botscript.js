@@ -133,6 +133,10 @@ export function parse(src) {
     } else if (acceptWord("reaction", "unreaction")) {
       ev.event = t[p - 1].value.toLowerCase();
       ev.emoji = expect("str", undefined, 'an emoji in quotes, like on reaction "🎮"').value.trim();
+    } else if (accept("kw", "timeout")) {
+      // on timeout over: a timeout this bot gave out has ended (mention = who it was)
+      if (!acceptWord("over", "ends", "ended", "end")) throw new ScriptError('write "on timeout over"', on.line);
+      ev.event = "timeoutover";
     } else if (acceptWord("every")) {
       ev.event = "every";
       const DAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
@@ -152,7 +156,7 @@ export function parse(src) {
         ev.every.at = expect("time", undefined, "a time like 9:00 or 18:30").value;
       }
     } else {
-      throw new ScriptError("after on, write message, command, join, button, reaction or every", peek().line);
+      throw new ScriptError("after on, write message, command, join, button, reaction, every or timeout over", peek().line);
     }
     if (accept("kw", "in")) ev.channel = expect("chan", undefined, "a channel like #general").value;
     ev.body = block();

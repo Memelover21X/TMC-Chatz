@@ -2879,7 +2879,7 @@
       code: (f) => `on message contains ${q(f.word)} {\n  if not user.isStaff {\n    delete\n    reply ${q(f.warn)}${Number(f.minutes) > 0 ? `\n    timeout ${Math.round(Number(f.minutes))} minutes` : ""}\n  }\n}` },
     { id: "timeoutcmd", icon: "clock", label: "Timeout command", desc: "Owners and mods type !timeout @name 10 to time someone out",
       fields: [["name", "Command", "timeout"], ["minutes", "Minutes if they don't say (like !timeout @name)", "10"]],
-      code: (f) => `// !${cmdName(f.name)} @name 10   (only the owner and mods can use it)\non command ${q(cmdName(f.name))} {\n  set mins = number(arg2)\n  if mins < 1 { set mins = ${Math.max(1, Math.round(Number(f.minutes) || 10))} }\n  timeout mention mins minutes\n  reply "⏳ {mention.name} is timed out for {mins} minutes"\n}` },
+      code: (f) => `// !${cmdName(f.name)} @name 10   (only the owner and mods can use it)\non command ${q(cmdName(f.name))} {\n  set mins = number(arg2)\n  if mins < 1 { set mins = ${Math.max(1, Math.round(Number(f.minutes) || 10))} }\n  timeout mention mins minutes\n  reply "⏳ {mention.name} is timed out for {mins} min"\n}` },
     { id: "react", icon: "smile", label: "Auto-react", desc: "React with an emoji to a word",
       fields: [["word", "When a message contains", "pizza"], ["emoji", "React with", "🍕"]],
       code: (f) => `on message contains ${q(f.word)} {\n  react ${q(f.emoji)}\n}` },
@@ -3156,6 +3156,8 @@ on unreaction "🎮"              …and when they take the reaction off
 on every day at 9:00            every day (in the bot's time zone)
 on every monday at 18:30        once a week
 on every 2 hours                over and over (at least 10 minutes apart)
+on timeout over                 a timeout this bot gave out has ended ({mention.name} is who)
+                                (without this block, the bot says "<name> your timeout is over" by itself)
 add  in #channel  to only listen in one channel`),
       h("h4", { text: "What a bot can do" }),
       pre(`reply "text"            answer in the same channel

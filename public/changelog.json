@@ -1,6 +1,16 @@
 {
   "releases": [
     {
+      "id": "2026-12-11-timeout-over",
+      "name": "Timeout Over",
+      "date": "11 December 2026",
+      "items": [
+        "When a bot's timeout ends, the bot says \"<name> your timeout is over\" in the channel where it happened",
+        "Want a different message? Add an on timeout over block to your bot ({mention.name} is who it was) and it replaces the default",
+        "If a mod makes the timeout longer, the message waits for the new end"
+      ]
+    },
+    {
       "id": "2026-12-10-mod-timeout",
       "name": "Mod Timeout",
       "date": "10 December 2026",
