@@ -265,6 +265,12 @@ public class MainActivity extends Activity {
             });
         }
 
+        /** 5.3.0: your phone's theme colours (One UI colour palette, dynamic colours), so the logo can match; "" before Android 12 */
+        @JavascriptInterface
+        public String systemColors() {
+            return themeColorsJson();
+        }
+
         /** Tunes started or stopped playing: keep going in the background, with a notification */
         @JavascriptInterface
         public void musicState(boolean playing, String title) {
@@ -547,6 +553,26 @@ public class MainActivity extends Activity {
         String js = "window.__tmcPasskey && window.__tmcPasskey(" + JSONObject.quote(callbackId) + ", "
                 + (error == null ? "null" : JSONObject.quote(error)) + ", " + JSONObject.quote(data == null ? "" : data) + ")";
         runOnUiThread(() -> web.evaluateJavascript(js, null));
+    }
+
+    /** the phone's theme colours as JSON ({a1, a2, a3, light, dark}), or "" if it doesn't have them */
+    private String themeColorsJson() {
+        if (Build.VERSION.SDK_INT < 31) return "";
+        try {
+            return new JSONObject()
+                    .put("a1", hexColor(getColor(android.R.color.system_accent1_300)))
+                    .put("a2", hexColor(getColor(android.R.color.system_accent1_500)))
+                    .put("a3", hexColor(getColor(android.R.color.system_accent3_400)))
+                    .put("light", hexColor(getColor(android.R.color.system_accent1_50)))
+                    .put("dark", hexColor(getColor(android.R.color.system_accent1_900)))
+                    .toString();
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private static String hexColor(int c) {
+        return String.format("#%06x", c & 0xFFFFFF);
     }
 
     private void endCallMode() {
@@ -1142,6 +1168,9 @@ public class MainActivity extends Activity {
         if (backgroundAt == 0) skipNextLock = false;
         if (locked) promptUnlock();
         web.onResume();
+        // you may have changed your phone's theme while away: the logo follows it
+        String colors = themeColorsJson();
+        if (!colors.isEmpty()) web.evaluateJavascript("window.tmcSystemColors && window.tmcSystemColors(" + JSONObject.quote(colors) + ")", null);
         Updater.checkForUpdate(this, false);
     }
 

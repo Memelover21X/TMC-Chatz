@@ -1,6 +1,18 @@
 {
   "releases": [
     {
+      "id": "2026-12-12-your-colours",
+      "name": "Your Colours",
+      "date": "12 December 2026",
+      "items": [
+        "Android 5.3.0: the TMC Chatz logo in the app follows your phone's theme colours (One UI colour palette, and dynamic colours where your phone has them). Change your theme and it follows when you come back",
+        "Turn it off in Settings → Appearance → Logo matches my phone's colours",
+        "The home-screen icon follows your phone's themed icons too, when they're switched on",
+        "Tunes: if your Spotify account can't be connected here (Spotify limits personal apps to 5 accounts), Tunes now says so clearly instead of asking for Premium, and points you to Spotify links in Library"
+      ],
+      "android": "5.3.0"
+    },
+    {
       "id": "2026-12-11-tunes",
       "name": "Tunes",
       "date": "11 December 2026",

@@ -790,6 +790,32 @@
       clear: () => tx("readwrite", (st) => st.clear()).catch(() => {}),
     };
   })();
+  // ----- the logo follows your phone's theme colours (Android app: One UI colour palette, dynamic colours) -----
+  let logoUrl = "/icons/logo.svg";
+  const logoSrc = () => logoUrl;
+  const matchPhone = () => localStorage.getItem("tmc-match-phone") !== "off";
+  let phoneColors = null;
+  async function applyPhoneColors(json) {
+    try { phoneColors = typeof json === "string" ? (json ? JSON.parse(json) : null) : json; } catch { phoneColors = null; }
+    const c = matchPhone() && phoneColors && [phoneColors.a1, phoneColors.a2, phoneColors.a3].every((x) => /^#[0-9a-f]{6}$/i.test(x || "")) ? phoneColors : null;
+    if (!c) logoUrl = "/icons/logo.svg";
+    else {
+      try {
+        const svg = (await (await fetch("/icons/logo.svg")).text())
+          .replace(/#6f7cff/gi, c.a1).replace(/#8f62f5/gi, c.a2).replace(/#c25ee0/gi, c.a3)
+          .replace(/#5f6cff/gi, c.a1).replace(/#b25ae6/gi, c.a3)
+          .replace(/#e9e6ff/gi, /^#[0-9a-f]{6}$/i.test(c.light || "") ? c.light : "#e9e6ff")
+          .replace(/#2a1366/gi, /^#[0-9a-f]{6}$/i.test(c.dark || "") ? c.dark : "#2a1366");
+        logoUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+      } catch { logoUrl = "/icons/logo.svg"; }
+    }
+    // every logo on the page (the dock, the loading screen, App Lock, update offers)
+    for (const img of document.querySelectorAll("img.home-mark, img.dlock-mark, img.upd-mark, .splash-mark img, img[data-logo]")) img.src = logoUrl;
+  }
+  // the app calls this when you come back to it (so a new theme shows straight away)
+  window.tmcSystemColors = (json) => applyPhoneColors(json);
+  if (window.TMCApp?.systemColors) setTimeout(() => applyPhoneColors(safe(() => TMCApp.systemColors(), "")), 0);
+
   // a page from an older copy (mid-update) may be missing newer screens: add them so nothing breaks
   for (const [id, cls] of [["forum-view", "forum-view"], ["home-view", "home-view"], ["tunes-view", "tunes-view"]]) {
     if (!document.getElementById(id)) $("#messages")?.after(h("div", { id, class: `${cls} hidden` }));
@@ -1470,7 +1496,7 @@
       h("div", { class: "rail-item" + (active ? " active" : "") + (unread && !active ? " unread" : ""), title, onclick },
         h("div", { class: "rail-pill" }), icon, badge ? h("span", { class: "rail-badge", text: badge > 99 ? "99+" : badge }) : null);
     fill($("#rail-top"),
-      item("Home: friends & chats", h("div", { class: "rail-icon home" }, h("img", { class: "home-mark", src: "/icons/logo.svg", alt: "TMC Chatz", draggable: false })), space === "home",
+      item("Home: friends & chats", h("div", { class: "rail-icon home" }, h("img", { class: "home-mark", src: logoSrc(), alt: "TMC Chatz", draggable: false })), space === "home",
         homeKeys.some(isUnread), sum(homeKeys) + incoming, () => openChannel(S.lastIn.get("home") || "home")),
       item("Globals: everyone's here", h("div", { class: "rail-icon globals" }, ic("globe")), space === "globals",
         isUnread(GLOBAL), S.mentions.get(GLOBAL) || 0, () => openChannel(GLOBAL)));
@@ -2909,7 +2935,18 @@
     }
     const r = await fetch(`https://api.spotify.com/v1${path}`, { ...opts, headers: { authorization: `Bearer ${a.access}`, ...(opts.body ? { "content-type": "application/json" } : {}) } });
     if (r.status === 401) { spSave({ ...a, expires: 0 }); return null; }
-    if (r.status === 403) { T.spError = "Controlling Spotify from here needs Spotify Premium. You can still see what's playing."; renderTunes(); return null; }
+    if (r.status === 403) {
+      const why = await r.text().catch(() => "");
+      if (/not be registered|not registered|developer dashboard|user management/i.test(why)) {
+        // Spotify only lets a personal app connect the accounts its owner listed (5 people)
+        spSave(null);
+        T.sp = null;
+        T.spSearch = [];
+        T.spNotListed = true;
+      } else T.spError = "Controlling Spotify from here needs Spotify Premium. You can still see what's playing.";
+      renderTunes();
+      return null;
+    }
     if (r.status === 404) { T.spError = "Open Spotify on one of your devices first, then try again."; renderTunes(); return null; }
     T.spError = "";
     return r.status === 204 || !r.headers.get("content-type")?.includes("json") ? {} : r.json();
@@ -3020,6 +3057,15 @@
   }
   function spotifyPanel() {
     const a = spStore();
+    if (T.spNotListed && !a) {
+      return h("section", { class: "tn-spotify" },
+        h("div", { class: "tn-sp-card" }, h("div", { class: "tn-sp-logo", "aria-hidden": "true" }, ic("music")),
+          h("div", {}, h("b", { text: "Your Spotify account can't connect here" }),
+            h("p", { text: "Spotify only lets this TMC Chatz connect 5 accounts, and yours isn't one of them. Ask the admin if you'd like to be added. You can still paste Spotify links in Library to play them in Spotify's own player." }),
+            h("div", { class: "btn-row" },
+              h("button", { class: "btn", onclick: () => { T.tab = "library"; renderTunes(); } }, "Go to Library"),
+              h("button", { class: "btn link", onclick: () => { T.spNotListed = false; spotifyConnect(); } }, "Try again")))));
+    }
     if (!S.spotifyClientId || !a) {
       return h("section", { class: "tn-spotify" },
         h("div", { class: "tn-sp-card" }, h("div", { class: "tn-sp-logo", "aria-hidden": "true" }, ic("music")),
@@ -6480,7 +6526,7 @@ def tmc():
     pw.addEventListener("keydown", (e) => e.key === "Enter" && tryPassword());
     const cover = h("div", { id: "dlock", class: "dlock" },
       h("div", { class: "dlock-card" },
-        h("img", { class: "dlock-mark", src: "/icons/logo.svg", alt: "" }),
+        h("img", { class: "dlock-mark", src: logoSrc(), alt: "" }),
         h("h2", { text: "TMC Chatz is locked" }),
         dlock.cred ? h("button", { class: "btn brand big", onclick: tryHello }, ic("lock"), "Unlock with Windows Hello") : null,
         h("div", { class: "dlock-pw" }, pw, h("button", { class: "btn", onclick: tryPassword }, "Unlock")),
@@ -6617,6 +6663,13 @@ def tmc():
         swatch("dark", "Dark", "Easy on the eyes at night"),
         swatch("light", "Light", "Bright and clean"),
         swatch("system", "Match System", "Follows your device")),
+      // Android app on a phone with theme colours (One UI colour palette, dynamic colours)
+      safe(() => TMCApp.systemColors?.(), "") ? h("label", { class: "toggle-row", style: { margin: "16px 0" } },
+        h("div", {}, h("div", { class: "section-label", text: "Logo matches my phone's colours" }),
+          h("p", { text: "The TMC Chatz logo in the app takes the colours of your phone's theme. Change your theme and it follows. (The home-screen icon follows too when your phone's themed icons are on.)" })),
+        Object.assign(h("input", { type: "checkbox", class: "switch", checked: matchPhone() }), {
+          onchange: (e) => { localStorage.setItem("tmc-match-phone", e.target.checked ? "on" : "off"); applyPhoneColors(safe(() => TMCApp.systemColors(), "")); },
+        })) : null,
       h("h3", { text: "Chat Text Size" }),
       sample,
       h("div", { class: "segmented", role: "group", "aria-label": "Chat text size" },
@@ -6812,7 +6865,7 @@ def tmc():
       const notes = String(offer.notes || "").split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 12);
       modal("Update ready ⚡", [
         h("div", { class: "upd-head" },
-          h("img", { class: "upd-mark", src: "/icons/logo.svg", alt: "" }),
+          h("img", { class: "upd-mark", src: logoSrc(), alt: "" }),
           h("div", {}, h("b", { class: "upd-title", text: offer.title || `TMC Chatz ${offer.version}` }),
             h("div", { class: "hint", text: `You have ${offer.current}. ${offer.platform === "android" ? "It downloads, then Android asks you to install it." : "It downloads, installs and reopens TMC Chatz by itself."}` }))),
         notes.length ? h("div", { class: "upd-notes" }, ...notes.map((l) => h("p", {}, ...formatText(l.replace(/^[-•*]\s*/, "• "))))) : null,
