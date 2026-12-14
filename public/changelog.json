@@ -1,6 +1,18 @@
 {
   "releases": [
     {
+      "id": "2026-12-14-languages",
+      "name": "Languages",
+      "date": "14 December 2026",
+      "items": [
+        "Pick your language: English, 中文, हिन्दी, Español, Français, العربية, বাংলা, Português, Русский, اردو, Bahasa Indonesia, Deutsch, 日本語 and Naijá",
+        "Starts in your device's language when it's one of these. Change it in Settings → Appearance → Language, or on the sign-in screen",
+        "Arabic and Urdu read right to left",
+        "Messages, names and hubs stay exactly as people wrote them",
+        "Dates and times follow your language too"
+      ]
+    },
+    {
       "id": "2026-12-12-your-colours",
       "name": "Your Colours",
       "date": "12 December 2026",
