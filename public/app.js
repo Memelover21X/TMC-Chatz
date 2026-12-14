@@ -30,6 +30,8 @@
   const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 
   /** h("div", {class: "x", text: "hi", onclick}, child, child...) — never uses innerHTML */
+  /** the chosen language for app words that sit next to people's content (see i18n.js) */
+  const L = (s) => (window.TMCLang ? TMCLang.t(s) : s);
   function h(tag, props = {}, ...kids) {
     const e = document.createElement(tag);
     for (const [k, v] of Object.entries(props || {})) {
@@ -108,15 +110,15 @@
     }
   }
 
-  const timeFmt = new Intl.DateTimeFormat([], { hour: "numeric", minute: "2-digit" });
-  const dateFmt = new Intl.DateTimeFormat([], { day: "numeric", month: "long", year: "numeric" });
-  const shortDate = new Intl.DateTimeFormat([], { day: "numeric", month: "short", year: "numeric" });
+  const timeFmt = new Intl.DateTimeFormat(window.TMC_LOCALE || [], { hour: "numeric", minute: "2-digit" });
+  const dateFmt = new Intl.DateTimeFormat(window.TMC_LOCALE || [], { day: "numeric", month: "long", year: "numeric" });
+  const shortDate = new Intl.DateTimeFormat(window.TMC_LOCALE || [], { day: "numeric", month: "short", year: "numeric" });
   function stamp(ts) {
     const d = new Date(ts);
     const now = new Date();
     const yesterday = new Date(now - 86_400_000);
-    if (d.toDateString() === now.toDateString()) return `Today at ${timeFmt.format(d)}`;
-    if (d.toDateString() === yesterday.toDateString()) return `Yesterday at ${timeFmt.format(d)}`;
+    if (d.toDateString() === now.toDateString()) return L(`Today at ${timeFmt.format(d)}`);
+    if (d.toDateString() === yesterday.toDateString()) return L(`Yesterday at ${timeFmt.format(d)}`);
     return `${shortDate.format(d)} ${timeFmt.format(d)}`;
   }
 
@@ -353,11 +355,11 @@
     return u.birthday === "02-29" && md === "02-28" && new Date(d.getFullYear(), 1, 29).getMonth() !== 1;
   }
   function birthdayText(bd) {
-    return new Date(2000, +bd.slice(0, 2) - 1, +bd.slice(3)).toLocaleDateString(undefined, { day: "numeric", month: "long" });
+    return new Date(2000, +bd.slice(0, 2) - 1, +bd.slice(3)).toLocaleDateString(window.TMC_LOCALE, { day: "numeric", month: "long" });
   }
   /** month + day pickers; onChange gets "MM-DD" or "" */
   function birthdayPicker(value, onChange) {
-    const months = Array.from({ length: 12 }, (_, i) => new Date(2000, i, 1).toLocaleDateString(undefined, { month: "long" }));
+    const months = Array.from({ length: 12 }, (_, i) => new Date(2000, i, 1).toLocaleDateString(window.TMC_LOCALE, { month: "long" }));
     const mo = h("select", { class: "input", "aria-label": "Month" }, h("option", { value: "", text: "Month" }), ...months.map((name, i) => h("option", { value: String(i + 1).padStart(2, "0"), text: name })));
     const day = h("select", { class: "input", "aria-label": "Day" });
     const fillDays = () => {
@@ -2348,7 +2350,7 @@
     modal(`${sv.name}: Insights`, [h("div", { id: "insights", class: "insights viz-root" }, h("p", { class: "hint", text: "adding things up…" }))],
       [{ text: "Close", cls: "brand", run: () => { insightsFor = null; } }], { wide: true });
   }
-  const dayLabel = (first, i, opts = { day: "numeric", month: "short" }) => new Date(first + i * 86400e3 + 12 * 3600e3).toLocaleDateString(undefined, opts);
+  const dayLabel = (first, i, opts = { day: "numeric", month: "short" }) => new Date(first + i * 86400e3 + 12 * 3600e3).toLocaleDateString(window.TMC_LOCALE, opts);
   /** a column chart (one or two series, grouped), drawn as SVG with a hover tooltip */
   function columnChart({ series, first, label }) {
     const n = series[0].values.length, W = 640, H = 170, padL = 32, padB = 22, padT = 8;
@@ -2597,7 +2599,7 @@
   function showWrapped(year, w) {
     $("#wrapped")?.remove();
     const num = (n) => Number(n || 0).toLocaleString();
-    const hourName = (hr) => new Date(2000, 0, 1, hr).toLocaleTimeString([], { hour: "numeric" });
+    const hourName = (hr) => new Date(2000, 0, 1, hr).toLocaleTimeString(window.TMC_LOCALE || [], { hour: "numeric" });
     const big = (t) => h("div", { class: "wr-big", text: t });
     const sub = (t) => h("p", { class: "wr-sub", text: t });
     const kicker = (t) => h("div", { class: "wr-kicker", text: t });
@@ -2630,15 +2632,15 @@
       slides.push({ theme: "f", body: [kicker("When you chat"), h("h2", { text: `Busiest at ${hourName(w.busiestHour)}` }),
         bars(w.hourly, w.hourly.map((_, i) => (i % 6 === 0 ? hourName(i) : "")), `Messages by hour; busiest at ${hourName(w.busiestHour)}`),
         sub([w.streak > 1 ? `🔥 Longest streak: ${w.streak} days in a row.` : null,
-          w.busiestDay ? `Biggest day: ${new Date(w.busiestDay.date + "T12:00:00").toLocaleDateString(undefined, { day: "numeric", month: "long" })}, with ${num(w.busiestDay.n)} messages.` : null].filter(Boolean).join(" "))] });
-      const months = Array.from({ length: 12 }, (_, i) => new Date(2000, i, 1).toLocaleDateString(undefined, { month: "narrow" }));
+          w.busiestDay ? `Biggest day: ${new Date(w.busiestDay.date + "T12:00:00").toLocaleDateString(window.TMC_LOCALE, { day: "numeric", month: "long" })}, with ${num(w.busiestDay.n)} messages.` : null].filter(Boolean).join(" "))] });
+      const months = Array.from({ length: 12 }, (_, i) => new Date(2000, i, 1).toLocaleDateString(window.TMC_LOCALE, { month: "narrow" }));
       const topMonth = w.monthly.indexOf(Math.max(...w.monthly));
-      slides.push({ theme: "c", body: [kicker("Your year"), h("h2", { text: `${new Date(2000, topMonth, 1).toLocaleDateString(undefined, { month: "long" })} was your month` }),
+      slides.push({ theme: "c", body: [kicker("Your year"), h("h2", { text: `${new Date(2000, topMonth, 1).toLocaleDateString(window.TMC_LOCALE, { month: "long" })} was your month` }),
         bars(w.monthly, months, "Messages by month"),
         sub([w.friendsMade ? `🤝 ${num(w.friendsMade)} new friend${w.friendsMade === 1 ? "" : "s"}` : null, w.serversJoined ? `🏠 ${num(w.serversJoined)} hub${w.serversJoined === 1 ? "" : "s"} joined` : null,
           w.reactionsGot ? `⭐ ${num(w.reactionsGot)} reactions on your messages` : null].filter(Boolean).join(" · "))] });
       if (w.first) slides.push({ theme: "b", body: [kicker("Where it started"), h("h2", { text: "Your first message this year" }),
-        h("blockquote", { class: "wr-quote" }, h("p", {}, ...formatText(w.first.text, { noEmbeds: true })), h("small", { text: `${w.first.where} · ${new Date(w.first.ts).toLocaleDateString(undefined, { day: "numeric", month: "long" })}` }))] });
+        h("blockquote", { class: "wr-quote" }, h("p", {}, ...formatText(w.first.text, { noEmbeds: true })), h("small", { text: `${w.first.where} · ${new Date(w.first.ts).toLocaleDateString(window.TMC_LOCALE, { day: "numeric", month: "long" })}` }))] });
     }
     slides.push({ theme: "g", body: [kicker(`Your ${year} title`), h("div", { class: "wr-persona", text: w.persona.emoji }), h("h1", { class: "wr-title", text: w.persona.name }), sub(w.persona.why)] });
     // the summary card, to share
@@ -3014,8 +3016,8 @@
       embedBox || tunesArt(t),
       h("div", { class: "tn-now" },
         h("div", { class: "tn-kicker", text: t ? (T.playing ? "Now playing" : "Paused") : "Nothing playing" }),
-        h("h2", { class: "tn-title", text: t ? t.title : "Pick something to play" }),
-        h("div", { class: "tn-sub", text: t ? (t.artist ? `${t.artist} · ${t.source}` : t.source) : "Add music from your device, paste a link, or connect Spotify" }),
+        h("h2", { class: "tn-title", text: t ? t.title : L("Pick something to play") }),
+        h("div", { class: "tn-sub", text: t ? (t.artist ? `${t.artist} · ${t.source}` : t.source) : L("Add music from your device, paste a link, or connect Spotify") }),
         T.mode === "audio" || !t ? h("div", { class: "tn-seek-row" }, h("span", { id: "tunes-time-a", text: fmtTime(tunesAudio.currentTime) }), seek, h("span", { id: "tunes-time-z", text: fmtTime(tunesAudio.duration) })) : null,
         h("div", { class: "tn-controls" },
           tBtn("shuffle", T.shuffle ? "Shuffle: on" : "Shuffle: off", () => { T.shuffle = !T.shuffle; localStorage.setItem("tmc-tunes-shuffle", T.shuffle ? "on" : "off"); renderTunes(); }, T.shuffle ? "on" : ""),
@@ -3969,7 +3971,7 @@ def tmc():
       birthdays: () => {
         const list = friends.filter((u) => u.birthday).map((u) => ({ u, d: daysUntilBirthday(u.birthday) })).filter((x) => x.d <= 31).sort((a, b) => a.d - b.d).slice(0, 4);
         return list.length ? list.map(({ u, d }) => h("button", { class: "now-row", style: { border: 0, background: "none", font: "inherit", color: "inherit", textAlign: "left" }, onclick: () => openChannel(dmWith(u.id)) },
-          h("span", { class: "now-date" }, h("small", { text: d === 0 ? "TODAY" : new Date(2000, +u.birthday.slice(0, 2) - 1, 1).toLocaleDateString(undefined, { month: "short" }).toUpperCase() }), h("b", { text: String(+u.birthday.slice(3)) })),
+          h("span", { class: "now-date" }, h("small", { text: d === 0 ? "TODAY" : new Date(2000, +u.birthday.slice(0, 2) - 1, 1).toLocaleDateString(window.TMC_LOCALE, { month: "short" }).toUpperCase() }), h("b", { text: String(+u.birthday.slice(3)) })),
           h("div", {}, h("b", { text: nameOf(u) }), h("small", { text: d === 0 ? "Today! Say happy birthday 🎂" : d === 1 ? "Tomorrow" : `In ${d} days` }))))
           : [empty("No friends' birthdays in the next month.")];
       },
@@ -3978,7 +3980,7 @@ def tmc():
         return list.length ? list.map(({ e, sv }) => {
           const d = new Date(e.startsAt);
           return h("button", { class: "now-row", style: { border: 0, background: "none", font: "inherit", color: "inherit", textAlign: "left" }, onclick: () => eventsDialog(sv) },
-            h("span", { class: "now-date" }, h("small", { text: d.toLocaleDateString(undefined, { weekday: "short" }).toUpperCase() }), h("b", { text: String(d.getDate()) })),
+            h("span", { class: "now-date" }, h("small", { text: d.toLocaleDateString(window.TMC_LOCALE, { weekday: "short" }).toUpperCase() }), h("b", { text: String(d.getDate()) })),
             h("div", {}, h("b", { text: e.title }), h("small", { text: `${sv.name} · ${timeFmt.format(d)} · ${e.going.length} going` })));
         }) : [empty("No events coming up in your hubs.")];
       },
@@ -4019,7 +4021,7 @@ def tmc():
     const hiddenOnes = prefs.hidden.filter((k) => k !== "totals" || wrappedYear());
     fill(view,
       h("div", { class: "hv-head" },
-        h("div", {}, h("div", { class: "hv-date", text: new Date().toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" }) }),
+        h("div", {}, h("div", { class: "hv-date", text: new Date().toLocaleDateString(window.TMC_LOCALE, { weekday: "long", day: "numeric", month: "long" }) }),
           h("h1", { text: `${greet}, ${nameOf(S.me)}` })),
         h("div", { class: "hv-tools" },
           h("button", { class: "btn", onclick: () => { homeEditing = !homeEditing; renderHome(); } }, ic(homeEditing ? "check" : "pencil"), homeEditing ? "Done" : "Edit widgets"),
@@ -4158,8 +4160,8 @@ def tmc():
   }
 
   // ---------- server events ----------
-  const dayFmt = new Intl.DateTimeFormat([], { weekday: "long", day: "numeric", month: "long" });
-  const monthFmt = new Intl.DateTimeFormat([], { month: "short" });
+  const dayFmt = new Intl.DateTimeFormat(window.TMC_LOCALE || [], { weekday: "long", day: "numeric", month: "long" });
+  const monthFmt = new Intl.DateTimeFormat(window.TMC_LOCALE || [], { month: "short" });
   function eventsDialog(sv) {
     modal(`📅 Events in ${sv.name}`, [h("div", { id: "events-list", dataset: { server: sv.id } })],
       [{ text: "Close", cls: "brand" }], { wide: true });
@@ -6011,7 +6013,7 @@ def tmc():
     if (next) {
       const d = new Date(next.startsAt);
       cards.push(h("div", { class: "now-card" }, h("div", { class: "now-label", text: next.startsAt <= Date.now() ? "Happening now" : "Up next" }),
-        rowBtn(() => eventsDialog(sv), h("span", { class: "now-date" }, h("small", { text: d.toLocaleDateString(undefined, { weekday: "short" }).toUpperCase() }), h("b", { text: String(d.getDate()) })),
+        rowBtn(() => eventsDialog(sv), h("span", { class: "now-date" }, h("small", { text: d.toLocaleDateString(window.TMC_LOCALE, { weekday: "short" }).toUpperCase() }), h("b", { text: String(d.getDate()) })),
           h("div", {}, h("b", { text: next.title }), h("small", { text: `${timeFmt.format(d)} · ${next.going.length} going` })))));
     }
     const posts = (sv.threads || []).filter((t) => sv.channels.find((c) => c.key === t.channel)?.type === "forum").sort((a, b) => b.lastTs - a.lastTs).slice(0, 3);
@@ -6658,6 +6660,8 @@ def tmc():
         h("div", { class: "msg-text", text: "this is how your messages will look 👀" })));
     return [
       h("h2", { text: "Appearance" }),
+      window.TMCLang ? h("div", { class: "lang-row" }, h("div", { class: "section-label", text: "Language" }), TMCLang.picker("input lang-pick"),
+        h("p", { class: "hint", text: "Buttons, menus and settings change language. Messages and names stay as people wrote them." })) : null,
       h("div", { class: "section-label", text: "Theme" }),
       h("div", { class: "theme-cards" },
         swatch("dark", "Dark", "Easy on the eyes at night"),

@@ -457,3 +457,13 @@ svg.ic { stroke-width: 2.3; stroke-linecap: round; stroke-linejoin: round; }
   .tn-art.big { width: 120px; height: 120px; }
 }
 .tn-spotify .tn-link { flex: none; }
+
+/* ---------- Languages ---------- */
+.lang-row { margin: 4px 0 18px; }
+.lang-row .lang-pick { max-width: 320px; margin: 6px 0 4px; }
+.auth-lang { display: flex; align-items: center; justify-content: center; gap: 8px; margin-top: 18px; font-size: 14px; color: var(--text-muted, #9aa0a6); }
+.auth-lang-pick { background: transparent; color: inherit; border: 1px solid var(--border, rgba(255,255,255,.15)); border-radius: 999px; padding: 6px 12px; font: inherit; cursor: pointer; }
+.auth-lang-pick option { color: #111; }
+/* Arabic and Urdu read right to left */
+[dir="rtl"] .msg-text, [dir="rtl"] .msg-content { unicode-bidi: plaintext; }
+[dir="rtl"] input, [dir="rtl"] textarea { text-align: start; }

@@ -11,7 +11,7 @@ const MEDIA = "tmc-media-v1";
 const MAX_MEDIA = 400; // pictures kept for offline (oldest go first)
 const MAX_MEDIA_BYTES = 5 * 1024 * 1024; // bigger files aren't kept
 const SHELL_FILES = [
-  "/", "/app.js", "/style.css", "/newlook.css", "/identity.css", "/theme.js", "/icons.js", "/changelog.json",
+  "/", "/app.js", "/style.css", "/newlook.css", "/identity.css", "/theme.js", "/i18n.js", "/icons.js", "/changelog.json",
   "/icons/logo.svg", "/icons/icon-192.png", "/icons/favicon-48.png",
   "/fonts/inter-latin-wght-normal.woff2", "/fonts/inter-latin-wght-italic.woff2", "/fonts/sora-latin-wght-normal.woff2",
   "/fonts/jetbrains-mono-latin-wght-normal.woff2",
@@ -82,6 +82,23 @@ self.addEventListener("fetch", (event) => {
     return;
   }
   if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/download")) return; // always live
+
+  // language files: the newest when online, the kept copy when not
+  if (url.origin === self.location.origin && url.pathname.startsWith("/i18n/")) {
+    event.respondWith((async () => {
+      const cache = await caches.open(SHELL);
+      try {
+        const res = await fetch(req);
+        if (res.ok) event.waitUntil(cache.put(url.pathname, res.clone()));
+        return res;
+      } catch (e) {
+        const hit = await cache.match(url.pathname);
+        if (hit) return hit;
+        throw e;
+      }
+    })());
+    return;
+  }
 
   // the app itself: straight from the copy, then check for a newer one in the background
   const isApp = req.mode === "navigate" && (url.pathname === "/" || url.pathname === "/index.html");
