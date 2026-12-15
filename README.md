@@ -290,13 +290,15 @@ curl -X POST -H "content-type: application/json" -d '{"content": "Build passed â
 
 The URL is shown once, when it's made. If it leaks, press **New URL** and the old one stops working. Each webhook can post 30 messages a minute. Add `?wait=true` to get the posted message back as JSON.
 
-## Translating messages (Cloudflare AI)
+## Translating messages and voice-message text (Cloudflare AI)
 
 **Translate** on a message (and **auto-translate** per chat) uses Cloudflare's built-in AI, connected by
 the `[ai]` lines in `wrangler.toml`. It's included in the Workers free plan's daily allowance; each person
 can translate up to 300 new messages a day, and a message translated once is kept, so asking again is free.
-Messages go into your own app language. To turn it off, delete the `[ai]` lines and redeploy.
-Optional setting: `TRANSLATE_MODEL` (default `@cf/meta/llama-3.1-8b-instruct-fast`).
+Messages go into your own app language. The same AI also turns voice messages into text (**Show text**,
+up to 40 a day each, kept once made). To turn both off, delete the `[ai]` lines and redeploy.
+Optional settings: `TRANSLATE_MODEL` (default `@cf/meta/llama-3.1-8b-instruct-fast`) and
+`TRANSCRIBE_MODEL` (default `@cf/openai/whisper-large-v3-turbo`).
 
 ## Tunes and Spotify (optional)
 

@@ -1126,6 +1126,9 @@
       case "along_state":
         onAlongState(m);
         break;
+      case "transcript":
+        onTranscript(m);
+        break;
       case "along_listeners":
         onAlongListeners(m);
         break;
@@ -5530,7 +5533,45 @@ def tmc():
       const dur = isFinite(audio.duration) ? audio.duration : total / 1000;
       if (dur) { audio.currentTime = ((ev.clientX - r.left) / r.width) * dur; if (audio.paused) audio.play().catch(() => {}); }
     };
-    return h("div", { class: "voice-msg" }, btn, h("span", { class: "vm-icon", text: "🎙️" }), bar, time);
+    const player = h("div", { class: "voice-msg" }, btn, h("span", { class: "vm-icon", text: "🎙️" }), bar, time);
+    if (!S.ai || !a.id) return player;
+    // "Show text": what was said, turned into text by the server
+    const wrap = h("div", { class: "voice-wrap", dataset: { media: a.id } }, player);
+    fillTranscript(wrap, a.id);
+    return wrap;
+  }
+  // ---------- voice-message text ----------
+  S.transcripts = new Map(); // media id -> { loading } | { text, open } | { error }
+  function fillTranscript(wrap, mediaId) {
+    const t = S.transcripts.get(mediaId);
+    const old = wrap.querySelector(".vm-text-row");
+    if (old) old.replaceWith();
+    const showBtn = h("button", { type: "button", class: "vm-show-text", onclick: () => askTranscript(mediaId) }, ic("file-text"), L("Show text"));
+    let row;
+    if (!t || t.error || (t.text != null && !t.open)) row = h("div", { class: "vm-text-row" }, showBtn);
+    else if (t.loading) row = h("div", { class: "vm-text-row" }, h("span", { class: "vm-text loading" }, ic("file-text"), L("turning it into text…")));
+    else {
+      row = h("div", { class: "vm-text-row" }, h("div", { class: "vm-text" },
+        h("div", { text: t.text || L("(nothing was said)") }),
+        h("a", { class: "vm-hide", text: L("Hide text"), onclick: () => { t.open = false; refreshTranscript(mediaId); } })));
+    }
+    wrap.append(row);
+  }
+  function refreshTranscript(mediaId) {
+    $$(`.voice-wrap[data-media="${CSS.escape(mediaId)}"]`).forEach((w) => fillTranscript(w, mediaId));
+  }
+  function askTranscript(mediaId) {
+    const t = S.transcripts.get(mediaId);
+    if (t?.text != null) { t.open = true; return refreshTranscript(mediaId); }
+    if (t?.loading) return;
+    S.transcripts.set(mediaId, { loading: true });
+    send({ type: "transcribe", mediaId });
+    refreshTranscript(mediaId);
+  }
+  function onTranscript(d) {
+    if (d.error) { S.transcripts.set(d.mediaId, { error: true }); toast(d.error); }
+    else S.transcripts.set(d.mediaId, { text: d.text, open: true });
+    refreshTranscript(d.mediaId);
   }
 
   function attachmentsEl(list) {

@@ -500,3 +500,13 @@ svg.ic { stroke-width: 2.3; stroke-linecap: round; stroke-linejoin: round; }
 .pc-along { margin-top: 8px; display: inline-flex; align-items: center; gap: 6px; }
 .pc-along svg { width: 15px; height: 15px; }
 .tn-along > span:not(.tn-along-faces) { flex: 1; min-width: 0; }
+
+/* ---------- Voice-message text ---------- */
+.voice-wrap { display: inline-flex; flex-direction: column; gap: 4px; max-width: min(460px, 100%); }
+.vm-text-row { display: flex; }
+.vm-show-text { display: inline-flex; align-items: center; gap: 5px; border: 0; background: none; color: inherit; opacity: .75; font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; padding: 2px 4px; }
+.vm-show-text:hover { opacity: 1; text-decoration: underline; }
+.vm-show-text svg, .vm-text svg { width: 14px; height: 14px; }
+.vm-text { padding: 8px 12px; border-radius: 12px; background: color-mix(in srgb, currentColor 7%, transparent); font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.vm-text.loading { display: inline-flex; align-items: center; gap: 6px; opacity: .7; font-size: 12.5px; background: none; padding: 2px 4px; }
+.vm-hide { display: inline-block; margin-top: 4px; font-size: 12px; opacity: .7; cursor: pointer; text-decoration: underline; }

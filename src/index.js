@@ -339,6 +339,10 @@ const SCHEMA = [
      reminded INTEGER NOT NULL DEFAULT 0,
      PRIMARY KEY (user_id, message_id))`,
   `CREATE INDEX IF NOT EXISTS saved_by_remind ON saved_messages(reminded, remind_at)`,
+  // what was said in voice messages (made when someone first asks)
+  `CREATE TABLE IF NOT EXISTS transcripts (
+     media_id TEXT PRIMARY KEY,
+     text TEXT NOT NULL)`,
   // translations of messages, kept so asking again costs nothing (source = the text that was translated)
   `CREATE TABLE IF NOT EXISTS translations (
      message_id TEXT NOT NULL,
@@ -3711,9 +3715,22 @@ export class Hub extends DurableObject {
     if (!out) throw new Error("empty translation");
     return out.slice(0, 8000);
   }
-  /** nightly: forget translations of messages that were deleted */
+  async aiTranscribe(bytes) {
+    if (!this.env.AI) return "(a pretend transcript: Cloudflare AI isn't connected while testing)"; // AI_FAKE
+    const model = this.env.TRANSCRIBE_MODEL || "@cf/openai/whisper-large-v3-turbo";
+    let input;
+    if (/large-v3/.test(model)) {
+      let bin = "";
+      for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+      input = { audio: btoa(bin) };
+    } else input = { audio: [...bytes] };
+    const r = await this.env.AI.run(model, input);
+    return String(r?.text ?? "").trim().slice(0, 8000);
+  }
+  /** nightly: forget translations of messages that were deleted, and transcripts of files that are gone */
   tidyAi() {
     this.sql.exec("DELETE FROM translations WHERE message_id NOT IN (SELECT id FROM messages)");
+    this.sql.exec("DELETE FROM transcripts WHERE media_id NOT IN (SELECT id FROM media)");
   }
 
   stripeReady() {
@@ -4090,6 +4107,33 @@ export class Hub extends DurableObject {
       }
       case "saved": {
         return ws.send(JSON.stringify({ type: "saved", items: this.savedList(u) }));
+      }
+
+      // ----- what was said in a voice message -----
+      case "transcribe": {
+        const mediaId = String(d.mediaId ?? "");
+        if (!/^[\w-]{6,64}$/.test(mediaId)) return;
+        const reply = (text, error) => { try { ws.send(JSON.stringify({ type: "transcript", mediaId, text: text ?? null, error: error ?? null })); } catch { /* gone */ } };
+        // the message it's in: you must be able to see it, and it must be a voice message
+        const row = this.one("SELECT channel, attachments FROM messages WHERE instr(attachments, ?) > 0 LIMIT 1", `"${mediaId}"`);
+        const att = row ? (JSON.parse(row.attachments || "[]")).find((a) => a.id === mediaId) : null;
+        if (!row || !att || !String(att.mime).startsWith("audio/") || att.name || !this.canRead(u, row.channel)) return reply(null, "that voice message isn't there any more");
+        const hit = this.one("SELECT text FROM transcripts WHERE media_id = ?", mediaId);
+        if (hit) return reply(hit.text);
+        if (!this.aiReady()) return reply(null, "voice-message text isn't set up on this TMC Chatz");
+        if (!this.aiAllow(u.id, "transcribe")) return reply(null, "you've asked for a lot of voice-message text today: try again tomorrow");
+        try {
+          const bytes = await this.readMedia(mediaId);
+          if (!bytes) return reply(null, "that voice message isn't there any more");
+          if (bytes.length > 8 * 1024 * 1024) return reply(null, "that voice message is too long to turn into text");
+          const text = await this.aiTranscribe(bytes);
+          this.sql.exec("INSERT OR REPLACE INTO transcripts (media_id, text) VALUES (?, ?)", mediaId, text);
+          reply(text);
+        } catch (e) {
+          console.error("transcribe", e);
+          reply(null, "couldn't turn that into text right now");
+        }
+        return;
       }
 
       // ----- translate a message into your language -----

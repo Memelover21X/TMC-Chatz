@@ -1,6 +1,15 @@
 {
   "releases": [
     {
+      "id": "2026-12-15-voice-text",
+      "name": "Voice Text",
+      "date": "15 December 2026",
+      "items": [
+        "Show text under any voice message turns what was said into text, for when you can't listen",
+        "The text is kept, so it's there straight away next time"
+      ]
+    },
+    {
       "id": "2026-12-15-listen-along",
       "name": "Listen Along",
       "date": "15 December 2026",
