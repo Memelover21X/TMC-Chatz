@@ -91,12 +91,16 @@
   }
 
   let toastTimer;
-  function toast(text) {
+  /** a short message at the bottom; opts.action + opts.run add a button (it then stays a bit longer) */
+  function toast(text, opts) {
     const t = $("#toast");
     t.textContent = text;
+    if (opts?.action) {
+      t.append(" ", h("button", { class: "toast-action", text: opts.action, onclick: () => { t.classList.add("hidden"); opts.run(); } }));
+    }
     t.classList.remove("hidden");
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => t.classList.add("hidden"), 3200);
+    toastTimer = setTimeout(() => t.classList.add("hidden"), opts?.action ? 8000 : 3200);
   }
 
   function confetti(bits = ["🎉", "🎊", "✨", "🥳", "💖", "⭐"]) {
@@ -969,6 +973,7 @@
         S.everShown = true;
         if (!m.cached) {
           S.live = true;
+          send({ type: "saved" });
           setOffline("");
           checkForSiteUpdate();
           loadOutbox();
@@ -1108,6 +1113,12 @@
       }
       case "mentions":
         renderInbox(m);
+        break;
+      case "saved":
+        setSaved(m.items);
+        break;
+      case "reminder":
+        onReminder(m.item);
         break;
       case "sound":
         playSound(m.sound, m.from);
@@ -4697,7 +4708,8 @@ def tmc():
         u.turbo ? h("span", { class: "turbo-mini", title: "TMC Turbo", text: "⚡" }) : null,
         !m.webhook && isBirthdayToday(u) ? h("span", { class: "bday-mini", title: "It's their birthday today!", text: "🎂" }) : null,
         h("span", { class: "msg-time", text: stamp(m.ts) }),
-        m.pinned ? h("span", { class: "pin-mark", title: "Pinned", text: "📌" }) : null));
+        m.pinned ? h("span", { class: "pin-mark", title: "Pinned", text: "📌" }) : null,
+        isSaved(m.id) ? h("span", { class: "saved-mark", title: S.saved.get(m.id).remindAt && !S.saved.get(m.id).reminded ? `${L("Reminder")}: ${remindLabel(S.saved.get(m.id).remindAt)}` : L("Saved") }, ic(S.saved.get(m.id).remindAt && !S.saved.get(m.id).reminded ? "alarm-clock" : "bookmark")) : null));
     }
 
     if (S.editing === m.id) {
@@ -4761,6 +4773,10 @@ def tmc():
     }, ic("smile-plus")));
     actions.append(h("button", { title: "Reply", onclick: () => startReply(m) }, ic("reply")));
     if (canTranslate(m)) actions.append(h("button", { title: "Translate", onclick: () => translateMsg(m) }, ic("languages")));
+    if (m.kind !== "action") {
+      actions.append(h("button", { title: isSaved(m.id) ? "Remove from Saved" : "Save", class: isSaved(m.id) ? "on" : "", onclick: () => toggleSave(m) }, ic("bookmark")));
+      actions.append(h("button", { title: "Remind me", onclick: (e) => { e.stopPropagation(); actions.classList.add("pinned"); remindMenu(m, e.currentTarget); setTimeout(() => actions.classList.remove("pinned"), 4000); } }, ic("alarm-clock")));
+    }
     if (canForward(m)) actions.append(h("button", { title: "Forward", onclick: () => forwardDialog(m) }, ic("forward")));
     if (canThread(m)) actions.append(h("button", { title: m.thread ? "Open Thread" : "Create Thread", onclick: () => threadFrom(m) }, ic("message")));
     if (canPinHere(m.channel)) actions.append(h("button", { title: m.pinned ? "Unpin" : "Pin", onclick: () => send({ type: m.pinned ? "unpin" : "pin", id: m.id }) }, ic("pin")));
@@ -4813,6 +4829,8 @@ def tmc():
       h("div", { class: "sheet-group" },
         m.text ? item("copy", "Copy Text", () => copyText(m.text)) : null,
         canTranslate(m) ? item("languages", "Translate", () => translateMsg(m)) : null,
+        m.kind !== "action" ? item("bookmark", isSaved(m.id) ? "Remove from Saved" : "Save", () => toggleSave(m)) : null,
+        m.kind !== "action" ? item("alarm-clock", "Remind me", () => remindMenu(m, document.body)) : null,
         ...(() => {
           const imgs = (m.attachments || []).filter((a) => a.mime?.startsWith("image/"));
           return imgs.length ? [item("image", imgs.length > 1 ? "View Images" : "View Image", () => openLightbox(imgs, 0))] : [];
@@ -4946,18 +4964,115 @@ def tmc():
       ...m.results.map((msg) => resultRow(msg, !m.scope, null, m.text || "")),
       !tooShort && !m.results.length ? h("p", { class: "hint", text: "no messages found 🤷" }) : null);
   }
-  // ---------- mentions inbox ----------
-  function showInbox() {
-    send({ type: "mentions" });
-    modal("@ Mentions", [h("p", { class: "hint", text: "Where you were @mentioned or replied to in the last 30 days." }),
-      h("div", { id: "inbox-list", class: "result-list" }, h("p", { class: "hint", text: "loading…" }))], [{ text: "Close", cls: "brand" }], { wide: true });
+  // ---------- mentions inbox (and Saved) ----------
+  function showInbox(tab = "mentions") {
+    const tabs = h("div", { class: "inbox-tabs", role: "tablist" },
+      ...[["mentions", "at", "Mentions"], ["saved", "bookmark", "Saved"]].map(([id, icon, label]) =>
+        h("button", { class: id === tab ? "active" : "", role: "tab", "aria-selected": String(id === tab), dataset: { tab: id }, onclick: () => pick(id) }, ic(icon), h("span", { text: label }))));
+    const hint = h("p", { class: "hint" });
+    const list = h("div", { id: "inbox-list", class: "result-list" });
+    function pick(id) {
+      tab = id;
+      tabs.querySelectorAll("button").forEach((b) => { b.classList.toggle("active", b.dataset.tab === id); b.setAttribute("aria-selected", String(b.dataset.tab === id)); });
+      list.dataset.tab = id;
+      if (id === "mentions") {
+        hint.textContent = "Where you were @mentioned or replied to in the last 30 days.";
+        fill(list, h("p", { class: "hint", text: "loading…" }));
+        send({ type: "mentions" });
+      } else {
+        hint.textContent = "Messages you saved, and the ones you asked to be reminded about.";
+        renderSaved();
+        send({ type: "saved" });
+      }
+    }
+    modal("Inbox", [tabs, hint, list], [{ text: "Close", cls: "brand" }], { wide: true });
+    pick(tab);
   }
   function renderInbox(m) {
     const box = $("#inbox-list");
-    if (!box) return;
+    if (!box || box.dataset.tab === "saved") return;
     fill(box, ...m.results.map((msg) => resultRow(msg, true)), m.results.length ? null : h("div", { class: "friends-empty" }, h("div", { class: "big", text: "📭" }), h("p", { text: "no mentions yet" })));
   }
   $("#inbox-btn").addEventListener("click", showInbox);
+
+  // ---------- Saved messages & reminders ----------
+  S.saved = new Map(); // message id -> { messageId, savedAt, remindAt, reminded, message }
+  function setSaved(items) {
+    const before = new Set(S.saved.keys());
+    S.saved = new Map(items.map((x) => [x.messageId, x]));
+    renderSaved();
+    // the bookmark on any message whose saved state changed
+    for (const id of new Set([...before, ...S.saved.keys()])) if (before.has(id) !== S.saved.has(id)) rerenderMessage(id);
+  }
+  const isSaved = (id) => S.saved.has(id);
+  function remindLabel(at) {
+    const d = new Date(at), now = new Date();
+    const tomorrow = new Date(now); tomorrow.setDate(now.getDate() + 1);
+    const day = d.toDateString() === now.toDateString() ? L("Today") : d.toDateString() === tomorrow.toDateString() ? L("Tomorrow") : shortDate.format(d);
+    return `${day} ${timeFmt.format(d)}`;
+  }
+  function savedRow(x) {
+    const remove = h("button", { class: "icon-btn small", title: "Remove from Saved", onclick: (e) => { e.stopPropagation(); send({ type: "unsave", id: x.messageId }); } }, ic("x"));
+    const chip = x.remindAt ? h("span", { class: "remind-chip" + (x.reminded ? " done" : "") }, ic("alarm-clock"),
+      h("span", { text: x.reminded ? L("Reminded") : remindLabel(x.remindAt) })) : null;
+    if (!x.message) {
+      return h("div", { class: "result-row gone" }, h("div", { class: "result-body" },
+        h("div", { class: "result-text", text: L("This message isn't there any more.") })), chip, remove);
+    }
+    const row = resultRow(x.message, true);
+    row.append(...[chip, remove].filter(Boolean));
+    return row;
+  }
+  function renderSaved() {
+    const box = $("#inbox-list");
+    if (!box || box.dataset.tab !== "saved") return;
+    const items = [...S.saved.values()];
+    const soon = items.filter((x) => x.remindAt && !x.reminded);
+    const rest = items.filter((x) => !(x.remindAt && !x.reminded));
+    fill(box,
+      soon.length ? h("div", { class: "group-title", text: L("Reminders") }) : null, ...soon.map(savedRow),
+      rest.length && soon.length ? h("div", { class: "group-title", text: L("Saved") }) : null, ...rest.map(savedRow),
+      items.length ? null : h("div", { class: "friends-empty" }, h("div", { class: "big", text: "🔖" }),
+        h("p", { text: "Nothing saved yet. Save a message or ask to be reminded about it from its menu." })));
+  }
+  function onReminder(item) {
+    S.saved.set(item.messageId, item);
+    renderSaved();
+    const m = item.message;
+    tmcSound("mention");
+    toast(m ? `⏰ ${L("Reminder")}: ${nameOf(userOf(m.userId))}: ${(m.text || "📎").slice(0, 80)}` : `⏰ ${L("Reminder")}`, m ? { action: L("Open"), run: () => jumpTo(m.channel, m.id) } : undefined);
+  }
+  function toggleSave(m) {
+    if (isSaved(m.id)) { send({ type: "unsave", id: m.id }); toast("removed from Saved"); }
+    else { send({ type: "save", id: m.id }); toast("saved 🔖 find it in Inbox → Saved"); }
+  }
+  /** "remind me about this": a few quick times, or pick one */
+  function remindMenu(m, anchor) {
+    const at = (fn) => { const d = new Date(); fn(d); return d.getTime(); };
+    const set = (t) => { send({ type: "save", id: m.id, remindAt: t }); toast(`⏰ ${L("I'll remind you")} ${remindLabel(t)}`); };
+    const nineAm = (d, add) => { d.setDate(d.getDate() + add); d.setHours(9, 0, 0, 0); };
+    const nextMonday = (d) => nineAm(d, ((8 - d.getDay()) % 7) || 7);
+    const cur = S.saved.get(m.id);
+    showMenu(anchor, [
+      { icon: "alarm-clock", text: "In 20 minutes", run: () => set(Date.now() + 20 * 60e3) },
+      { icon: "alarm-clock", text: "In 1 hour", run: () => set(Date.now() + 3600e3) },
+      { icon: "alarm-clock", text: "In 3 hours", run: () => set(Date.now() + 3 * 3600e3) },
+      { icon: "alarm-clock", text: "Tomorrow morning", run: () => set(at((d) => nineAm(d, 1))) },
+      { icon: "alarm-clock", text: "Next week", run: () => set(at(nextMonday)) },
+      { icon: "calendar", text: "Pick a time…", run: () => {
+        const input = h("input", { class: "input", type: "datetime-local" });
+        const pad = (n) => String(n).padStart(2, "0");
+        const d = new Date(Date.now() + 3600e3);
+        input.value = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+        modal("Remind me", [field("When", input)], [{ text: "Cancel" }, { text: "Set Reminder", cls: "brand", run: () => {
+          const t = new Date(input.value).getTime();
+          if (!Number.isFinite(t) || t < Date.now() + 60e3) { toast("pick a time at least a minute from now"); return false; }
+          set(t);
+        } }]);
+      } },
+      cur?.remindAt && !cur.reminded ? { icon: "x", text: "Cancel Reminder", run: () => send({ type: "save", id: m.id }) } : null,
+    ].filter(Boolean));
+  }
 
   /** one message in the search / pins list */
   function resultRow(msg, showChat, unpin, highlight) {

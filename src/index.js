@@ -321,6 +321,15 @@ const SCHEMA = [
      ends_at INTEGER NOT NULL,
      mention INTEGER NOT NULL DEFAULT 0,
      PRIMARY KEY (bot_id, user_id))`,
+  // messages you saved for later, and reminders about them (remind_at set)
+  `CREATE TABLE IF NOT EXISTS saved_messages (
+     user_id TEXT NOT NULL,
+     message_id TEXT NOT NULL,
+     saved_at INTEGER NOT NULL,
+     remind_at INTEGER,
+     reminded INTEGER NOT NULL DEFAULT 0,
+     PRIMARY KEY (user_id, message_id))`,
+  `CREATE INDEX IF NOT EXISTS saved_by_remind ON saved_messages(reminded, remind_at)`,
   // translations of messages, kept so asking again costs nothing (source = the text that was translated)
   `CREATE TABLE IF NOT EXISTS translations (
      message_id TEXT NOT NULL,
@@ -1290,7 +1299,8 @@ export class Hub extends DurableObject {
     const timers = this.one("SELECT MIN(next_at) AS t FROM bot_timers")?.t ?? null;
     const bdays = this.nextBirthdayRun();
     const timeoutEnds = this.one("SELECT MIN(ends_at) AS t FROM bot_timeout_ends")?.t ?? null;
-    const when = [next, more, timers, bdays, timeoutEnds].filter((t) => t != null).sort((a, b) => a - b)[0];
+    const reminders = this.one("SELECT MIN(remind_at) AS t FROM saved_messages WHERE reminded = 0 AND remind_at IS NOT NULL")?.t ?? null;
+    const when = [next, more, timers, bdays, timeoutEnds, reminders].filter((t) => t != null).sort((a, b) => a - b)[0];
     if (when == null) return;
     const current = await this.ctx.storage.getAlarm();
     if (!current || current > when) await this.ctx.storage.setAlarm(Math.max(Date.now() + 1000, when));
@@ -1309,8 +1319,33 @@ export class Hub extends DurableObject {
     await this.runBotTimers(now).catch((e) => console.error("bot timers", e));
     await this.runBirthdays(now).catch((e) => console.error("birthdays", e));
     await this.runTimeoutEnds(now).catch((e) => console.error("timeout ends", e));
+    await this.runReminders(now).catch((e) => console.error("reminders", e));
     await this.scheduleAlarm();
   }
+  // ---------- Saved messages & reminders ----------
+  savedItem(r, u) {
+    const row = this.one("SELECT * FROM messages WHERE id = ?", r.message_id);
+    const ok = row && this.canRead(u, row.channel);
+    return { messageId: r.message_id, savedAt: r.saved_at, remindAt: r.remind_at ?? null, reminded: !!r.reminded, message: ok ? this.message(row) : null };
+  }
+  savedList(u) {
+    return this.all("SELECT * FROM saved_messages WHERE user_id = ? ORDER BY COALESCE(CASE WHEN reminded = 0 THEN remind_at END, 9e15), saved_at DESC LIMIT 300", u.id)
+      .map((r) => this.savedItem(r, u));
+  }
+  async runReminders(now) {
+    for (const r of this.all("SELECT * FROM saved_messages WHERE reminded = 0 AND remind_at IS NOT NULL AND remind_at <= ? LIMIT 100", now + 2_000)) {
+      this.sql.exec("UPDATE saved_messages SET reminded = 1 WHERE user_id = ? AND message_id = ?", r.user_id, r.message_id);
+      const u = this.user(r.user_id);
+      if (!u) continue;
+      const item = this.savedItem({ ...r, reminded: 1 }, u);
+      this.notify(u.id, { type: "reminder", item });
+      const m = item.message;
+      const who = m ? (this.user(m.userId)?.display_name || this.user(m.userId)?.username || "someone") : null;
+      const body = m ? `${who}: ${(m.text || (m.attachments?.length ? "📎 a file" : "a message")).slice(0, 140)}` : "that message isn't there any more";
+      await this.pushTo([u.id], { kind: "reminder", title: "⏰ Reminder", body, tag: `remind:${r.message_id}`, url: m ? `/#${encodeURIComponent(m.channel)}` : "/" }, { force: true });
+    }
+  }
+
   /** a timeout a bot gave out has ended: tell them (in the channel it happened in) */
   async runTimeoutEnds(now) {
     for (const r of this.all("SELECT * FROM bot_timeout_ends WHERE ends_at <= ? LIMIT 50", now + 2_000)) {
@@ -2558,6 +2593,7 @@ export class Hub extends DurableObject {
     this.sql.exec("DELETE FROM friendships WHERE a = ? OR b = ?", id, id);
     this.sql.exec("DELETE FROM blocks WHERE blocker = ? OR blocked = ?", id, id);
     this.sql.exec("DELETE FROM read_states WHERE user_id = ?", id);
+    this.sql.exec("DELETE FROM saved_messages WHERE user_id = ?", id);
     this.sql.exec("DELETE FROM push_subs WHERE user_id = ?", id);
     this.sql.exec("DELETE FROM tickets WHERE user_id = ?", id);
     this.sql.exec("DELETE FROM sessions WHERE user_id = ?", id);
@@ -3956,6 +3992,31 @@ export class Hub extends DurableObject {
           if (b) this.ctx.waitUntil(this.runOneBot(b, b.server_id, { type: i >= 0 ? "unreaction" : "reaction", emoji, user: u, channel: row.channel, messageId: row.id }).catch((e) => console.error("bots", e)));
         }
         return;
+      }
+
+      // ----- save a message for later (and maybe get reminded about it) -----
+      case "save": {
+        const row = this.one("SELECT id, channel FROM messages WHERE id = ?", String(d.id ?? ""));
+        if (!row || !this.canRead(u, row.channel)) return err("that message can't be saved");
+        const remindAt = Number.isFinite(d.remindAt) ? Math.round(d.remindAt) : null;
+        if (remindAt != null && (remindAt < Date.now() + 30_000 || remindAt > Date.now() + 366 * 86400e3)) return err("pick a time from a minute to a year from now");
+        if (!this.one("SELECT 1 AS x FROM saved_messages WHERE user_id = ? AND message_id = ?", u.id, row.id)
+          && this.one("SELECT COUNT(*) AS n FROM saved_messages WHERE user_id = ?", u.id).n >= 300) return err("you've saved 300 messages: remove some first");
+        this.sql.exec(
+          `INSERT INTO saved_messages (user_id, message_id, saved_at, remind_at, reminded) VALUES (?, ?, ?, ?, 0)
+           ON CONFLICT (user_id, message_id) DO UPDATE SET remind_at = excluded.remind_at, reminded = 0`,
+          u.id, row.id, Date.now(), remindAt);
+        if (remindAt != null) await this.scheduleAlarm();
+        this.notify(u.id, { type: "saved", items: this.savedList(u) });
+        return;
+      }
+      case "unsave": {
+        this.sql.exec("DELETE FROM saved_messages WHERE user_id = ? AND message_id = ?", u.id, String(d.id ?? ""));
+        this.notify(u.id, { type: "saved", items: this.savedList(u) });
+        return;
+      }
+      case "saved": {
+        return ws.send(JSON.stringify({ type: "saved", items: this.savedList(u) }));
       }
 
       // ----- translate a message into your language -----

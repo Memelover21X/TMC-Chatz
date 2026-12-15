@@ -1,6 +1,16 @@
 {
   "releases": [
     {
+      "id": "2026-12-15-saved-reminders",
+      "name": "Saved & Reminders",
+      "date": "15 December 2026",
+      "items": [
+        "Save any message with the new 🔖 button (or long-press on a phone) and find it again in Inbox → Saved",
+        "Remind me: get a nudge about a message in 20 minutes, an hour, tomorrow morning, next week or any time you pick",
+        "Reminders arrive as a notification on your phone or PC, with a button that jumps straight to the message"
+      ]
+    },
+    {
       "id": "2026-12-15-translate",
       "name": "Translate",
       "date": "15 December 2026",
