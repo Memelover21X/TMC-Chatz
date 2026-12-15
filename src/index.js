@@ -321,6 +321,15 @@ const SCHEMA = [
      ends_at INTEGER NOT NULL,
      mention INTEGER NOT NULL DEFAULT 0,
      PRIMARY KEY (bot_id, user_id))`,
+  // Listen Along: what someone is playing in Tunes (shareable links only), and who's listening with them
+  `CREATE TABLE IF NOT EXISTS listen_hosts (
+     user_id TEXT PRIMARY KEY,
+     state TEXT NOT NULL,
+     updated INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS listen_along (
+     listener_id TEXT PRIMARY KEY,
+     host_id TEXT NOT NULL,
+     since INTEGER NOT NULL)`,
   // messages you saved for later, and reminders about them (remind_at set)
   `CREATE TABLE IF NOT EXISTS saved_messages (
      user_id TEXT NOT NULL,
@@ -1322,6 +1331,45 @@ export class Hub extends DurableObject {
     await this.runReminders(now).catch((e) => console.error("reminders", e));
     await this.scheduleAlarm();
   }
+  // ---------- Listen Along ----------
+  /** a host's playing state, checked (only links everyone can play: audio links and YouTube) */
+  static alongState(x) {
+    if (!x || typeof x !== "object") return null;
+    const base = { title: oneLine(x.title, 120) || "Untitled", artist: oneLine(x.artist, 80) || "", playing: !!x.playing,
+      pos: Math.max(0, Math.min(86400, Number(x.pos) || 0)) };
+    if (x.kind === "youtube" && /^[\w-]{11}$/.test(String(x.ytId))) return { kind: "youtube", ytId: String(x.ytId), ...base };
+    if (x.kind === "url" && /^https:\/\/\S{4,1000}$/i.test(String(x.url))) return { kind: "url", url: String(x.url), ...base };
+    return null;
+  }
+  alongListeners(hostId) {
+    return this.all("SELECT listener_id FROM listen_along WHERE host_id = ?", hostId).map((r) => r.listener_id);
+  }
+  /** tell the host who's listening, and the listeners what's playing */
+  alongPush(hostId) {
+    const row = this.one("SELECT state, updated FROM listen_hosts WHERE user_id = ?", hostId);
+    const listeners = this.alongListeners(hostId);
+    this.notify(hostId, { type: "along_listeners", listeners });
+    const msg = { type: "along_state", hostId, state: row ? JSON.parse(row.state) : null, at: row?.updated ?? Date.now(), now: Date.now() };
+    for (const id of listeners) this.notify(id, msg);
+  }
+  alongLeave(listenerId) {
+    const row = this.one("SELECT host_id FROM listen_along WHERE listener_id = ?", listenerId);
+    if (!row) return;
+    this.sql.exec("DELETE FROM listen_along WHERE listener_id = ?", listenerId);
+    this.notify(row.host_id, { type: "along_listeners", listeners: this.alongListeners(row.host_id) });
+  }
+  alongStop(hostId) {
+    if (!this.one("SELECT 1 AS x FROM listen_hosts WHERE user_id = ?", hostId)) return;
+    this.sql.exec("DELETE FROM listen_hosts WHERE user_id = ?", hostId);
+    this.alongPush(hostId);
+  }
+  /** friends, or people in a hub together, can listen along (not if either blocked the other) */
+  canListenWith(u, hostId) {
+    if (u.id === hostId || this.blockedEitherWay(u.id, hostId)) return false;
+    return this.areFriends(u.id, hostId)
+      || !!this.one("SELECT 1 AS x FROM server_members a JOIN server_members b ON a.server_id = b.server_id WHERE a.user_id = ? AND b.user_id = ?", u.id, hostId);
+  }
+
   // ---------- Saved messages & reminders ----------
   savedItem(r, u) {
     const row = this.one("SELECT * FROM messages WHERE id = ?", r.message_id);
@@ -3994,6 +4042,31 @@ export class Hub extends DurableObject {
         return;
       }
 
+      // ----- Listen Along -----
+      case "tunes_share": {
+        // the host's player: what's on and where it's up to (null = stopped or not shareable)
+        const state = Hub.alongState(d.state);
+        if (!state) { this.alongStop(u.id); return; }
+        this.sql.exec("INSERT OR REPLACE INTO listen_hosts (user_id, state, updated) VALUES (?, ?, ?)", u.id, JSON.stringify(state), Date.now());
+        this.alongPush(u.id);
+        return;
+      }
+      case "along_join": {
+        const hostId = String(d.hostId ?? "");
+        if (!this.canListenWith(u, hostId)) return err("you can only listen along with friends or people in your hubs");
+        // (the host's player checks in every 15 seconds: older than a minute means it's gone)
+        if (!this.one("SELECT 1 AS x FROM listen_hosts WHERE user_id = ? AND updated > ?", hostId, Date.now() - 60_000)) return err("they aren't playing anything you can listen along to right now");
+        if (this.one("SELECT 1 AS x FROM listen_hosts WHERE user_id = ?", u.id)) this.alongStop(u.id);
+        this.alongLeave(u.id);
+        this.sql.exec("INSERT INTO listen_along (listener_id, host_id, since) VALUES (?, ?, ?)", u.id, hostId, Date.now());
+        this.alongPush(hostId);
+        return;
+      }
+      case "along_leave": {
+        this.alongLeave(u.id);
+        return;
+      }
+
       // ----- save a message for later (and maybe get reminded about it) -----
       case "save": {
         const row = this.one("SELECT id, channel FROM messages WHERE id = ?", String(d.id ?? ""));
@@ -4258,6 +4331,7 @@ export class Hub extends DurableObject {
           const prev = Hub.activityOf(u);
           const name = oneLine(x.name, 60), details = oneLine(x.details, 100);
           next = { type: x.type, name, details, auto: !!x.auto, since: prev && prev.name === name && prev.type === x.type ? prev.since : Date.now() };
+          if (x.type === "listening" && x.along) next.along = true; // friends can Listen Along
         } else if (d.auto && Hub.activityOf(u) && !Hub.activityOf(u).auto) {
           return; // a game closing doesn't clear an activity you set by hand
         }
@@ -5894,6 +5968,12 @@ export class Hub extends DurableObject {
     if (a?.voice) this.pushVoice(a.voice.room, { gone: ws });
     if (!a?.ready) return;
     const u = this.user(a.userId);
-    if (u && this.presence(u, ws) === "offline") this.pushUser(u.id, ws);
+    if (!u) return;
+    // gone everywhere: stop listening along, and stop sharing to listeners
+    if (!this.ctx.getWebSockets(u.id).some((w) => w !== ws && w.deserializeAttachment()?.ready)) {
+      this.alongLeave(u.id);
+      this.alongStop(u.id);
+    }
+    if (this.presence(u, ws) === "offline") this.pushUser(u.id, ws);
   }
 }

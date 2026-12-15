@@ -424,7 +424,10 @@
         h("div", { class: "pc-act-ic" }, ic(ACT_ICON[u.activity.type] || "zap")),
         h("div", {}, h("small", { text: ACT_VERB[u.activity.type] || "Playing" }), h("b", { text: u.activity.name }),
           u.activity.details ? h("span", { text: u.activity.details }) : null,
-          h("span", { class: "hint", text: `for ${sinceText(u.activity.since)}` }))) : null,
+          h("span", { class: "hint", text: `for ${sinceText(u.activity.since)}` }),
+          u.activity.type === "listening" && u.activity.along && u.id !== S.me?.id
+            ? h("button", { class: "btn small-btn brand pc-along", onclick: () => { closePopout?.(); joinAlong(u.id); openChannel("tunes"); } }, ic("headphones"), L("Listen Along"))
+            : null)) : null,
       h("div", { class: "pc-sep" }),
       bio ? h("div", { class: "pc-section" }, h("h4", { text: sp?.bio ? `About Me in ${sv.name}` : "About Me" }), h("p", {}, ...formatText(bio, { noEmbeds: true }))) : null,
       sv && rolesOfUser(sv, u.id).length ? h("div", { class: "pc-section" }, h("h4", { text: "Roles" }),
@@ -1119,6 +1122,12 @@
         break;
       case "reminder":
         onReminder(m.item);
+        break;
+      case "along_state":
+        onAlongState(m);
+        break;
+      case "along_listeners":
+        onAlongListeners(m);
         break;
       case "sound":
         playSound(m.sound, m.from);
@@ -2734,6 +2743,9 @@
     tracks: [], loaded: false, current: null, playing: false, mode: null, tab: "library",
     shuffle: localStorage.getItem("tmc-tunes-shuffle") === "on", repeat: localStorage.getItem("tmc-tunes-repeat") || "off",
     objectUrl: null, embed: null, sp: null, spTimer: 0, spSearch: [], spError: "",
+    along: null, // listening along with: { hostId, ended }
+    listeners: [], // who's listening along with you
+    ytTime: 0,
   };
   const tunesAudio = new Audio();
   tunesAudio.preload = "metadata";
@@ -2793,7 +2805,7 @@
     if (!shareListening() || !S.me) return;
     const manual = S.me.activity && !S.me.activity.auto && S.me.activity.type !== "listening";
     if (manual) return; // don't replace a status you set yourself
-    if (on && T.current) send({ type: "set_activity", activity: { type: "listening", name: T.current.title.slice(0, 60), details: T.current.source === "On this device" ? "on TMC Tunes" : T.current.source, auto: true }, auto: true });
+    if (on && T.current) send({ type: "set_activity", activity: { type: "listening", name: T.current.title.slice(0, 60), details: T.current.source === "On this device" ? "on TMC Tunes" : T.current.source, auto: true, along: alongable() }, auto: true });
     else send({ type: "set_activity", activity: null, auto: true });
   }
   function tunesChanged() {
@@ -2808,6 +2820,7 @@
       } catch { /* not supported */ }
     }
     safe(() => window.TMCApp?.musicState?.(!!(T.current && T.playing), T.current ? T.current.title : ""));
+    shareTunes();
   }
   function stopEmbed() {
     T.embed = null;
@@ -2815,6 +2828,7 @@
   }
   function playTune(t) {
     if (!t) return;
+    if (T.along && !t.alongOf) leaveAlong(true);
     tunesAudio.pause();
     stopEmbed();
     if (T.objectUrl) { URL.revokeObjectURL(T.objectUrl); T.objectUrl = null; }
@@ -2829,7 +2843,7 @@
       // YouTube and Spotify play in their own player, shown in Tunes
       T.mode = t.kind;
       T.embed = t.kind === "youtube"
-        ? `https://www.youtube-nocookie.com/embed/${t.ytId}?autoplay=1&enablejsapi=1&playsinline=1&origin=${encodeURIComponent(location.origin)}`
+        ? `https://www.youtube-nocookie.com/embed/${t.ytId}?autoplay=1&enablejsapi=1&playsinline=1&origin=${encodeURIComponent(location.origin)}${t.startAt ? `&start=${Math.floor(t.startAt)}` : ""}`
         : `https://open.spotify.com/embed/${t.sp.type}/${t.sp.id}?utm_source=tmc`;
       T.playing = true;
       setListening(true);
@@ -2838,12 +2852,14 @@
     tunesChanged();
   }
   function toggleTunes() {
+    if (T.along) leaveAlong(true);
     if (!T.current) return T.tracks.length ? playTune(T.shuffle ? T.tracks[Math.floor(Math.random() * T.tracks.length)] : T.tracks[0]) : openChannel("tunes");
     if (T.mode === "youtube") return tunesYt(T.playing ? "pauseVideo" : "playVideo");
     if (T.mode !== "audio") return openChannel("tunes"); // Spotify's player has its own buttons
     if (tunesAudio.paused) tunesAudio.play().catch(() => {}); else tunesAudio.pause();
   }
   function stepTunes(dir) {
+    if (T.along) { if (T.along.ended) return; leaveAlong(true); }
     if (!T.tracks.length) return;
     if (dir < 0 && T.mode === "audio" && tunesAudio.currentTime > 3) { tunesAudio.currentTime = 0; return; }
     const i = T.tracks.findIndex((x) => x.id === T.current?.id);
@@ -2853,6 +2869,7 @@
     playTune(T.tracks[j]);
   }
   function stopTunes() {
+    if (T.along) leaveAlong(true);
     tunesAudio.pause();
     tunesAudio.removeAttribute("src");
     stopEmbed();
@@ -2865,7 +2882,7 @@
   }
   tunesAudio.addEventListener("play", () => { T.playing = true; setListening(true); tunesChanged(); });
   tunesAudio.addEventListener("pause", () => { T.playing = false; tunesChanged(); });
-  tunesAudio.addEventListener("ended", () => (T.repeat === "one" ? (tunesAudio.currentTime = 0, tunesAudio.play().catch(() => {})) : stepTunes(1)));
+  tunesAudio.addEventListener("ended", () => T.along ? (T.along.ended = true) : (T.repeat === "one" ? (tunesAudio.currentTime = 0, tunesAudio.play().catch(() => {})) : stepTunes(1)));
   tunesAudio.addEventListener("timeupdate", () => {
     const bar = $("#tunes-seek");
     if (bar && !bar.matches(":active")) { bar.max = tunesAudio.duration || 0; bar.value = tunesAudio.currentTime; }
@@ -2876,15 +2893,16 @@
     if (mini) mini.style.width = `${tunesAudio.duration ? (tunesAudio.currentTime / tunesAudio.duration) * 100 : 0}%`;
   });
   // YouTube's player tells us when a video ends (so the next track starts)
-  function tunesYt(func) {
+  function tunesYt(func, args = []) {
     const f = $(".tunes-embed iframe[data-kind=youtube]");
-    f?.contentWindow?.postMessage(JSON.stringify({ event: "command", func, args: [] }), "https://www.youtube-nocookie.com");
+    f?.contentWindow?.postMessage(JSON.stringify({ event: "command", func, args }), "https://www.youtube-nocookie.com");
   }
   window.addEventListener("message", (e) => {
     if (e.origin !== "https://www.youtube-nocookie.com" || T.mode !== "youtube") return;
     let d;
     try { d = typeof e.data === "string" ? JSON.parse(e.data) : e.data; } catch { return; }
     const st = d?.info?.playerState;
+    if (typeof d?.info?.currentTime === "number") T.ytTime = d.info.currentTime;
     if (d?.info?.videoData?.title && T.current?.kind === "youtube" && T.current.title === "YouTube video") {
       T.current.title = d.info.videoData.title.slice(0, 120);
       if (d.info.videoData.author) T.current.artist = d.info.videoData.author;
@@ -2892,7 +2910,7 @@
       setListening(true);
       tunesChanged();
     }
-    if (st === 0) T.repeat === "one" ? tunesYt("playVideo") : stepTunes(1);
+    if (st === 0) T.along ? (T.along.ended = true) : T.repeat === "one" ? tunesYt("playVideo") : stepTunes(1);
     else if (st === 1 && !T.playing) { T.playing = true; tunesChanged(); }
     else if (st === 2 && T.playing) { T.playing = false; tunesChanged(); }
   });
@@ -3003,6 +3021,99 @@
   function tunesArt(t, size = "big") {
     return h("div", { class: `tn-art ${size} k-${t?.kind || "none"}` }, ic(t?.kind === "youtube" ? "play" : t?.kind === "url" ? "link" : "music"));
   }
+  // ---------- Listen Along ----------
+  // you: what you play from a link (not files on your device, not Spotify) can be followed by friends
+  const alongable = () => !!(T.current && !T.along && (T.current.kind === "url" || T.current.kind === "youtube") && shareListening());
+  const tunesPos = () => (T.mode === "youtube" ? T.ytTime : tunesAudio.currentTime) || 0;
+  let lastShare = "", shareTimer = 0;
+  function shareTunes() {
+    if (!S.me || !S.live) return;
+    const t = T.current;
+    const state = alongable() ? { kind: t.kind, url: t.url, ytId: t.ytId, title: t.title, artist: t.artist || t.source, playing: T.playing, pos: tunesPos() } : null;
+    // tell the server when something changes (where it's up to is sent every 15 seconds while playing)
+    const key = JSON.stringify(state && { ...state, pos: 0 });
+    if (key === lastShare && state) return;
+    if (!state && lastShare === "null") return;
+    lastShare = key;
+    send({ type: "tunes_share", state });
+  }
+  setInterval(() => {
+    if (alongable()) { lastShare = ""; shareTunes(); }
+  }, 15000);
+  tunesAudio.addEventListener("seeked", () => { if (alongable()) { lastShare = ""; shareTunes(); } });
+  function onAlongListeners(m) {
+    T.listeners = m.listeners || [];
+    renderTunesMini();
+    if (S.channel === "tunes") renderTunes();
+  }
+  // them: follow what a friend is playing
+  function joinAlong(hostId) {
+    send({ type: "along_join", hostId });
+    T.along = { hostId, ended: false, pending: true };
+    toast(`🎧 ${L("joining")} ${nameOf(userOf(hostId))}…`);
+  }
+  function leaveAlong(quiet) {
+    if (!T.along) return;
+    T.along = null;
+    send({ type: "along_leave" });
+    if (!quiet) { tunesAudio.pause(); stopEmbed(); T.current = null; T.playing = false; T.mode = null; setListening(false); toast(L("stopped listening along")); }
+    tunesChanged();
+    if (S.channel === "tunes") renderTunes();
+  }
+  function onAlongState(m) {
+    if (!T.along || T.along.hostId !== m.hostId) return;
+    const host = nameOf(userOf(m.hostId));
+    const st = m.state;
+    if (!st) {
+      // they stopped (or went offline)
+      T.along = null;
+      tunesAudio.pause(); stopEmbed();
+      T.current = null; T.playing = false; T.mode = null;
+      setListening(false);
+      tunesChanged();
+      return toast(`${host} ${L("stopped playing")}`);
+    }
+    const firstTime = T.along.pending;
+    T.along.pending = false;
+    // where they are now (their position when they last told the server, plus the time since)
+    const skew = m.now - Date.now();
+    const pos = st.pos + (st.playing ? Math.max(0, (Date.now() + skew - m.at) / 1000) : 0);
+    const same = T.current?.alongOf === m.hostId && (st.kind === "youtube" ? T.current.ytId === st.ytId : T.current.url === st.url);
+    if (!same) {
+      T.along.ended = false;
+      playTune({ id: `along:${m.hostId}`, alongOf: m.hostId, kind: st.kind, url: st.url, ytId: st.ytId, title: st.title, artist: st.artist,
+        source: `${L("with")} ${host}`, startAt: pos });
+      if (st.kind === "url") {
+        const seekTo = () => { if (Math.abs(tunesAudio.currentTime - pos) > 1.5) tunesAudio.currentTime = pos; if (!st.playing) tunesAudio.pause(); };
+        tunesAudio.readyState >= 1 ? seekTo() : tunesAudio.addEventListener("loadedmetadata", seekTo, { once: true });
+      }
+      if (firstTime) toast(`🎧 ${L("Listening along with")} ${host}`);
+      return;
+    }
+    if (st.kind === "url") {
+      if (Math.abs(tunesAudio.currentTime - pos) > 2.5 && tunesAudio.readyState >= 1) tunesAudio.currentTime = pos;
+      if (st.playing && tunesAudio.paused) tunesAudio.play().catch(() => {});
+      if (!st.playing && !tunesAudio.paused) tunesAudio.pause();
+    } else {
+      if (Math.abs(T.ytTime - pos) > 3) tunesYt("seekTo", [pos, true]);
+      tunesYt(st.playing ? "playVideo" : "pauseVideo");
+    }
+  }
+  /** the bar under "Now playing": listening along with someone, or who's listening with you */
+  function alongBar() {
+    if (T.along && T.current?.alongOf) {
+      const u = userOf(T.along.hostId);
+      return h("div", { class: "tn-along" }, avatarEl(u, 22), h("span", {}, `🎧 ${L("Listening along with")} `, h("b", { text: nameOf(u) })),
+        h("button", { class: "btn small-btn", onclick: () => leaveAlong(false) }, L("Leave")));
+    }
+    if (T.listeners.length && alongable()) {
+      const people = T.listeners.map((id) => userOf(id));
+      return h("div", { class: "tn-along" }, h("span", { class: "tn-along-faces" }, ...people.slice(0, 4).map((u) => avatarEl(u, 22))),
+        h("span", { text: `${people.length === 1 ? nameOf(people[0]) + " " + L("is listening along") : `${people.length} ${L("people are listening along")}`}` }));
+    }
+    return null;
+  }
+
   function renderTunes() {
     const view = $("#tunes-view");
     if (!view || S.channel !== "tunes") return;
@@ -3043,7 +3154,8 @@
             onclick: () => { T.repeat = T.repeat === "off" ? "all" : T.repeat === "all" ? "one" : "off"; localStorage.setItem("tmc-tunes-repeat", T.repeat); renderTunes(); } },
             ic("repeat"), T.repeat === "one" ? h("small", { text: "1" }) : null),
           t ? tBtn("x", "Stop", stopTunes) : null),
-        T.mode === "audio" ? h("label", { class: "tn-vol-row" }, ic("volume"), vol) : null));
+        T.mode === "audio" ? h("label", { class: "tn-vol-row" }, ic("volume"), vol) : null,
+        alongBar()));
     const tabs = h("div", { class: "segmented tn-tabs", role: "tablist" },
       ...[["library", "Library"], ["spotify", "Spotify"]].map(([id, label]) => h("button", { role: "tab", class: T.tab === id ? "active" : "", "aria-selected": String(T.tab === id), onclick: () => { T.tab = id; renderTunes(); if (id === "spotify") spotifyPoll(); } }, label)));
     let body;
@@ -3135,7 +3247,7 @@
     fill(tunesMini,
       h("div", { class: "tm-progress", "aria-hidden": "true" }, h("i")),
       h("button", { class: "tm-open", onclick: () => openChannel("tunes"), "aria-label": `Open Tunes: ${t.title}` },
-        tunesArt(t, "small"), h("span", { class: "tm-text" }, h("b", { text: t.title }), h("small", { text: T.playing ? (t.artist || t.source) : "Paused" }))),
+        tunesArt(t, "small"), h("span", { class: "tm-text" }, h("b", { text: t.title }), h("small", { text: T.along ? `🎧 ${t.source}` : T.listeners.length && alongable() ? `🎧 ${T.listeners.length} ${L("listening along")}` : T.playing ? (t.artist || t.source) : "Paused" }))),
       h("button", { class: "tn-btn", "aria-label": T.playing ? "Pause" : "Play", onclick: toggleTunes }, ic(T.playing ? "pause" : "play")),
       h("button", { class: "tn-btn", "aria-label": "Next", onclick: () => stepTunes(1) }, ic("skip-forward")));
   }

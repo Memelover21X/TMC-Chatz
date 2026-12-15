@@ -1,6 +1,17 @@
 {
   "releases": [
     {
+      "id": "2026-12-15-listen-along",
+      "name": "Listen Along",
+      "date": "15 December 2026",
+      "items": [
+        "Listen along with friends: when a friend plays a music link or YouTube in Tunes, open their profile and tap 🎧 Listen Along",
+        "You hear the same song at the same moment: pauses, skips and jumps follow along",
+        "See who's listening along with you in Tunes, and leave any time",
+        "Works with friends and people in your hubs (music on your device and Spotify stay just yours)"
+      ]
+    },
+    {
       "id": "2026-12-15-saved-reminders",
       "name": "Saved & Reminders",
       "date": "15 December 2026",
