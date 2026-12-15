@@ -510,3 +510,46 @@ svg.ic { stroke-width: 2.3; stroke-linecap: round; stroke-linejoin: round; }
 .vm-text { padding: 8px 12px; border-radius: 12px; background: color-mix(in srgb, currentColor 7%, transparent); font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .vm-text.loading { display: inline-flex; align-items: center; gap: 6px; opacity: .7; font-size: 12.5px; background: none; padding: 2px 4px; }
 .vm-hide { display: inline-block; margin-top: 4px; font-size: 12px; opacity: .7; cursor: pointer; text-decoration: underline; }
+
+/* ---------- Accessibility ---------- */
+@font-face { font-family: "Atkinson Hyperlegible"; src: url("/fonts/atkinson-hyperlegible-latin-400-normal.woff2") format("woff2"); font-weight: 400; font-style: normal; font-display: swap; }
+@font-face { font-family: "Atkinson Hyperlegible"; src: url("/fonts/atkinson-hyperlegible-latin-700-normal.woff2") format("woff2"); font-weight: 600 800; font-style: normal; font-display: swap; }
+/* keyboard focus is always easy to see */
+:focus-visible { outline: 2px solid var(--brand, #6a6ff5); outline-offset: 2px; }
+.a11y-row { margin: 10px 0; }
+
+/* easy-read font */
+html:root[data-easyfont="on"] {
+  --font-ui: "Atkinson Hyperlegible", Verdana, "Segoe UI", system-ui, sans-serif;
+  --font-display: "Atkinson Hyperlegible", Verdana, "Segoe UI", system-ui, sans-serif;
+  --font-serif: "Atkinson Hyperlegible", Verdana, "Segoe UI", system-ui, sans-serif;
+}
+html:root[data-easyfont="on"] body, html:root[data-easyfont="on"] :is(input, textarea, button, select, h1, h2, h3, .msg-text) { font-family: var(--font-ui); font-style: normal; }
+html:root[data-easyfont="on"] :is(.msg-text, .vm-text, .msg-tr-text, p, .hint) { letter-spacing: .02em; word-spacing: .08em; line-height: 1.6; }
+
+/* high contrast */
+html:root[data-contrast="high"] { --text: #ffffff; --text-strong: #ffffff; --muted: #e4e4ee; --faint: #cfcfdc; --line: rgba(255, 255, 255, .6); }
+html:root[data-contrast="high"][data-theme="light"] { --text: #000000; --text-strong: #000000; --muted: #16161f; --faint: #2a2a36; --line: rgba(0, 0, 0, .65); }
+html:root[data-contrast="high"] :is(.hint, .msg-time, .tn-sub, .result-head, .vm-show-text, .msg-tr-foot, small) { opacity: 1 !important; color: var(--text-strong) !important; }
+html:root[data-contrast="high"] :is(.btn, .input, input:not([type=checkbox]):not([type=range]), textarea:not(#input), select, .msg-text, .menu, .modal, .toast, .composer) { border: 1px solid var(--text-strong) !important; }
+html:root[data-contrast="high"] #input:focus-visible { outline: none; }
+html:root[data-contrast="high"] .composer:focus-within { outline: 3px solid #ffd400; outline-offset: 2px; }
+html:root[data-contrast="high"][data-theme="light"] .composer:focus-within { outline-color: #0040ff; }
+html:root[data-contrast="high"] :focus-visible { outline: 3px solid #ffd400; outline-offset: 2px; }
+html:root[data-contrast="high"][data-theme="light"] :focus-visible { outline-color: #0040ff; }
+html:root[data-contrast="high"] :is(a, .msg-text a) { text-decoration: underline; }
+
+/* underlined links */
+html:root[data-links="underline"] :is(a, .msg-text a, .link) { text-decoration: underline !important; text-underline-offset: 2px; }
+
+/* less motion */
+html:root[data-motion="reduce"] *, html:root[data-motion="reduce"] *::before, html:root[data-motion="reduce"] *::after {
+  animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; scroll-behavior: auto !important;
+}
+html:root[data-motion="reduce"] .confetti { display: none !important; }
+
+/* bigger buttons */
+html:root[data-bigtargets="on"] :is(.icon-btn, .msg-actions button, .tn-btn, .vm-play) { min-width: 44px; min-height: 44px; }
+html:root[data-bigtargets="on"] .btn { min-height: 44px; padding-inline: 18px; }
+html:root[data-bigtargets="on"] :is(.menu-item, .settings-nav button, .ch-row, .channel) { min-height: 44px; }
+html:root[data-bigtargets="on"] input.switch { transform: scale(1.2); }

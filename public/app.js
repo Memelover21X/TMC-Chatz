@@ -48,6 +48,7 @@
       if (kid == null || kid === false) continue;
       e.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
     }
+    if (tag === "button" && props?.title && !props["aria-label"] && !e.textContent.trim()) e.setAttribute("aria-label", props.title);
     return e;
   }
 
@@ -104,6 +105,7 @@
   }
 
   function confetti(bits = ["🎉", "🎊", "✨", "🥳", "💖", "⭐"]) {
+    if (document.documentElement.dataset.motion === "reduce") return;
     for (let i = 0; i < 45; i++) {
       const c = h("div", { class: "confetti", text: bits[i % bits.length] });
       c.style.left = Math.random() * 100 + "vw";
@@ -4779,6 +4781,7 @@ def tmc():
     b.classList.toggle("hidden", !(S.ai && textChat));
     b.classList.toggle("on", isAutoTr(c));
     b.title = isAutoTr(c) ? "Turn off auto-translate" : "Auto-translate this chat";
+    b.setAttribute("aria-label", b.title);
     b.setAttribute("aria-pressed", String(isAutoTr(c)));
   }
 
@@ -6620,7 +6623,7 @@ def tmc():
 
   const TAB_TITLES = {
     account: "My Account", profile: "Profiles", privacy: "Privacy & Safety", appearance: "Appearance",
-    notifications: "Notifications", voice: "Voice & Video", turbo: "TMC Turbo", admin: "Admin", reports: "Reports", whatsnew: "What's New", about: "About",
+    notifications: "Notifications", voice: "Voice & Video", accessibility: "Accessibility", turbo: "TMC Turbo", admin: "Admin", reports: "Reports", whatsnew: "What's New", about: "About",
   };
   /** no tab on a phone: show the list of settings pages first */
   function openSettings(tab) {
@@ -6662,11 +6665,20 @@ def tmc():
     if (tab === "turbo") setTimeout(renderMyGifts, 0);
     fill(body, ...{
       account: accountTab, profile: profileTab, privacy: privacyTab, appearance: appearanceTab, notifications: notificationsTab, voice: voiceTab,
-      turbo: turboTab, admin: adminTab, whatsnew: whatsNewTab, about: aboutTab, reports: reportsTab,
+      turbo: turboTab, admin: adminTab, whatsnew: whatsNewTab, about: aboutTab, reports: reportsTab, accessibility: accessibilityTab,
     }[tab]());
     if (tab === "profile") { updatePreview(); renderExtrasEditor(); }
     $(".settings-content").scrollTop = 0;
   }
+  // a page saved before Accessibility existed: add its button (and the screen-reader roles)
+  if (!$('.settings-nav button[data-tab="accessibility"]')) {
+    $('.settings-nav button[data-tab="voice"]')?.after(h("button", { dataset: { tab: "accessibility" } }, ic("accessibility"), "Accessibility"));
+  }
+  $("#toast")?.setAttribute("role", "status");
+  $("#toast")?.setAttribute("aria-live", "polite");
+  if ($("#messages") && !$("#messages").getAttribute("role")) Object.entries({ role: "log", "aria-label": "Messages", "aria-live": "polite", "aria-relevant": "additions" }).forEach(([k, v]) => $("#messages").setAttribute(k, v));
+  // icon-only buttons in the page itself: give them a name screen readers can say
+  $$("button[title]:not([aria-label])").forEach((b) => { if (!b.textContent.trim()) b.setAttribute("aria-label", b.title); });
   $$(".settings-nav button[data-tab]").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
   $("#settings-close").addEventListener("click", closeSettings);
   $("#settings-mclose").addEventListener("click", closeSettings);
@@ -6987,6 +6999,39 @@ def tmc():
             h("div", { class: "sl-text" }, h("b", { text: mutedName(k) }), h("span", { class: "hint", text: until(k) })),
             h("button", { class: "btn", text: "Unmute", onclick: () => send({ type: "mute", target: k, minutes: 0 }) }))))
         : h("p", { class: "hint", text: "Nothing's muted." }),
+    ];
+  }
+
+  // ----- Accessibility -----
+  function accessibilityTab() {
+    const T2 = window.TMCTheme;
+    const toggle = (key, label, sub, on, value = (x) => (x ? "on" : "off")) => {
+      const box = h("input", { type: "checkbox", class: "switch", checked: on });
+      box.addEventListener("change", () => { T2.set(key, value(box.checked)); });
+      return h("label", { class: "toggle-row a11y-row" },
+        h("div", {}, h("div", { class: "section-label", text: label }), h("p", { text: sub })), box);
+    };
+    const motion = T2.motion;
+    const motionSeg = h("div", { class: "segmented", role: "group", "aria-label": "Motion" },
+      ...[["system", "Match my device"], ["reduce", "Less motion"], ["full", "Full motion"]].map(([id, label]) =>
+        h("button", { class: motion === id ? "active" : "", "aria-pressed": String(motion === id), text: label,
+          onclick: () => { T2.set("motion", id); showTab("accessibility"); } })));
+    return [
+      h("h2", { text: "Accessibility" }),
+      h("p", { class: "hint", text: "Make TMC Chatz easier to see, read and use. These settings are saved on this device." }),
+      h("h3", { text: "Seeing" }),
+      toggle("contrast", "High contrast", "Stronger text and outlines, and no see-through glass.", T2.contrast === "on"),
+      toggle("links", "Underline links", "So links stand out without relying on colour.", T2.links === "on"),
+      h("h3", { text: "Reading" }),
+      toggle("easyFont", "Easy-read font", "Atkinson Hyperlegible, a font made to tell letters apart easily (for Latin letters), with a little more space between letters and lines.", T2.easyFont === "on"),
+      h("p", { class: "hint", text: "Text size is in Appearance → Chat Text Size." }),
+      h("h3", { text: "Motion" }),
+      motionSeg,
+      h("p", { class: "hint", text: "Less motion turns off animations, confetti and moving profile effects." }),
+      h("h3", { text: "Touch & clicks" }),
+      toggle("bigTargets", "Bigger buttons", "Larger buttons and menu items that are easier to hit.", T2.bigTargets === "on"),
+      h("h3", { text: "Screen readers" }),
+      h("p", { class: "hint", text: "Buttons are named, new messages and pop-up notes are announced, and everything works with the keyboard (Tab to move, Enter to choose, Esc to close)." }),
     ];
   }
 

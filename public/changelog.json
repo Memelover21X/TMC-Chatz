@@ -1,6 +1,17 @@
 {
   "releases": [
     {
+      "id": "2026-12-15-accessibility",
+      "name": "Accessibility",
+      "date": "15 December 2026",
+      "items": [
+        "New Accessibility settings: high contrast, underlined links, an easy-read font (Atkinson Hyperlegible) and bigger buttons",
+        "Less motion: follows your device's setting, or switch animations, confetti and moving effects off yourself",
+        "Screen readers: every button has a name, and new messages and pop-up notes are read out",
+        "Keyboard focus is always easy to see"
+      ]
+    },
+    {
       "id": "2026-12-15-voice-text",
       "name": "Voice Text",
       "date": "15 December 2026",

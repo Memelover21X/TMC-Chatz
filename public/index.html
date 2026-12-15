@@ -131,7 +131,7 @@
           <div id="friends-view" class="friends-view hidden"></div>
           <div id="home-view" class="home-view hidden"></div>
           <div id="tunes-view" class="tunes-view hidden"></div>
-          <div id="messages" class="messages"></div>
+          <div id="messages" class="messages" role="log" aria-label="Messages" aria-live="polite" aria-relevant="additions"></div>
           <div id="forum-view" class="forum-view hidden"></div>
           <div class="composer-wrap">
             <div id="jump-present" class="jump-present hidden">You're viewing older messages <button class="btn small-btn brand" id="jump-present-btn">Jump to Present</button></div>
@@ -171,6 +171,7 @@
         <button data-tab="appearance"><span data-icon="palette"></span>Appearance</button>
         <button data-tab="notifications"><span data-icon="bell"></span>Notifications</button>
         <button data-tab="voice"><span data-icon="mic"></span>Voice &amp; Video</button>
+        <button data-tab="accessibility"><span data-icon="accessibility"></span>Accessibility</button>
         <div class="nav-sep"></div>
         <button data-tab="turbo" class="turbo-tab"><span data-icon="zap"></span>TMC Turbo</button>
         <button data-tab="admin" id="admin-tab" class="hidden"><span data-icon="lock"></span>Admin</button>
@@ -198,7 +199,7 @@
   <div id="lightbox" class="lightbox hidden"></div>
   <div id="ring" class="ring hidden"></div>
   <div id="drop-hint" class="drop-hint hidden"><div>📎 Drop files to send them</div></div>
-  <div id="toast" class="toast hidden"></div>
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
   <script src="/vendor/qrcode.js"></script>
   <script src="/icons.js"></script>
