@@ -41,3 +41,8 @@ crons = ["17 3 * * *"]
 binding = "BACKUPS"
 bucket_name = "tmc-chatz-backups"
 
+
+# Cloudflare's built-in AI (free daily allowance): translating messages and voice-message transcripts.
+# Remove these two lines to turn both off.
+[ai]
+binding = "AI"

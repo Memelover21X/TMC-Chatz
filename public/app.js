@@ -1420,6 +1420,9 @@
         renderChannels();
         break;
       }
+      case "translated":
+        onTranslated(m);
+        break;
       case "error":
         toast(m.text);
         // blocked word / slowmode: put the message back so it isn't lost
@@ -1856,6 +1859,7 @@
     const textChat = c !== "friends" && c !== "home" && c !== "tunes" && !isVoiceChannel(c) && validChannel(c);
     for (const id of ["#search-btn", "#pins-btn", "#mute-chat-btn"]) $(id).classList.toggle("hidden", !textChat);
     fill($("#mute-chat-btn"), ic(isMuted(c) ? "bell-off" : "bell"));
+    autoTrButton(c, textChat);
     $("#mute-chat-btn").title = isMuted(c) ? "Unmute" : "Mute";
     renderJumpBar();
     const prefix = isDm(c) ? "@" : c === "friends" || c === "home" || c === "tunes" || isGroup(c) ? "" : "#";
@@ -4585,6 +4589,73 @@ def tmc():
     renderSeen();
   }
 
+  // ---------- Translate: messages in your language ----------
+  // S.tr: message id -> { loading } | { text, hidden } (the translation into your app language)
+  S.tr = new Map();
+  const trLang = () => (window.TMCLang?.lang) || "en";
+  const AUTO_TR = "tmc-autotr";
+  const autoTrChats = () => { try { return new Set(JSON.parse(localStorage.getItem(AUTO_TR) || "[]")); } catch { return new Set(); } };
+  const isAutoTr = (c) => autoTrChats().has(c);
+  function setAutoTr(c, on) {
+    const set = autoTrChats();
+    on ? set.add(c) : set.delete(c);
+    localStorage.setItem(AUTO_TR, JSON.stringify([...set].slice(-200)));
+  }
+  /** worth translating: has words, and isn't one of yours */
+  const canTranslate = (m) => S.ai && !!m.text && m.userId !== S.me?.id && /\p{L}{2}/u.test(m.text.replace(/https?:\/\/\S+|<a?:\w+:\w+>|[@#][\w.-]+/g, "")) && !m.poll && m.kind !== "action";
+  function translateMsg(m, quiet) {
+    if (!canTranslate(m)) return;
+    const have = S.tr.get(m.id);
+    if (have?.loading) return;
+    if (have && have.src === m.text) { if (!quiet) { have.hidden = !have.hidden; rerenderMessage(m.id); } return; }
+    S.tr.set(m.id, { loading: true, quiet, src: m.text });
+    send({ type: "translate", id: m.id, to: trLang() });
+    if (!quiet) rerenderMessage(m.id);
+  }
+  /** what goes under the message: the translation (or a note that it's coming) */
+  function translationEl(m) {
+    const t = S.tr.get(m.id);
+    if (!t || t.hidden || t.error) return null;
+    if (t.loading) return t.quiet ? null : h("div", { class: "msg-tr loading" }, ic("languages"), h("span", { text: L("translating…") }));
+    if (t.src !== m.text) { if (isAutoTr(m.channel)) setTimeout(() => translateMsg(m, true), 0); return null; }
+    // already in your language: nothing to show
+    if (t.text.trim().toLowerCase() === m.text.trim().toLowerCase()) return null;
+    return h("div", { class: "msg-tr", lang: trLang() },
+      h("div", { class: "msg-tr-text" }, ...formatText(t.text)),
+      h("div", { class: "msg-tr-foot" }, ic("languages"), h("span", { text: L("Translated") }), " · ",
+        h("a", { text: L("Show original"), onclick: () => { t.hidden = true; rerenderMessage(m.id); } })));
+  }
+  function onTranslated(d) {
+    const t = S.tr.get(d.id);
+    if (d.error) {
+      S.tr.set(d.id, { error: true, src: t?.src });
+      if (!t?.quiet) toast(d.error);
+    } else S.tr.set(d.id, { text: d.text, src: t?.src ?? null });
+    const list = S.msgs.get(S.channel) || [];
+    const m = list.find((x) => x.id === d.id);
+    if (m && S.tr.get(d.id).src == null) S.tr.get(d.id).src = m.text;
+    if (m) rerenderMessage(d.id);
+  }
+  /** the header button: translate everything new in this chat as it arrives */
+  function autoTrButton(c, textChat) {
+    let b = $("#autotr-btn");
+    if (!b) {
+      b = h("button", { class: "icon-btn hidden", id: "autotr-btn" }, ic("languages"));
+      $("#mute-chat-btn")?.after(b);
+      b.addEventListener("click", () => {
+        const on = !isAutoTr(S.channel);
+        setAutoTr(S.channel, on);
+        toast(on ? "auto-translate on for this chat 🌐" : "auto-translate off");
+        renderHeader();
+        renderMessages();
+      });
+    }
+    b.classList.toggle("hidden", !(S.ai && textChat));
+    b.classList.toggle("on", isAutoTr(c));
+    b.title = isAutoTr(c) ? "Turn off auto-translate" : "Auto-translate this chat";
+    b.setAttribute("aria-pressed", String(isAutoTr(c)));
+  }
+
   function rerenderMessage(id) {
     const old = $(`.msg[data-id="${CSS.escape(id)}"]`);
     if (!old) return;
@@ -4644,6 +4715,11 @@ def tmc():
         text.append(...formatText(m.text));
         if (m.edited) text.append(h("span", { class: "edited", title: stamp(m.edited), text: "(edited)" }));
         content.append(text);
+        if (m.kind === "text") {
+          if (!mine && isAutoTr(m.channel) && !S.tr.has(m.id)) setTimeout(() => translateMsg(m, true), 0);
+          const tr = translationEl(m);
+          if (tr) content.append(tr);
+        }
       }
     }
     if (m.attachments?.length) content.append(attachmentsEl(m.attachments));
@@ -4684,6 +4760,7 @@ def tmc():
       },
     }, ic("smile-plus")));
     actions.append(h("button", { title: "Reply", onclick: () => startReply(m) }, ic("reply")));
+    if (canTranslate(m)) actions.append(h("button", { title: "Translate", onclick: () => translateMsg(m) }, ic("languages")));
     if (canForward(m)) actions.append(h("button", { title: "Forward", onclick: () => forwardDialog(m) }, ic("forward")));
     if (canThread(m)) actions.append(h("button", { title: m.thread ? "Open Thread" : "Create Thread", onclick: () => threadFrom(m) }, ic("message")));
     if (canPinHere(m.channel)) actions.append(h("button", { title: m.pinned ? "Unpin" : "Pin", onclick: () => send({ type: m.pinned ? "unpin" : "pin", id: m.id }) }, ic("pin")));
@@ -4735,6 +4812,7 @@ def tmc():
         h("button", { title: "More emoji", onclick: () => { closePopout(); setTimeout(() => openEmojiPicker(document.body, (emoji) => send({ type: "react", id: m.id, emoji })), 0); } }, ic("smile-plus"))),
       h("div", { class: "sheet-group" },
         m.text ? item("copy", "Copy Text", () => copyText(m.text)) : null,
+        canTranslate(m) ? item("languages", "Translate", () => translateMsg(m)) : null,
         ...(() => {
           const imgs = (m.attachments || []).filter((a) => a.mime?.startsWith("image/"));
           return imgs.length ? [item("image", imgs.length > 1 ? "View Images" : "View Image", () => openLightbox(imgs, 0))] : [];
@@ -9020,6 +9098,7 @@ def tmc():
       S.turboGift = !!cfg.turboGift;
       S.turboGiftPrice = cfg.turboGiftPrice;
       S.spotifyClientId = cfg.spotifyClientId || null;
+      S.ai = !!cfg.ai;
       if (await spotifyCallback()) setTimeout(() => S.me && openChannel("tunes"), 1600);
       $("#register-form .invite").classList.toggle("hidden", !cfg.inviteRequired);
       $("#register-form [name=invite]").required = !!cfg.inviteRequired;
