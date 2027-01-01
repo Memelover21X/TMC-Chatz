@@ -1,0 +1,66 @@
+plugins {
+    id "com.android.application"
+}
+
+// Same settings as the main Android app: they come from the GitHub workflow, with defaults for local builds.
+def env = System.getenv()
+def chatUrl = env.CHAT_URL ?: (project.findProperty("chatUrl") ?: "https://chats.tmclauncher.co.uk/")
+def versionProps = new Properties()
+rootProject.file("version.properties").withInputStream { versionProps.load(it) }
+
+android {
+    namespace "com.tmcchatz.classic"
+    compileSdk 35
+
+    defaultConfig {
+        applicationId "com.tmcchatz.classic"
+        minSdk 18 // Android 4.3
+        targetSdk 34
+        versionCode((env.GITHUB_RUN_NUMBER ?: "1").toInteger())
+        versionName versionProps.getProperty("versionName", "1.0.0")
+        buildConfigField "String", "CHAT_URL", "\"${chatUrl}\""
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    signingConfigs {
+        release {
+            if (env.KEYSTORE_FILE) {
+                storeFile file(env.KEYSTORE_FILE)
+                storePassword env.KEYSTORE_PASSWORD
+                keyAlias env.KEY_ALIAS
+                keyPassword env.KEY_PASSWORD ?: env.KEYSTORE_PASSWORD
+            }
+            // Android 4.3 to 6 only understand the oldest signature format
+            enableV1Signing true
+            enableV2Signing true
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig env.KEYSTORE_FILE ? signingConfigs.release : signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+
+    lint {
+        // the important one: never call something Android 4.3 doesn't have
+        fatal "NewApi"
+    }
+}
+
+dependencies {
+    // Don't update these two: newer versions stopped working on Android 4.
+    //noinspection GradleDependency
+    implementation "com.squareup.okhttp3:okhttp:3.12.13"
+    //noinspection GradleDependency
+    implementation "org.conscrypt:conscrypt-android:2.5.2"
+}

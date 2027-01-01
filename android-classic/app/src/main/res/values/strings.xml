@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">TMC Chatz Classic</string>
+    <string name="tagline">TMC Chatz for older phones</string>
+    <string name="username">Username</string>
+    <string name="password">Password</string>
+    <string name="display_name">Display name (optional)</string>
+    <string name="invite_code">Invite code</string>
+    <string name="code">6-digit code or recovery code</string>
+    <string name="log_in">Log in</string>
+    <string name="sign_up">Create account</string>
+    <string name="to_sign_up">New here? Create an account</string>
+    <string name="to_log_in">Already have an account? Log in</string>
+    <string name="chats">Chats</string>
+    <string name="friends">Friends</string>
+    <string name="add_friend_hint">Add a friend by username</string>
+    <string name="add">Add</string>
+    <string name="message_hint">Message</string>
+    <string name="send">Send</string>
+    <string name="photo">Send a photo</string>
+    <string name="cancel">Cancel</string>
+    <string name="connecting">Connecting…</string>
+    <string name="loading">Loading…</string>
+    <string name="join_hub">Join a hub</string>
+    <string name="log_out">Log out</string>
+    <string name="accept">Accept</string>
+    <string name="decline">Decline</string>
+</resources>

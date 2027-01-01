@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent" android:fillViewport="true">
+    <LinearLayout
+        android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:gravity="center" android:orientation="vertical" android:padding="24dp">
+        <ImageView android:layout_width="72dp" android:layout_height="72dp" android:contentDescription="@null" android:src="@mipmap/ic_launcher" />
+        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginBottom="20dp" android:layout_marginTop="8dp" android:text="@string/tagline" android:textColor="@color/muted" />
+        <EditText android:id="@+id/username" style="@style/Field" android:hint="@string/username" android:inputType="textNoSuggestions|textVisiblePassword" />
+        <EditText android:id="@+id/password" style="@style/Field" android:hint="@string/password" android:inputType="textPassword" />
+        <EditText android:id="@+id/display_name" style="@style/Field" android:hint="@string/display_name" android:inputType="textCapWords" android:visibility="gone" />
+        <EditText android:id="@+id/invite" style="@style/Field" android:hint="@string/invite_code" android:inputType="textNoSuggestions" android:visibility="gone" />
+        <EditText android:id="@+id/code" style="@style/Field" android:hint="@string/code" android:inputType="textNoSuggestions" android:visibility="gone" />
+        <TextView android:id="@+id/error" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginBottom="12dp" android:textColor="#ff7b7e" android:visibility="gone" />
+        <Button android:id="@+id/submit" style="@style/BrandButton" android:layout_width="match_parent" android:layout_height="48dp" android:text="@string/log_in" />
+        <TextView android:id="@+id/toggle" android:layout_width="match_parent" android:layout_height="48dp" android:layout_marginTop="8dp" android:clickable="true" android:gravity="center" android:text="@string/to_sign_up" android:textColor="@color/link" />
+    </LinearLayout>
+</ScrollView>

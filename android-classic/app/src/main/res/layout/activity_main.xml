@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="48dp">
+        <TextView android:id="@+id/tab_chats" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:background="@drawable/tab" android:gravity="center" android:text="@string/chats" android:textColor="@color/text_strong" android:textSize="16sp" />
+        <TextView android:id="@+id/tab_friends" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:background="@drawable/tab" android:gravity="center" android:text="@string/friends" android:textColor="@color/text_strong" android:textSize="16sp" />
+    </LinearLayout>
+    <TextView android:id="@+id/status" android:layout_width="match_parent" android:layout_height="wrap_content" android:background="@color/brand_dark" android:gravity="center" android:padding="6dp" android:text="@string/connecting" android:textColor="#ffffff" />
+    <LinearLayout android:id="@+id/add_row" android:layout_width="match_parent" android:layout_height="wrap_content" android:padding="8dp" android:visibility="gone">
+        <EditText android:id="@+id/add_name" style="@style/Field" android:layout_width="0dp" android:layout_height="44dp" android:layout_marginBottom="0dp" android:layout_marginRight="8dp" android:layout_weight="1" android:hint="@string/add_friend_hint" android:imeOptions="actionSend" android:inputType="textNoSuggestions|textVisiblePassword" />
+        <Button android:id="@+id/add" style="@style/BrandButton" android:layout_width="wrap_content" android:layout_height="44dp" android:text="@string/add" />
+    </LinearLayout>
+    <ListView android:id="@+id/list" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:cacheColorHint="@android:color/transparent" android:divider="@null" android:listSelector="@android:color/transparent" />
+</LinearLayout>

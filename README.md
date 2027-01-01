@@ -46,7 +46,8 @@ No servers to manage, and it fits in the free plan.
 
 ## Versions and releases
 
-- **Android app** (`android/version.properties`), **TMC Chatz Lite** (`android-lite/version.properties`) and **Windows app** (`desktop/package.json`) each have their own
+- **Android app** (`android/version.properties`), **TMC Chatz Lite** (`android-lite/version.properties`), **TMC Chatz Classic**
+  (`android-classic/version.properties`) and **Windows app** (`desktop/package.json`) each have their own
   version, which only changes when that app changes: **minor** x.x.(x+1), **major** x.(x+1).0, **max** (x+1).0.0.
 - **General updates** (the website and server, for everyone) have no number of their own: they count as the next
   **feature version**, which the server adds 1 to on every deploy by itself.
@@ -140,6 +141,22 @@ screen widget aren't in it either, and its code is shrunk, so the download is sm
   `scripts/release.py "Name" --lite minor|major|max "what's new"`.
 - **Notifications:** uses the same Firebase settings. For the most reliable notifications, add an Android app with package
   `com.tmcchatz.lite` to your Firebase project and put its App ID in the repository variable `FCM_LITE_APP_ID`.
+
+## TMC Chatz Classic (Android 4.3 and newer)
+
+`android-classic/` is a separate, basic app (`com.tmcchatz.classic`) for phones too old for the full app (Android 8) and
+Lite (Android 5). Android 4's built-in browser can't run the website, so this one draws its own screens and talks to
+the same server. It installs next to the other two.
+
+- **It does:** log in (with 2FA) and sign up, #globals, hub text channels, DMs and group chats, unread badges,
+  replies, reactions, editing and deleting, photos, typing, friends, and joining hubs by invite.
+- **It doesn't:** calls, forums, threads, playing voice messages and videos, settings, or notifications when it's closed.
+- **Secure connections:** phones that old don't know today's encryption or certificate authorities, so below Android 8
+  the app uses its own: the Conscrypt library and Mozilla's list in `app/src/main/res/raw/ca_roots.pem`.
+  Don't update OkHttp (3.12) or Conscrypt (2.5.2) in `app/build.gradle`: newer ones dropped Android 4.
+- `.github/workflows/android-classic.yml` builds it when `android-classic/` changes on `main`, using the main app's signing
+  key and `CHAT_URL`, and releases it as `android-classic-v<version>`. **To ship a new version, bump
+  `android-classic/version.properties`.** It doesn't update itself: download the new APK from **Releases**.
 
 ## Windows app
 

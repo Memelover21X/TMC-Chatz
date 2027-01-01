@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- the same dark colours as the website -->
+<resources>
+    <color name="bg_dark">#1e1f22</color>
+    <color name="bg_side">#2b2d31</color>
+    <color name="bg_chat">#313338</color>
+    <color name="bg_input">#383a40</color>
+    <color name="pressed">#404249</color>
+    <color name="text">#dbdee1</color>
+    <color name="text_strong">#f2f3f5</color>
+    <color name="muted">#949ba4</color>
+    <color name="brand">#5865f2</color>
+    <color name="brand_dark">#4752c4</color>
+    <color name="red">#da373c</color>
+    <color name="link">#00a8fc</color>
+</resources>
