@@ -1,0 +1,87 @@
+name: Android Lite APK
+
+# Builds TMC Chatz Lite (android-lite/) and publishes it as a GitHub Release tagged android-lite-vN.
+# Lite releases are never the repo's "latest" (that stays the full Android app, which its updater uses);
+# the Lite app looks through the release list for the newest android-lite-v* one.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "android-lite/**"
+      - ".github/workflows/android-lite.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-lite-release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          # keep Gradle's downloads between builds (fewer requests to Maven, faster builds)
+          cache: gradle
+
+      - name: Check signing key is set up
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "::error::Add the ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD and ANDROID_KEY_ALIAS repository secrets (see README)."
+            exit 1
+          fi
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+
+      - name: Build APK
+        working-directory: android-lite
+        env:
+          KEYSTORE_FILE: ${{ runner.temp }}/release.jks
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          CHAT_URL: ${{ vars.CHAT_URL }}
+          # optional: notifications in the app (Firebase), see README
+          FCM_API_KEY: ${{ vars.FCM_API_KEY }}
+          FCM_APP_ID: ${{ vars.FCM_APP_ID }}
+          # optional: Lite's own Firebase Android app (package com.tmcchatz.lite), see README
+          FCM_LITE_APP_ID: ${{ vars.FCM_LITE_APP_ID }}
+          FCM_PROJECT_ID: ${{ vars.FCM_PROJECT_ID }}
+          FCM_SENDER_ID: ${{ vars.FCM_SENDER_ID }}
+        run: |
+          chmod +x gradlew
+          # retry once if a download server is briefly unavailable (e.g. Maven "429 Too Many Requests")
+          ./gradlew --no-daemon assembleRelease || { echo "retrying in 60s"; sleep 60; ./gradlew --no-daemon assembleRelease; }
+          cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/tmc-chatz-lite.apk"
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="android-lite-v${{ github.run_number }}"
+          VERSION=$(grep '^versionName=' android-lite/version.properties | cut -d= -f2)
+          CODENAME=$(grep '^versionCodename=' android-lite/version.properties | cut -d= -f2)
+          NOTES=$(git log -1 --pretty=%s)
+          # GitHub sometimes answers with a server error (HTTP 500): try again a few times, picking up a half-made release
+          for i in 1 2 3 4 5; do
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              gh release upload "$TAG" "$RUNNER_TEMP/tmc-chatz-lite.apk" --clobber && exit 0
+            else
+              gh release create "$TAG" "$RUNNER_TEMP/tmc-chatz-lite.apk" \
+                --title "TMC Chatz Lite for Android $VERSION${CODENAME:+ “$CODENAME”}" \
+                --notes "$NOTES" \
+                --latest=false && exit 0
+            fi
+            echo "::warning::publishing failed (try $i of 5); trying again in $((i * 20))s"
+            sleep $((i * 20))
+          done
+          echo "::error::GitHub wouldn't take the release after 5 tries. Re-run this job later."
+          exit 1

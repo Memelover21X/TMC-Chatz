@@ -46,7 +46,7 @@ No servers to manage, and it fits in the free plan.
 
 ## Versions and releases
 
-- **Android app** (`android/version.properties`) and **Windows app** (`desktop/package.json`) each have their own
+- **Android app** (`android/version.properties`), **TMC Chatz Lite** (`android-lite/version.properties`) and **Windows app** (`desktop/package.json`) each have their own
   version, which only changes when that app changes: **minor** x.x.(x+1), **major** x.(x+1).0, **max** (x+1).0.0.
 - **General updates** (the website and server, for everyone) have no number of their own: they count as the next
   **feature version**, which the server adds 1 to on every deploy by itself.
@@ -123,6 +123,23 @@ site serves `/.well-known/assetlinks.json`, naming the app and its signing certi
 current release key is built in. If you ever sign the app with a different key, put its SHA-256
 fingerprint (`keytool -list -v -keystore release.jks`, the `AB:CD:…` line) in a Cloudflare setting called
 `ANDROID_CERT_SHA256`, or passkeys in the app will stop working. It's a public value, not a secret.
+
+## TMC Chatz Lite (Android)
+
+A separate, lighter Android app in `android-lite/`: app ID `com.tmcchatz.lite`, so it installs next to the
+full app. It opens the same chat, which switches to its light mode: **data saver** (pictures, GIFs, stickers
+and link previews load when tapped), glass effects and animations off to start with, and Tunes, video calls,
+screen share, Watch Together and Listen Along left out. Passkeys, the Tunes background player and the home
+screen widget aren't in it either, and its code is shrunk, so the download is smaller.
+
+- **Android 5.0 and newer.** (Older Android can't run it: its built-in web viewer can't be updated and is too old for the chat.)
+- **Builds** with `.github/workflows/android-lite.yml` on changes to `android-lite/`, using the same signing secrets as the
+  full app, and publishes `android-lite-vN` releases. They're never the repo's "latest" (that stays the full app's).
+- **Updates itself** from those releases. Downloads: `/download/lite` (APK) and `/download/tmc-chatz-lite.zip`; the /app page has both.
+- **Version** in `android-lite/version.properties`, with its own numbers (same minor/major/max rules):
+  `scripts/release.py "Name" --lite minor|major|max "what's new"`.
+- **Notifications:** uses the same Firebase settings. For the most reliable notifications, add an Android app with package
+  `com.tmcchatz.lite` to your Firebase project and put its App ID in the repository variable `FCM_LITE_APP_ID`.
 
 ## Windows app
 

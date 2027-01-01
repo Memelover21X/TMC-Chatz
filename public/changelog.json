@@ -1,6 +1,18 @@
 {
   "releases": [
     {
+      "id": "2027-01-01-tmc-chatz-lite",
+      "name": "TMC Chatz Lite",
+      "date": "1 January 2027",
+      "items": [
+        "New app: TMC Chatz Lite for Android, a lighter app for older phones (Android 5.0 and newer) that installs next to the full app",
+        "Lite uses less data: pictures, GIFs and stickers load when you tap them, with glass effects and animations off to start with",
+        "Data saver is now in Settings → Appearance for everyone",
+        "Get it from the Get the Apps page"
+      ],
+      "lite": "1.0.0"
+    },
+    {
       "id": "2026-12-15-accessibility",
       "name": "Accessibility",
       "date": "15 December 2026",

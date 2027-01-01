@@ -553,3 +553,13 @@ html:root[data-bigtargets="on"] :is(.icon-btn, .msg-actions button, .tn-btn, .vm
 html:root[data-bigtargets="on"] .btn { min-height: 44px; padding-inline: 18px; }
 html:root[data-bigtargets="on"] :is(.menu-item, .settings-nav button, .ch-row, .channel) { min-height: 44px; }
 html:root[data-bigtargets="on"] input.switch { transform: scale(1.2); }
+
+/* ---------- TMC Chatz Lite & data saver ---------- */
+.att-saver { display: inline-flex; align-items: center; justify-content: center; gap: 10px; min-width: 180px; min-height: 90px; max-width: 100%; padding: 14px 18px;
+  border: 1px dashed color-mix(in srgb, currentColor 35%, transparent); border-radius: 14px; background: color-mix(in srgb, currentColor 5%, transparent); color: inherit; font: inherit; cursor: pointer; }
+.att-saver:hover { background: color-mix(in srgb, currentColor 9%, transparent); }
+.att-saver .saver-ic { font-size: 22px; font-weight: 800; opacity: .8; }
+.att-saver .saver-text { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; font-size: 13px; }
+.att-saver .saver-text small { opacity: .7; }
+.sticker-saver { min-height: 64px; min-width: 150px; }
+.lite-note { margin: -6px 0 14px; }

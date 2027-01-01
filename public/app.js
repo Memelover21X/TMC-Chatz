@@ -30,6 +30,9 @@
   const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 
   /** h("div", {class: "x", text: "hi", onclick}, child, child...) — never uses innerHTML */
+  /** TMC Chatz Lite (Android): the light, data-saving app: heavy extras are left out */
+  const LITE = !!window.TMCTheme?.lite;
+  const dataSaver = () => window.TMCTheme?.dataSaver === "on";
   /** the chosen language for app words that sit next to people's content (see i18n.js) */
   const L = (s) => (window.TMCLang ? TMCLang.t(s) : s);
   function h(tag, props = {}, ...kids) {
@@ -427,7 +430,7 @@
         h("div", {}, h("small", { text: ACT_VERB[u.activity.type] || "Playing" }), h("b", { text: u.activity.name }),
           u.activity.details ? h("span", { text: u.activity.details }) : null,
           h("span", { class: "hint", text: `for ${sinceText(u.activity.since)}` }),
-          u.activity.type === "listening" && u.activity.along && u.id !== S.me?.id
+          u.activity.type === "listening" && u.activity.along && u.id !== S.me?.id && !LITE
             ? h("button", { class: "btn small-btn brand pc-along", onclick: () => { closePopout?.(); joinAlong(u.id); openChannel("tunes"); } }, ic("headphones"), L("Listen Along"))
             : null)) : null,
       h("div", { class: "pc-sep" }),
@@ -1614,7 +1617,7 @@
         h("ul", { class: "channel-list home-list" },
           h("li", { class: S.channel === "home" ? "active" : "", onclick: () => openChannel("home") },
             h("span", { class: "ch-hash" }, ic("home")), h("span", { class: "ch-name", text: "Home" })),
-          h("li", { class: S.channel === "tunes" ? "active" : "", onclick: () => openChannel("tunes") },
+          LITE ? null : h("li", { class: S.channel === "tunes" ? "active" : "", onclick: () => openChannel("tunes") },
             h("span", { class: "ch-hash" }, ic("music")), h("span", { class: "ch-name", text: "Tunes" }),
             T.current && T.playing ? h("span", { class: "tn-eq", "aria-hidden": "true" }, h("i"), h("i"), h("i")) : null),
           h("li", { class: S.channel === "friends" ? "active" : "", onclick: () => openFriends() },
@@ -1898,7 +1901,10 @@
     if (!validChannel(name)) name = "friends";
     if (name === "friends") return openFriends();
     if (name === "home") return openHome();
-    if (name === "tunes") return openTunes();
+    if (name === "tunes") {
+      if (LITE) { toast(L("Tunes isn't in TMC Chatz Lite: get the full app for music")); return openHome(); }
+      return openTunes();
+    }
     $("#friends-view").classList.add("hidden");
     $("#home-view").classList.add("hidden");
     $("#tunes-view").classList.add("hidden");
@@ -4853,7 +4859,11 @@ def tmc():
       }
     }
     if (m.attachments?.length) content.append(attachmentsEl(m.attachments));
-    if (m.sticker) {
+    if (m.sticker && dataSaver() && !tapLoaded.has(m.sticker.id)) {
+      const ph = h("button", { type: "button", class: "att-saver sticker-saver", onclick: () => { tapLoaded.add(m.sticker.id); rerenderMessage(m.id); } },
+        h("span", { class: "saver-ic", text: "✨" }), h("span", { class: "saver-text" }, h("b", { text: L("Tap to load") }), h("small", { text: m.sticker.name })));
+      content.append(ph);
+    } else if (m.sticker) {
       const st = h("img", { class: "sticker", src: `/api/media/${m.sticker.id}`, alt: m.sticker.name, title: m.sticker.name, loading: "lazy", onload: () => stickToBottom() });
       st.addEventListener("error", () => st.replaceWith(h("div", { class: "sticker-gone", text: `[sticker: ${m.sticker.name}]` })), { once: true });
       content.append(st);
@@ -5467,7 +5477,7 @@ def tmc():
     const ytId = e.video && /(^|\.)(youtube\.com|youtu\.be)$/i.test(safe(() => new URL(e.url).hostname, "")) ? youtubeId(e.url) : null;
     const open = { href: e.url, target: "_blank", rel: "noopener noreferrer nofollow" };
     const big = e.image && (e.large || e.video);
-    const img = e.image ? h("img", { src: e.image, alt: "", loading: "lazy", referrerpolicy: "no-referrer", onload: () => stickToBottom(), onerror: (ev) => ev.target.closest(".embed-media, .embed-thumb")?.remove() }) : null;
+    const img = e.image && !dataSaver() ? h("img", { src: e.image, alt: "", loading: "lazy", referrerpolicy: "no-referrer", onload: () => stickToBottom(), onerror: (ev) => ev.target.closest(".embed-media, .embed-thumb")?.remove() }) : null;
     return h("div", { class: "embed-card" + (big ? " big" : ""), style: { borderLeftColor: e.color || "var(--bg-1)" } },
       h("div", { class: "embed-text" },
         h("div", { class: "embed-site", text: e.site || "" }),
@@ -5495,7 +5505,7 @@ def tmc():
       box.classList.add("playing");
       fill(box, frame, h("div", { class: "yt-bar" },
         h("button", { class: "btn small-btn", title: "Close the player", onclick: () => box.stopVideo() }, ic("x"), "Close"),
-        S.call ? h("button", { class: "btn small-btn brand", title: "Everyone in your call watches it in sync", onclick: () => {
+        S.call && !LITE ? h("button", { class: "btn small-btn brand", title: "Everyone in your call watches it in sync", onclick: () => {
           box.stopVideo();
           send({ type: "watch", action: "load", videoId: id, position: start });
           toast("watching together in your call 📺");
@@ -5577,13 +5587,14 @@ def tmc():
     refreshTranscript(d.mediaId);
   }
 
+  const tapLoaded = new Set(); // data saver: pictures you tapped to load (this visit)
   function attachmentsEl(list) {
     const wrap = h("div", { class: "attachments" + (list.filter((a) => a.mime?.startsWith("image/")).length > 1 ? " multi" : "") });
     list.forEach((a, i) => {
       if (a.mime?.startsWith("audio/") && !a.name) return wrap.append(voiceEl(a));
       if (a.mime?.startsWith("video/")) {
         return wrap.append(h("div", { class: "att-video" },
-          h("video", { src: a.url, controls: true, preload: "metadata", playsinline: true, onloadedmetadata: () => stickToBottom() }),
+          h("video", { src: a.url, controls: true, preload: dataSaver() ? "none" : "metadata", playsinline: true, onloadedmetadata: () => stickToBottom() }),
           a.name ? h("div", { class: "att-video-name" }, h("span", { text: a.name }), h("a", { href: a.url, download: a.name, title: "Download" }, ic("download"))) : null));
       }
       if (!a.mime?.startsWith("image/")) return wrap.append(fileCard(a));
@@ -5595,8 +5606,18 @@ def tmc():
         img.style.aspectRatio = `${a.w} / ${a.h}`;
       }
       const images = list.filter((x) => x.mime?.startsWith("image/"));
-      wrap.append(h("button", { type: "button", class: "att", title: "View", onclick: () => openLightbox(images, images.indexOf(a)) }, img,
-        a.mime === "image/gif" ? h("span", { class: "gif-tag", text: "GIF" }) : null));
+      const shown = h("button", { type: "button", class: "att", title: "View", onclick: () => openLightbox(images, images.indexOf(a)) }, img,
+        a.mime === "image/gif" ? h("span", { class: "gif-tag", text: "GIF" }) : null);
+      if (dataSaver() && !tapLoaded.has(a.url)) {
+        // data saver: a placeholder the same shape, until you tap it
+        const ph = h("button", { type: "button", class: "att att-saver", style: a.w && a.h ? { aspectRatio: `${a.w} / ${a.h}`, width: `${Math.min(a.w, 320)}px` } : {},
+          "aria-label": L("Tap to load"),
+          onclick: () => { tapLoaded.add(a.url); ph.replaceWith(shown); } },
+          h("span", { class: "saver-ic", text: a.mime === "image/gif" ? "GIF" : "🖼️" }),
+          h("span", { class: "saver-text" }, h("b", { text: L("Tap to load") }), a.size ? h("small", { text: fmtSize(a.size) }) : null));
+        return wrap.append(ph);
+      }
+      wrap.append(shown);
     });
     return wrap;
   }
@@ -6602,7 +6623,7 @@ def tmc():
       // the floating bar: like Discord's Quests / Shop / Nitro / Settings
       h("nav", { class: "you-dock", "aria-label": "More" },
         h("button", { class: "you-dock-btn turbo", onclick: () => openSettings("turbo") }, ic("zap"), h("span", { text: "Turbo" })),
-        h("button", { class: "you-dock-btn", onclick: () => openChannel("tunes") }, ic("music"), h("span", { text: "Tunes" })),
+        LITE ? null : h("button", { class: "you-dock-btn", onclick: () => openChannel("tunes") }, ic("music"), h("span", { text: "Tunes" })),
         h("button", { class: "you-dock-btn", onclick: () => openSettings("whatsnew") }, ic("sparkles"), h("span", { text: "What's New" })),
         h("button", { class: "you-dock-btn", onclick: () => openSettings() }, ic("settings"), h("span", { text: "Settings" }))));
   }
@@ -7065,6 +7086,13 @@ def tmc():
         Object.assign(h("input", { type: "checkbox", class: "switch", checked: matchPhone() }), {
           onchange: (e) => { localStorage.setItem("tmc-match-phone", e.target.checked ? "on" : "off"); applyPhoneColors(safe(() => TMCApp.systemColors(), "")); },
         })) : null,
+      h("label", { class: "toggle-row", style: { margin: "16px 0" } },
+        h("div", {}, h("div", { class: "section-label", text: "Data saver" }),
+          h("p", { text: "Pictures, GIFs, stickers and link previews load when you tap them. Good for slow connections and small data plans." })),
+        Object.assign(h("input", { type: "checkbox", class: "switch", checked: dataSaver() }), {
+          onchange: (e) => { TMCTheme.set("dataSaver", e.target.checked ? "on" : "off"); renderMessages(true); },
+        })),
+      LITE ? h("p", { class: "hint lite-note", text: "You're using TMC Chatz Lite: lighter and data-saving, with glass effects and animations off to start with. Tunes, video calls, Watch Together and Listen Along are in the full app." }) : null,
       h("h3", { text: "Chat Text Size" }),
       sample,
       h("div", { class: "segmented", role: "group", "aria-label": "Chat text size" },
@@ -7327,6 +7355,7 @@ def tmc():
       h("summary", {}, h("b", { text: r.version ? `${r.version} “${r.name}”` : `“${r.name}”` }),
         r.android ? h("span", { class: "rel-chip", text: `Android ${r.android}` }) : null,
         r.windows ? h("span", { class: "rel-chip", text: `Windows ${r.windows}` }) : null,
+        r.lite ? h("span", { class: "rel-chip", text: `Lite ${r.lite}` }) : null,
         h("span", { class: "hint", text: ` · ${r.date}` })),
       h("ul", {}, ...r.items.map((it) => h("li", { text: it }))));
     return [rel(latest, true), ...older.map((r) => rel(r, false))];
@@ -7352,7 +7381,7 @@ def tmc():
               h("div", {},
                 h("div", { class: "section-label", text: "App Version" }),
                 h("div", { class: "val", text: safe(() => TMCApp.version(), "unknown") }),
-                h("p", { class: "hint", text: `The ${TMCApp.platform === "windows" ? "Windows" : "Android"} app itself. New versions are offered when you open the app.` })),
+                h("p", { class: "hint", text: LITE ? "The TMC Chatz Lite app itself. New versions are offered when you open the app." : `The ${TMCApp.platform === "windows" ? "Windows" : "Android"} app itself. New versions are offered when you open the app.` })),
               typeof TMCApp.checkForUpdates === "function"
                 ? h("button", { class: "btn", onclick: () => { toast("checking for updates…"); TMCApp.checkForUpdates(); } }, ic("refresh"), "Check for Updates")
                 : null)
@@ -9001,7 +9030,7 @@ def tmc():
     const room = S.channel;
     const can = (isDm(room) && friendStatus(dmPartner(room)) === "friends") || isGroup(room);
     $("#call-voice-btn").classList.toggle("hidden", !can);
-    $("#call-video-btn").classList.toggle("hidden", !can);
+    $("#call-video-btn").classList.toggle("hidden", !can || LITE);
   }
 
   function renderVoicePanel() {
@@ -9045,7 +9074,7 @@ def tmc():
         h("p", { text: people.length ? people.map((p) => nameOf(userOf(p.userId))).join(", ") : "No one's here yet. Hop in and others can join you." }),
         h("div", { class: "btn-row" },
           h("button", { class: "btn green", text: full ? "🎙️ Join Voice" : "📞 Join Call", onclick: () => joinCall(room) }),
-          h("button", { class: "btn", text: "📹 Join with Video", onclick: () => joinCall(room, { video: true }) }))));
+          LITE ? null : h("button", { class: "btn", text: "📹 Join with Video", onclick: () => joinCall(room, { video: true }) }))));
       return;
     }
 
@@ -9062,14 +9091,14 @@ def tmc():
     grid.classList.toggle("focused", !!stageFocus);
     const ctrl = (icon, title, on, fn, cls = "") => h("button", { class: `ctrl ${cls}${on ? " on" : ""}`, title, "aria-label": title, onclick: fn }, ic(icon));
     const controls = h("div", { class: "stage-controls" },
-      ctrl(S.call.camTrack ? "video" : "video-off", S.call.camTrack ? "Turn off camera" : "Turn on camera", !!S.call.camTrack, toggleCamera),
+      LITE ? null : ctrl(S.call.camTrack ? "video" : "video-off", S.call.camTrack ? "Turn off camera" : "Turn on camera", !!S.call.camTrack, toggleCamera),
       S.call.camTrack && isTouch ? ctrl("refresh", "Flip camera", false, flipCamera) : null,
-      canShareScreen ? ctrl("screen", S.call.screenTrack ? "Stop sharing" : "Share your screen", !!S.call.screenTrack, toggleScreen) : null,
+      canShareScreen && !LITE ? ctrl("screen", S.call.screenTrack ? "Stop sharing" : "Share your screen", !!S.call.screenTrack, toggleScreen) : null,
       ctrl(S.selfMute || S.selfDeaf ? "mic-off" : "mic", S.selfMute || S.selfDeaf ? "Unmute" : "Mute", false, toggleMute, S.selfMute || S.selfDeaf ? "muted" : ""),
       ctrl(S.selfDeaf ? "headphones-off" : "headphones", S.selfDeaf ? "Undeafen" : "Deafen", false, toggleDeafen, S.selfDeaf ? "muted" : ""),
       avPrefs().mode === "ptt" ? pttButton() : null,
       ctrl("music", "Soundboard", false, (e) => openSoundboard(e.currentTarget), "sb-btn"),
-      ctrl("tv", watch.state ? "Watch Together: change video" : "Watch Together", !!watch.state, () => watchDialog()),
+      LITE ? null : ctrl("tv", watch.state ? "Watch Together: change video" : "Watch Together", !!watch.state, () => watchDialog()),
       ctrl("phone-off", "Disconnect", false, () => leaveCall(), "hangup"));
     if (!stage.contains(grid)) fill(stage, grid, controls);
     else stage.replaceChild(controls, $(".stage-controls", stage));
@@ -9288,6 +9317,7 @@ def tmc():
   $("#rail-add").addEventListener("click", addServerDialog);
   $("#rail-discover").addEventListener("click", () => discoverDialog());
   $("#rail-tunes")?.addEventListener("click", () => openChannel("tunes"));
+  if (LITE) $("#rail-tunes")?.closest(".rail-item")?.classList.add("hidden");
   $("#me-button").addEventListener("click", (e) => { e.stopPropagation(); openStatusMenu($("#me-button")); });
   $("#header-me").addEventListener("click", (e) => { e.stopPropagation(); openStatusMenu($("#header-me")); });
   $("#menu-btn").addEventListener("click", () => backToList());

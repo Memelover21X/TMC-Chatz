@@ -1,0 +1,73 @@
+plugins {
+    id "com.android.application"
+}
+
+// TMC Chatz Lite: a lighter, data-saving TMC Chatz for older and low-storage phones.
+// It installs next to the full app (its own app ID), with its own version and updates.
+// Values come from the GitHub Actions workflow; sensible defaults for local builds.
+def env = System.getenv()
+def chatUrl = env.CHAT_URL ?: (project.findProperty("chatUrl") ?: "https://chats.tmclauncher.co.uk/")
+def updateRepo = env.GITHUB_REPOSITORY ?: (project.findProperty("updateRepo") ?: "Memelover21X/TMC-Chatz")
+def buildNumber = (env.GITHUB_RUN_NUMBER ?: "1").toInteger()
+// Firebase (notifications in the app): from GitHub repository variables, optional
+// (Lite can have its own Firebase Android app: FCM_LITE_APP_ID; otherwise it uses the full app's)
+def fcm = { name -> (name == "APP_ID" ? (env.FCM_LITE_APP_ID ?: env.FCM_APP_ID) : env["FCM_" + name]) ?: "" }
+def versionProps = new Properties()
+rootProject.file("version.properties").withInputStream { versionProps.load(it) }
+def appVersionName = versionProps.getProperty("versionName", "1.0.0")
+
+android {
+    namespace "com.tmcchatz.app"
+    compileSdk 35
+
+    defaultConfig {
+        applicationId "com.tmcchatz.lite"
+        minSdk 21
+        targetSdk 35
+        versionCode buildNumber
+        versionName appVersionName
+        buildConfigField "String", "CHAT_URL", "\"${chatUrl}\""
+        buildConfigField "String", "UPDATE_REPO", "\"${updateRepo}\""
+        buildConfigField "String", "FCM_API_KEY", "\"${fcm("API_KEY")}\""
+        buildConfigField "String", "FCM_APP_ID", "\"${fcm("APP_ID")}\""
+        buildConfigField "String", "FCM_PROJECT_ID", "\"${fcm("PROJECT_ID")}\""
+        buildConfigField "String", "FCM_SENDER_ID", "\"${fcm("SENDER_ID")}\""
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    signingConfigs {
+        release {
+            if (env.KEYSTORE_FILE) {
+                storeFile file(env.KEYSTORE_FILE)
+                storePassword env.KEYSTORE_PASSWORD
+                keyAlias env.KEY_ALIAS
+                keyPassword env.KEY_PASSWORD ?: env.KEYSTORE_PASSWORD
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            // Lite: a smaller download (unused code and pictures are left out)
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"
+            // Without the CI keystore (local builds) fall back to the debug key
+            signingConfig env.KEYSTORE_FILE ? signingConfigs.release : signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    // push notifications in the app (only switched on when the FCM_* settings are present)
+    implementation "com.google.firebase:firebase-messaging:24.1.0"
+    // (Lite leaves out passkeys to stay small: log in with your password)
+}

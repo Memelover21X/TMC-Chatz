@@ -593,6 +593,13 @@ export default {
     if (url.pathname === "/download/tmc-chatz.zip") {
       return downloadApkZip();
     }
+    // TMC Chatz Lite (its own android-lite-v* releases)
+    if (url.pathname === "/download/lite" || url.pathname === "/download/tmc-chatz-lite.apk") {
+      return downloadLite(url, false);
+    }
+    if (url.pathname === "/download/tmc-chatz-lite.zip") {
+      return downloadLite(url, true);
+    }
     if (url.pathname === "/.well-known/assetlinks.json") return assetLinks(env);
     if (url.pathname === "/download/windows") {
       return downloadWindows();
@@ -686,6 +693,52 @@ async function downloadWindows() {
   const exe = release?.assets?.find((a) => a.name.toLowerCase().endsWith(".exe"));
   if (!exe) return fail();
   return Response.redirect(exe.browser_download_url, 302);
+}
+
+// TMC Chatz Lite: the newest android-lite-v* release (the repo's "latest" is the full app),
+// or exactly android-lite-vN with ?v=N (used by Lite's updater). zip=true wraps it like /download/tmc-chatz.zip.
+async function downloadLite(url, zip) {
+  const v = url.searchParams.get("v");
+  if (v !== null && !/^\d{1,6}$/.test(v)) return new Response("bad version", { status: 400 });
+  const fail = () => new Response("TMC Chatz Lite isn't available right now, try again in a few minutes.", {
+    status: 502, headers: { "content-type": "text/plain; charset=utf-8" },
+  });
+  let tag = v ? `android-lite-v${v}` : null;
+  if (!tag) {
+    const res = await fetch(`https://api.github.com/repos/${APK_REPO}/releases?per_page=30`, {
+      headers: { "User-Agent": "TMCChatz-Worker", Accept: "application/vnd.github+json" },
+      cf: { cacheEverything: true, cacheTtl: 300 },
+    });
+    if (!res.ok) return fail();
+    const releases = await res.json().catch(() => []);
+    const lite = (Array.isArray(releases) ? releases : [])
+      .filter((r) => !r.draft && !r.prerelease && /^android-lite-v\d+$/.test(r.tag_name))
+      .sort((a, b) => Number(b.tag_name.slice(14)) - Number(a.tag_name.slice(14)))[0];
+    if (!lite) return fail();
+    tag = lite.tag_name;
+  }
+  const upstream = await fetch(`https://github.com/${APK_REPO}/releases/download/${tag}/tmc-chatz-lite.apk`, {
+    redirect: "follow",
+    headers: { "User-Agent": "TMCChatz-Worker" },
+    cf: { cacheEverything: true, cacheTtl: 86400 },
+  });
+  if (!upstream.ok) return fail();
+  if (zip) {
+    const z = storedZip("tmc-chatz-lite.apk", new Uint8Array(await upstream.arrayBuffer()));
+    return new Response(z, { headers: {
+      "content-type": "application/zip", "content-disposition": 'attachment; filename="tmc-chatz-lite-android.zip"',
+      "content-length": String(z.length), "cache-control": "no-cache",
+    } });
+  }
+  const headers = new Headers({
+    "content-type": "application/vnd.android.package-archive",
+    "content-disposition": 'attachment; filename="tmc-chatz-lite.apk"',
+    "cache-control": v ? "public, max-age=86400" : "no-cache",
+    "x-content-type-options": "nosniff",
+  });
+  const len = upstream.headers.get("content-length");
+  if (len) headers.set("content-length", len);
+  return new Response(upstream.body, { headers });
 }
 
 // Some phone browsers hang on ".apk" downloads (their "dangerous file" check).
