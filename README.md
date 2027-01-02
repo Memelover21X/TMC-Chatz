@@ -133,6 +133,8 @@ screen share, Watch Together and Listen Along left out. Passkeys, the Tunes back
 screen widget aren't in it either, and its code is shrunk, so the download is smaller.
 
 - **Android 5.0 and newer.** (Older Android can't run it: its built-in web viewer can't be updated and is too old for the chat.)
+- **Needs Android System WebView 87 or newer.** On an older one Lite says so, with a Play Store button if it can be updated there
+  (`WebViewCheck.java`; raise `OLDEST` if the website starts needing newer browser features).
 - **Builds** with `.github/workflows/android-lite.yml` on changes to `android-lite/`, using the same signing secrets as the
   full app, and publishes `android-lite-vN` releases. They're never the repo's "latest" (that stays the full app's).
 - **Updates itself** from those releases. Downloads: `/download/lite` (APK) and `/download/tmc-chatz-lite.zip`; the /app page has both.

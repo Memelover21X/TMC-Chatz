@@ -1,6 +1,15 @@
 {
   "releases": [
     {
+      "id": "2027-01-02-clear-view",
+      "name": "Clear View",
+      "date": "2 January 2027",
+      "items": [
+        "TMC Chatz Lite: if your device's web viewer is too old for the chat, Lite now tells you and how to fix it, instead of getting stuck on the loading screen"
+      ],
+      "lite": "1.0.1"
+    },
+    {
       "id": "2027-01-01-tmc-chatz-lite",
       "name": "TMC Chatz Lite",
       "date": "1 January 2027",

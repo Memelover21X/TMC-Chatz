@@ -16,6 +16,7 @@ import android.widget.Button;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
+import android.widget.ScrollView;
 import android.content.res.ColorStateList;
 import android.widget.TextView;
 import android.content.ActivityNotFoundException;
@@ -98,6 +99,7 @@ public class MainActivity extends Activity {
     private View lockView;
     private Runnable unlockOk, unlockFailed;
     private View loadingView; // the loading screen (start-up and app updates)
+    private View oldWebView; // 1.0.1: "your web viewer is too old" (the chat isn't loaded while this is up)
     private TextView loadingTitle, loadingSub;
     private String pendingShare; // something shared from another app, waiting for the page to pick it up
     private final java.util.HashMap<String, Runnable[]> pendingOffers = new java.util.HashMap<>(); // update offers shown in the page
@@ -131,6 +133,8 @@ public class MainActivity extends Activity {
         baseUrl = prefs.getString("url", BuildConfig.CHAT_URL);
         if (baseUrl == null || baseUrl.isEmpty()) {
             askForAddress(false);
+        } else if (WebViewCheck.tooOld(webViewVersion())) {
+            showOldWebView(webViewVersion());
         } else if (savedInstanceState != null) {
             web.restoreState(savedInstanceState);
         } else {
@@ -165,7 +169,7 @@ public class MainActivity extends Activity {
     /** a notification was tapped while the app was already open: show that chat */
     private void openFromNotification(Intent intent) {
         String open = intent == null ? null : intent.getStringExtra("open");
-        if (open == null || baseUrl == null || baseUrl.isEmpty()) return;
+        if (open == null || baseUrl == null || baseUrl.isEmpty() || oldWebView != null) return;
         intent.removeExtra("open");
         int hash = open.indexOf('#');
         if (hash < 0) return;
@@ -873,6 +877,102 @@ public class MainActivity extends Activity {
             else cm.registerNetworkCallback(new android.net.NetworkRequest.Builder().addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET).build(), netCallback);
         } catch (RuntimeException e) {
             netCallback = null; // too many callbacks registered (very rare): the page still notices by itself
+        }
+    }
+
+    // ---------- a web viewer that's too old for the chat ----------
+    private int webViewVersion() {
+        return WebViewCheck.version(web.getSettings().getUserAgentString());
+    }
+
+    /** the package that's drawing our page, e.g. com.google.android.webview; null if Android won't say */
+    private String webViewPackage() {
+        try {
+            if (Build.VERSION.SDK_INT >= 26) {
+                android.content.pm.PackageInfo p = WebView.getCurrentWebViewPackage();
+                return p == null ? null : p.packageName;
+            }
+            // Android 5 to 7: the same answer, before there was a public way to ask
+            Object p = Class.forName("android.webkit.WebViewFactory").getMethod("getLoadedPackageInfo").invoke(null);
+            return p == null ? null : ((android.content.pm.PackageInfo) p).packageName;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** say what's wrong and how to fix it, instead of a loading screen that never ends */
+    private void showOldWebView(int version) {
+        hideLoading();
+        String pkg = webViewPackage();
+        boolean canUpdate = WebViewCheck.updatesFromPlay(pkg);
+        float dp = getResources().getDisplayMetrics().density;
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER);
+        int pad = (int) (28 * dp);
+        box.setPadding(pad, pad, pad, pad);
+        ImageView icon = new ImageView(this);
+        icon.setImageResource(R.mipmap.ic_launcher);
+        box.addView(icon, new LinearLayout.LayoutParams((int) (84 * dp), (int) (84 * dp)));
+
+        String name = pkg != null && pkg.contains("chrome") ? "Chrome" : "Android System WebView";
+        TextView title = new TextView(this);
+        title.setText(canUpdate ? "Update " + name : "This device's web viewer is too old");
+        title.setTextColor(Color.parseColor("#F6F4FF"));
+        title.setTextSize(20);
+        title.setTypeface(null, android.graphics.Typeface.BOLD);
+        title.setGravity(Gravity.CENTER);
+        title.setPadding(0, (int) (18 * dp), 0, (int) (8 * dp));
+        box.addView(title);
+
+        TextView text = new TextView(this);
+        text.setText("TMC Chatz Lite shows your chats with a part of Android called " + name + ". Yours is version " + version
+                + ", and the chat needs " + WebViewCheck.OLDEST + " or newer.\n\n"
+                + (canUpdate
+                ? "Update it from the Play Store, then open TMC Chatz Lite again."
+                : "On this device it's built into the system, so the Play Store can't update it. A system update from the device's maker might."));
+        text.setTextColor(Color.parseColor("#C9C3E6"));
+        text.setTextSize(15);
+        text.setGravity(Gravity.CENTER);
+        text.setPadding(0, 0, 0, (int) (20 * dp));
+        box.addView(text);
+
+        if (canUpdate) {
+            Button update = new Button(this);
+            update.setText("Open the Play Store");
+            update.setOnClickListener(v -> openPlayStore(pkg));
+            box.addView(update);
+        }
+        Button anyway = new Button(this);
+        anyway.setText("Try anyway");
+        anyway.setOnClickListener(v -> {
+            rootView.removeView(oldWebView);
+            oldWebView = null;
+            showLoading("Starting TMC Chatz Lite…", "");
+            web.loadUrl(startUrl(getIntent()));
+        });
+        box.addView(anyway);
+
+        // scrolls if it doesn't fit (small or sideways screens)
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setBackgroundResource(R.drawable.loading_bg);
+        scroll.setClickable(true);
+        scroll.addView(box, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        oldWebView = scroll;
+        rootView.addView(scroll, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    private void openPlayStore(String pkg) {
+        skipNextLock = true;
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=" + pkg)));
+        } catch (ActivityNotFoundException noStore) {
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=" + pkg)));
+            } catch (ActivityNotFoundException e) {
+                Toast.makeText(this, "There's no Play Store or browser on this device", Toast.LENGTH_LONG).show();
+            }
         }
     }
 
